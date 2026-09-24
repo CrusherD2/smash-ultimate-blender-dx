@@ -60,6 +60,10 @@ def _draw():
     from gpu_extras.batch import batch_for_shader
 
     coords, colors = [], []
+    settings = getattr(bpy.context.scene, 'sub_loop_lab', None)
+    if settings is not None and not settings.show_heatmap:
+        _last_draw_count = 0
+        return
     for arma_name, scores in _scores.items():
         arma = bpy.data.objects.get(arma_name)
         if arma is None or arma.type != 'ARMATURE':

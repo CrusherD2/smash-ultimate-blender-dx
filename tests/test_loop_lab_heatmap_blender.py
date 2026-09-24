@@ -25,6 +25,7 @@ def step_enable():
     arma, _action, _sap = build_broken_loop()
     STATE['arma'] = arma
     assert not heatmap.is_enabled()
+    bpy.context.scene.sub_loop_lab['show_heatmap'] = True   # drawing follows the saved toggle
     heatmap.enable()
     heatmap.enable()                       # idempotent
     assert heatmap.is_enabled()

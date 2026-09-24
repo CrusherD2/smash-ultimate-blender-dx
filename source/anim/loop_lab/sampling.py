@@ -4,7 +4,9 @@ import re
 import bpy
 
 from ...blender_compat import assign_action
-from ..fcurve_compat import get_all_action_fcurves, is_material_fcurve, is_visibility_fcurve
+from ..fcurve_compat import (
+    DOPESHEET_SPACER_PATH, get_all_action_fcurves, is_material_fcurve, is_visibility_fcurve,
+)
 from .analysis import ActionSamples, BoneSample
 
 _VIS_INDEX = re.compile(r'vis_track_entries\[(\d+)\]')
@@ -71,7 +73,23 @@ def sample_action(scene, arma, action, sap_action=None, frames=None):
         scene.frame_set(saved_frame)
     vis, mat = _sap_values(arma, sap_action, frames)
     lengths = {bone.name: bone.length for bone in arma.data.bones}
-    return ActionSamples(frames, bones, lengths, basis, vis, mat)
+    extra = _extra_values(action, sap_action, frames)
+    return ActionSamples(frames, bones, lengths, basis, vis, mat, extra)
+
+
+def _extra_values(action, sap_action, frames):
+    """Non-bone object curves and non-visibility/material data curves."""
+    extra = {}
+    for fcurve in get_all_action_fcurves(action, id_type='OBJECT'):
+        if not fcurve.data_path.startswith('pose.bones['):
+            extra[('OBJECT', fcurve.data_path, fcurve.array_index)] = [fcurve.evaluate(f) for f in frames]
+    if sap_action is not None:
+        for fcurve in get_all_action_fcurves(sap_action, id_type='ARMATURE'):
+            if (is_visibility_fcurve(fcurve) or is_material_fcurve(fcurve)
+                    or fcurve.data_path == DOPESHEET_SPACER_PATH):
+                continue
+            extra[('ARMATURE', fcurve.data_path, fcurve.array_index)] = [fcurve.evaluate(f) for f in frames]
+    return extra
 
 
 def _sap_values(arma, sap_action, frames):

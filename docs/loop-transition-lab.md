@@ -37,6 +37,9 @@ The thresholds behind each verdict are under **Thresholds**.
 - **Match Tangents** gives each Bezier curve the same slope leaving its first
   key and entering its last, so motion carries through the loop point.
 
+On actions whose motion-list **Move** flag is set, `Trans` travel is intended
+root motion: it is left out of the seam score and Reconcile never moves it.
+
 A steady motion that is reconciled over a short window can still change speed
 at the loop point; widen the Fade Window if the seam score stays high.
 
@@ -56,5 +59,8 @@ restores your actions, frame range and current frame.
   **Use Cancel Frame** switches at A's cancel frame marker instead of its last
   frame, and **Hard Cut** switches with no blending. Visibility switches to
   B's at the transition; material values are blended.
+
+Previews also carry the animation rig's IK/FK switches and other animated
+properties, switching them to B's at the transition.
 
 Nothing here is exported: previews exist only to judge how motions flow.

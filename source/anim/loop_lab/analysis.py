@@ -28,6 +28,9 @@ class ActionSamples:
     basis: dict = field(default_factory=dict)
     vis: dict = field(default_factory=dict)
     mat: dict = field(default_factory=dict)
+    # Other animated values previews must carry, e.g. the IK/FK switches:
+    # ('OBJECT' | 'ARMATURE', data_path, index) -> per-frame values.
+    extra: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -101,16 +104,17 @@ def _scale_animated(samples):
     return any(max(abs(p - q) for p, q in zip(sample.scale, first)) > 1e-6 for sample in samples)
 
 
-def bone_result(name, samples, length, thresholds, scale_animated):
+def bone_result(name, samples, length, thresholds, scale_animated, ignore_location=False):
     first, second, before_last, last = samples[0], samples[1], samples[-2], samples[-1]
     length = max(length, MIN_BONE_LENGTH)
     rot = quat_angle_deg(first.rot, last.rot)
-    loc = math.dist(first.loc, last.loc)
+    loc = 0.0 if ignore_location else math.dist(first.loc, last.loc)
     scale = max(abs(p - q) for p, q in zip(first.scale, last.scale)) if scale_animated else 0.0
     spin_in = quat_mul(last.rot, quat_conj(before_last.rot))
     spin_out = quat_mul(second.rot, quat_conj(first.rot))
     vel_deg = quat_angle_deg(spin_in, spin_out)
-    vel_loc = math.dist(_delta(last.loc, before_last.loc), _delta(second.loc, first.loc)) / length
+    vel_loc = 0.0 if ignore_location else (
+        math.dist(_delta(last.loc, before_last.loc), _delta(second.loc, first.loc)) / length)
     terms = (
         rot / thresholds.rot_deg,
         (loc / length) / thresholds.loc_ratio,
@@ -143,12 +147,13 @@ def verdict(results, thresholds):
     return 'GOOD'
 
 
-def analyze(samples, thresholds=Thresholds()):
+def analyze(samples, thresholds=Thresholds(), ignore_location=()):
+    """ignore_location: bones whose travel is intended (root motion on Move loops)."""
     if len(samples.frames) < 3:
         return LoopReport('TOO_SHORT', [], [], [])
     results = [
         bone_result(name, bone_samples, samples.bone_lengths.get(name, MIN_BONE_LENGTH),
-                    thresholds, _scale_animated(bone_samples))
+                    thresholds, _scale_animated(bone_samples), name in ignore_location)
         for name, bone_samples in samples.bones.items()
     ]
     results.sort(key=lambda result: result.score, reverse=True)
