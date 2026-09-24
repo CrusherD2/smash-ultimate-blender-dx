@@ -9,12 +9,6 @@ sys.path.insert(0, str(Path(__file__).parent))
 from loop_lab_fixture import build_broken_loop, build_second_action
 
 preview = importlib.import_module(MODULE + '.source.anim.loop_lab.preview')
-if not hasattr(bpy.types.Scene, 'sub_loop_lab'):
-    class _TempSettings(bpy.types.PropertyGroup):
-        preview: bpy.props.PointerProperty(type=preview.SUB_PG_loop_lab_preview)
-    bpy.utils.register_class(preview.SUB_PG_loop_lab_preview)
-    bpy.utils.register_class(_TempSettings)
-    bpy.types.Scene.sub_loop_lab = bpy.props.PointerProperty(type=_TempSettings)
 scene = bpy.context.scene
 state = scene.sub_loop_lab.preview
 

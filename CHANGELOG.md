@@ -11,6 +11,8 @@ the "What's New" popup shows them once after the update installs. Sections
 that aren't headed by a version number (like "Unreleased") are never shown.
 
 ## Unreleased
+- New Loop & Transition Lab panel: rates how well a loop joins up, colors the worst bones in the viewport, flags visibility and material jumps at the loop point, and can fix the ends and match tangents
+- Preview a loop repeated several times, or an A → B transition blended the way the game does it (or as a hard cut); exiting the preview restores your animation
 - New "Split Bones / Vis" button in the Dope Sheet header: splits it into a Bones editor on top and a Visibility / Material editor below, with Align and Merge buttons. Material tracks start collapsed so Visibility stays in focus
 
 ## 4.8.0 - 2026-09-23
