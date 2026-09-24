@@ -1,5 +1,6 @@
 """Loop & Transition Lab: scene settings, operators and sidebar panel."""
 import bpy
+from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 
 from ...blender_compat import set_pose_bone_select
@@ -12,6 +13,9 @@ from .timeline import PRESET_LABELS, pick_preset
 MAX_LISTED_BONES = 10
 # (armature name, action name) -> (fingerprint, LoopReport)
 _reports = {}
+# action name -> fingerprint; cleared whenever Blender reports an action edit,
+# so panel redraws during playback don't walk every key.
+_fingerprints = {}
 
 VERDICTS = {
     'GOOD': ('Good loop', 'CHECKMARK'),
@@ -46,7 +50,38 @@ def current_report(context):
 def is_stale(context):
     arma, action = _armature(context), _action(context)
     entry = _reports.get((arma.name, action.name)) if action is not None else None
-    return entry is not None and entry[0] != action_fingerprint(action)
+    return entry is not None and entry[0] != _cached_fingerprint(action)
+
+
+def _cached_fingerprint(action):
+    if action.name not in _fingerprints:
+        _fingerprints[action.name] = action_fingerprint(action)
+    return _fingerprints[action.name]
+
+
+def root_motion_bones(action):
+    """Bones whose travel is intended: Trans on actions flagged Move in the motion list."""
+    motion = getattr(action, 'sub_motion', None)
+    return {'Trans'} if motion is not None and motion.synced and motion.flag_move else set()
+
+
+@persistent
+def invalidate_fingerprints(_scene, depsgraph):
+    if depsgraph.id_type_updated('ACTION'):
+        _fingerprints.clear()
+
+
+@persistent
+def on_load_post(_=None):
+    """Module state doesn't survive a file load; resync it with the saved toggle."""
+    _reports.clear()
+    _fingerprints.clear()
+    heatmap.clear()
+    heatmap.disable()
+    scene = getattr(bpy.context, 'scene', None)
+    settings = getattr(scene, 'sub_loop_lab', None)
+    if settings is not None and settings.show_heatmap:
+        heatmap.enable()
 
 
 def _push_heatmap(context):
@@ -61,8 +96,10 @@ def run_analysis(context):
     arma, action = _armature(context), _action(context)
     settings = context.scene.sub_loop_lab
     samples = sample_action(context.scene, arma, action, paired_sap_action(arma, action))
-    report = analyze(samples, settings.thresholds())
-    _reports[(arma.name, action.name)] = (action_fingerprint(action), report)
+    report = analyze(samples, settings.thresholds(), root_motion_bones(action))
+    fingerprint = action_fingerprint(action)
+    _fingerprints[action.name] = fingerprint
+    _reports[(arma.name, action.name)] = (fingerprint, report)
     _push_heatmap(context)
     return report
 
@@ -183,7 +220,8 @@ class SUB_OT_loop_lab_reconcile(_EditsAction, bpy.types.Operator):
         report = _report_for_fix(context)
         frames = action_frames(action)
         names = [result.name for result in report.bones if result.score >= settings.reconcile_threshold]
-        changed, skipped = reconcile_endpoints(action, names, frames[0], frames[-1], settings.window_percent / 100.0)
+        changed, skipped = reconcile_endpoints(action, names, frames[0], frames[-1], settings.window_percent / 100.0,
+                                               skip_location=root_motion_bones(action))
         flipped = 0
         if settings.match_visibility:
             sap = paired_sap_action(arma, action) or current_actions(arma)[1]
@@ -408,15 +446,26 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.sub_loop_lab = PointerProperty(type=SUB_PG_loop_lab)
-    if preview.exit_stale_previews not in bpy.app.handlers.load_post:
-        bpy.app.handlers.load_post.append(preview.exit_stale_previews)
+    for handlers, handler in _handlers():
+        if handler not in handlers:
+            handlers.append(handler)
+
+
+def _handlers():
+    return (
+        (bpy.app.handlers.load_post, preview.exit_stale_previews),
+        (bpy.app.handlers.load_post, on_load_post),
+        (bpy.app.handlers.depsgraph_update_post, invalidate_fingerprints),
+    )
 
 
 def unregister():
     heatmap.disable()
     _reports.clear()
-    if preview.exit_stale_previews in bpy.app.handlers.load_post:
-        bpy.app.handlers.load_post.remove(preview.exit_stale_previews)
+    _fingerprints.clear()
+    for handlers, handler in _handlers():
+        if handler in handlers:
+            handlers.remove(handler)
     del bpy.types.Scene.sub_loop_lab
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)

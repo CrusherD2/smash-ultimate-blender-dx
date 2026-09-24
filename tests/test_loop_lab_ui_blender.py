@@ -82,6 +82,8 @@ assert not ui.heatmap.is_enabled()
 bpy.ops.sub.loop_lab_analyze()
 compat = importlib.import_module(MODULE + '.source.anim.fcurve_compat')
 compat.get_all_action_fcurves(action)[0].keyframe_points[0].co.y += 1.0
+action.update_tag()                       # what a real key edit does
+bpy.context.view_layer.update()
 assert ui.is_stale(bpy.context)
 
 print('loop lab ui OK')

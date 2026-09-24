@@ -114,13 +114,17 @@ def _enter(scene, arma):
 
 
 def _write_frames(arma, bone_preview, sap_preview, frames):
-    """frames: list of (frame, {bone: (loc, rot, scale)}, {vis name: bool}, {(path, index): value})."""
+    """frames: list of (frame, {bone: (loc, rot, scale)}, {vis name: bool}, {(path, index): value},
+    {(target, path, index): value})."""
     bones_writer = PoseKeyWriter(arma, interpolation='LINEAR')
     constant_writer = PoseKeyWriter(arma.data, interpolation='CONSTANT')
     linear_writer = PoseKeyWriter(arma.data, interpolation='LINEAR')
     entries = {entry.name: index for index, entry in enumerate(arma.data.sub_anim_properties.vis_track_entries)}
     previous_euler = {}
-    for frame, poses, vis, mat in frames:
+    for frame, poses, vis, mat, extra in frames:
+        for (target, path, index), value in extra.items():
+            writer = bones_writer if target == 'OBJECT' else linear_writer
+            writer.stash_channel(path, index, frame, value, 'LoopLab Extras')
         for name, (loc, rot, scale) in poses.items():
             pose_bone = arma.pose.bones.get(name)
             if pose_bone is None:
@@ -167,6 +171,10 @@ def _mat_at(samples, index):
     return {key: values[index] for key, values in samples.mat.items()}
 
 
+def _extra_at(samples, index):
+    return {key: values[index] for key, values in samples.extra.items()}
+
+
 def _finish(scene, first, last, markers):
     scene.frame_start, scene.frame_end = first, last
     for name, frame in markers:
@@ -174,17 +182,27 @@ def _finish(scene, first, last, markers):
     scene.frame_set(first)
 
 
+def _bake(scene, arma, frames, markers):
+    """Enter preview and write frames; on any failure restore the saved state."""
+    bone_preview, sap_preview = _enter(scene, arma)
+    try:
+        _write_frames(arma, bone_preview, sap_preview, frames)
+        _finish(scene, frames[0][0], frames[-1][0], markers)
+    except BaseException:
+        exit_preview(scene)
+        raise
+
+
 def bake_cycles(scene, arma, action, cycles):
     samples = sample_action(scene, arma, action, paired_sap_action(arma, action))
     start, end = samples.frames[0], samples.frames[-1]
     index_of = {frame: index for index, frame in enumerate(samples.frames)}
-    bone_preview, sap_preview = _enter(scene, arma)
     frames = []
     for offset, source in enumerate(cycle_source_frames(start, end, cycles)):
         index = index_of[source]
-        frames.append((start + offset, _pose_at(samples, index), _vis_at(samples, index), _mat_at(samples, index)))
-    _write_frames(arma, bone_preview, sap_preview, frames)
-    _finish(scene, start, frames[-1][0], [('loop', seam) for seam in cycle_seams(start, end, cycles)])
+        frames.append((start + offset, _pose_at(samples, index), _vis_at(samples, index),
+                       _mat_at(samples, index), _extra_at(samples, index)))
+    _bake(scene, arma, frames, [('loop', seam) for seam in cycle_seams(start, end, cycles)])
 
 
 def _blend_pose(frozen, target, weight):
@@ -220,7 +238,6 @@ def bake_transition(scene, arma, action_a, action_b, use_cancel_frame, blend_ove
     blend = blend_length(blend_override, motion_blend, hard_cut)
     plan = transition_frames(a.frames[0], transition, b.frames[0], b.frames[-1], blend)
 
-    bone_preview, sap_preview = _enter(scene, arma)
     frozen = a_index[transition]
     frames = []
     first_b = blend_end = None
@@ -228,7 +245,7 @@ def bake_transition(scene, arma, action_a, action_b, use_cancel_frame, blend_ove
         frame = a.frames[0] + offset
         if step.b_frame is None:
             index = a_index[step.a_frame]
-            frames.append((frame, _pose_at(a, index), _vis_at(a, index), _mat_at(a, index)))
+            frames.append((frame, _pose_at(a, index), _vis_at(a, index), _mat_at(a, index), _extra_at(a, index)))
             continue
         first_b = frame if first_b is None else first_b
         index = b_index[step.b_frame]
@@ -238,10 +255,10 @@ def bake_transition(scene, arma, action_a, action_b, use_cancel_frame, blend_ove
             mat = _blend_values(_mat_at(a, frozen), mat, step.weight)
         elif blend > 0 and blend_end is None:
             blend_end = frame
-        frames.append((frame, pose, _vis_at(b, index), mat))
-    _write_frames(arma, bone_preview, sap_preview, frames)
+        # Switches such as IK/FK change at the transition, like visibility.
+        frames.append((frame, pose, _vis_at(b, index), mat, _extra_at(b, index)))
     markers = [(f'{action_a.name} → {action_b.name}', first_b)]
     if blend_end is not None:
         markers.append(('blend end', blend_end))
-    _finish(scene, a.frames[0], frames[-1][0], markers)
+    _bake(scene, arma, frames, markers)
     return blend

@@ -131,3 +131,12 @@ def test_heat_color_ramp():
     assert close(analysis.heat_color(1.0), (1.0, 0.1, 0.05, 1.0))
     assert close(analysis.heat_color(5.0), analysis.heat_color(1.0))
     assert close(analysis.heat_color(0.5), (1.0, 0.85, 0.1, 1.0))
+
+
+def test_ignored_location_bones_skip_offset_and_speed():
+    # Root motion on a Move loop: Trans travels forward, which is intended.
+    frames = [BoneSample((0.1 * i, 0.0, 0.0), quat_z(0.0), (1.0, 1.0, 1.0)) for i in range(21)]
+    assert analysis.analyze(samples(Trans=frames)).verdict == 'VISIBLE'
+    report = analysis.analyze(samples(Trans=frames), ignore_location={'Trans'})
+    assert report.verdict == 'GOOD'
+    assert report.bones[0].loc == 0.0

@@ -65,7 +65,7 @@ def _reconcile_quaternion(curves, start, end, window):
             _write(fcurve, frame, component)
 
 
-def reconcile_endpoints(action, bone_names, start, end, window_fraction):
+def reconcile_endpoints(action, bone_names, start, end, window_fraction, skip_location=()):
     """Fade each bone's last-frame error back over the end of the action.
 
     Keys at or before end - window are never touched, so the first frame and
@@ -75,7 +75,8 @@ def reconcile_endpoints(action, bone_names, start, end, window_fraction):
     channels = _bone_channels(action)
     changed, skipped = [], []
     for name in bone_names:
-        props = {prop: curves for (bone, prop), curves in channels.items() if bone == name}
+        props = {prop: curves for (bone, prop), curves in channels.items()
+                 if bone == name and not (prop == 'location' and name in skip_location)}
         if not props:
             skipped.append(name)
             continue
