@@ -41,6 +41,12 @@ samples = sampling.sample_action(scene, arma, action, sap)
 report = analysis.analyze(samples)
 assert analysis.quat_angle_deg(samples.bones['Arm'][0].rot, samples.bones['Arm'][-1].rot) < 1e-2
 assert analysis.quat_angle_deg(samples.bones['Tail'][0].rot, samples.bones['Tail'][-1].rot) < 1e-2   # Review focus 2 (Euler)
+# Speed carries through the seam too (both ramps move 1.5 / 1 deg per frame on
+# the way out of frame START), so the fixed loop no longer lurches.
+for name in ('Arm', 'Tail'):
+    result = next(r for r in report.bones if r.name == name)
+    assert result.vel_deg < 0.1, (name, result.vel_deg)
+    assert result.score < 0.25, (name, result.score)
 
 # Visibility
 assert fixes.match_visibility(sap, START, END) == 1

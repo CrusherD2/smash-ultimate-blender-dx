@@ -1,10 +1,10 @@
 """Endpoint reconcile, seam visibility and tangent matching for the Loop Lab."""
 import re
 
-from mathutils import Quaternion
+from mathutils import Quaternion, Vector
 
 from ..fcurve_compat import get_all_action_fcurves, is_visibility_fcurve
-from .timeline import reconcile_weight, reconcile_window
+from .timeline import reconcile_window, seam_correction, seam_slope_term, window_position
 
 _BONE_PATH = re.compile(
     r'^pose\.bones\["(.+)"\]\.(location|rotation_quaternion|rotation_euler|scale)$')
@@ -23,7 +23,10 @@ def _bone_channels(action):
 
 
 def _window_frames(curves, end, window):
+    """Keyed frames inside the fade window, plus the last frame and the one before it."""
     frames = {float(end)}
+    if window >= 2:
+        frames.add(float(end - 1))
     for fcurve in curves:
         for point in fcurve.keyframe_points:
             if end - window + FRAME_EPSILON < point.co.x <= end + FRAME_EPSILON:
@@ -36,30 +39,50 @@ def _write(fcurve, frame, value):
 
 
 def _reconcile_scalar(fcurve, start, end, window):
-    delta = fcurve.evaluate(start) - fcurve.evaluate(end)
-    if abs(delta) < 1e-7:
+    """Land the last frame on the first and match the speed leaving the first frame.
+
+    The frame before the last is corrected so that last - before_last equals
+    second - first; a Hermite curve spreads both corrections over the window.
+    """
+    first, last = fcurve.evaluate(start), fcurve.evaluate(end)
+    delta = first - last
+    speed_out = fcurve.evaluate(start + 1) - first
+    before_end = (first - speed_out) - fcurve.evaluate(end - 1)
+    if abs(delta) < 1e-7 and abs(before_end) < 1e-7:
         return
-    targets = [(frame, fcurve.evaluate(frame) + reconcile_weight(frame, end, window) * delta)
-               for frame in _window_frames([fcurve], end, window)]
+    slope = seam_slope_term(delta, before_end, window)
+    targets = [
+        (frame, fcurve.evaluate(frame) + seam_correction(delta, slope, window_position(frame, end, window)))
+        for frame in _window_frames([fcurve], end, window)
+    ]
     for frame, value in targets:
         _write(fcurve, frame, value)
 
 
-def _reconcile_quaternion(curves, start, end, window):
-    def quat(frame):
-        return Quaternion([fcurve.evaluate(frame) for fcurve in curves])
+def _shortest(quaternion):
+    if quaternion.w < 0.0:
+        quaternion.negate()
+    return quaternion
 
-    first, last = quat(start).normalized(), quat(end).normalized()
-    if first.dot(last) < 0.0:
-        last.negate()
-    delta = first @ last.inverted()
-    if delta.angle < 1e-6:
+
+def _reconcile_quaternion(curves, start, end, window):
+    """Rotation version of _reconcile_scalar, working on the correction's exponential map."""
+    def quat(frame):
+        return Quaternion([fcurve.evaluate(frame) for fcurve in curves]).normalized()
+
+    first, last = quat(start), quat(end)
+    spin_out = _shortest(quat(start + 1) @ first.inverted())
+    delta = _shortest(first @ last.inverted())
+    wanted_before_end = spin_out.inverted() @ first
+    before_end = _shortest(wanted_before_end @ quat(end - 1).inverted())
+    if delta.angle < 1e-6 and before_end.angle < 1e-6:
         return
-    identity = Quaternion()
-    targets = [
-        (frame, identity.slerp(delta, reconcile_weight(frame, end, window)) @ quat(frame))
-        for frame in _window_frames(curves, end, window)
-    ]
+    delta_map = Vector(delta.to_exponential_map())
+    slope = seam_slope_term(delta_map, Vector(before_end.to_exponential_map()), window)
+    targets = []
+    for frame in _window_frames(curves, end, window):
+        correction = seam_correction(delta_map, slope, window_position(frame, end, window))
+        targets.append((frame, Quaternion(correction) @ quat(frame)))
     for frame, value in targets:
         for fcurve, component in zip(curves, value):
             _write(fcurve, frame, component)
@@ -68,8 +91,10 @@ def _reconcile_quaternion(curves, start, end, window):
 def reconcile_endpoints(action, bone_names, start, end, window_fraction, skip_location=()):
     """Fade each bone's last-frame error back over the end of the action.
 
-    Keys at or before end - window are never touched, so the first frame and
-    everything leading into the fade stay as authored.
+    The last frame lands on the first and moves at the speed the first frame
+    leaves with, so the seam hides both jumps and lurches. Keys at or before
+    end - window are never touched, so the first frame and everything leading
+    into the fade stay as authored.
     """
     window = reconcile_window(start, end, window_fraction)
     channels = _bone_channels(action)

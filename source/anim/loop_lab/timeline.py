@@ -49,13 +49,34 @@ def reconcile_window(start, end, fraction):
     return max(1, round((end - start) * fraction))
 
 
-def smoothstep(x):
-    x = min(1.0, max(0.0, x))
-    return x * x * (3.0 - 2.0 * x)
+def window_position(frame, end, window):
+    """0 where the fade window starts, 1 on the last frame."""
+    return min(1.0, max(0.0, (frame - (end - window)) / window))
 
 
-def reconcile_weight(frame, end, window):
-    return smoothstep((frame - (end - window)) / window)
+def _h01(t):
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _h11(t):
+    return t * t * (t - 1.0)
+
+
+def seam_slope_term(delta, before_end, window):
+    """Hermite tangent that makes the correction equal before_end one frame early.
+
+    With the last frame corrected by delta and the frame before it by
+    before_end, speed into the seam equals speed out of it.
+    """
+    if window < 2:
+        return 0.0 * delta
+    t = 1.0 - 1.0 / window
+    return (before_end - delta * _h01(t)) / _h11(t)
+
+
+def seam_correction(delta, slope_term, t):
+    """Correction at window position t: flat at 0, delta at 1. Works on scalars or vectors."""
+    return delta * _h01(t) + slope_term * _h11(t)
 
 
 def lerp(a, b, w):
