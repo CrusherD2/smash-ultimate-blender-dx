@@ -44,13 +44,31 @@ def test_blend_length_priority():
     assert timeline.blend_length(0, None, False) == 0
 
 
-def test_reconcile_weights():
+def test_reconcile_window():
     assert timeline.reconcile_window(1, 21, 0.2) == 4
     assert timeline.reconcile_window(1, 3, 0.01) == 1
-    assert timeline.reconcile_weight(17, 21, 4) == 0.0
-    assert timeline.reconcile_weight(21, 21, 4) == 1.0
-    assert timeline.reconcile_weight(19, 21, 4) == 0.5
-    assert 0.0 < timeline.reconcile_weight(18, 21, 4) < 0.5
+    assert timeline.window_position(17, 21, 4) == 0.0
+    assert timeline.window_position(19, 21, 4) == 0.5
+    assert timeline.window_position(21, 21, 4) == 1.0
+
+
+def test_seam_correction_hits_pose_and_speed():
+    # Correct by -30 at the last frame while making the frame before it land
+    # at -28.5 (so speed into the seam matches speed out of it).
+    delta, before_end, window = -30.0, -28.5, 4
+    slope = timeline.seam_slope_term(delta, before_end, window)
+    assert timeline.seam_correction(delta, slope, 0.0) == 0.0
+    assert math.isclose(timeline.seam_correction(delta, slope, 1.0), delta)
+    assert math.isclose(timeline.seam_correction(delta, slope, 0.75), before_end)
+    # Starts flat, so nothing lurches where the fade begins.
+    step = 1e-6
+    assert abs(timeline.seam_correction(delta, slope, step) / step) < 1e-2
+
+
+def test_seam_correction_with_one_frame_window_is_plain_offset():
+    slope = timeline.seam_slope_term(5.0, 123.0, 1)
+    assert slope == 0.0
+    assert timeline.seam_correction(5.0, slope, 1.0) == 5.0
 
 
 def test_slerp_midpoint_and_shortest_path():

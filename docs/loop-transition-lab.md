@@ -40,8 +40,10 @@ The thresholds behind each verdict are under **Thresholds**.
 On actions whose motion-list **Move** flag is set, `Trans` travel is intended
 root motion: it is left out of the seam score and Reconcile never moves it.
 
-A steady motion that is reconciled over a short window can still change speed
-at the loop point; widen the Fade Window if the seam score stays high.
+Reconcile also matches speed: the last frame arrives moving the way the first
+frame leaves, so the loop point neither jumps nor lurches. A large correction
+squeezed into a small Fade Window happens quickly inside the window; widen it
+for a gentler fix.
 
 ## Previews
 
