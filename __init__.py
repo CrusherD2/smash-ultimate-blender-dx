@@ -98,6 +98,9 @@ def register():
     from .source.anim import motion_list_ui
     motion_list_ui.register()
 
+    from .source.anim.loop_lab import ui as loop_lab_ui
+    loop_lab_ui.register()
+
     from .source import drag_drop
     drag_drop.register()
 
@@ -123,6 +126,9 @@ def unregister():
 
     from .source import drag_drop
     drag_drop.unregister()
+
+    from .source.anim.loop_lab import ui as loop_lab_ui
+    loop_lab_ui.unregister()
 
     from .source.anim import motion_list_ui
     motion_list_ui.unregister()

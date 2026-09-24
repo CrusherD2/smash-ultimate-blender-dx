@@ -211,6 +211,15 @@ rest. Full guide: [`docs/custom-components.md`](docs/custom-components.md).
   builds a chosen preset alongside the regular rig; `.nuanmb` export samples the
   evaluated skeleton and omits controller bones
 
+### Loop & Transition Lab
+
+Checks how well a loop joins up (idle, walk, run, fall, swim, taunts): a
+per-bone seam score with a viewport heatmap, velocity comparison across the
+loop point, and visibility/material jumps. **Reconcile Endpoints** and
+**Match Tangents** fix the seam. Previews play the loop several times, or an
+A → B transition blended the way the game does it, then restore your
+animation. See [Loop & Transition Lab](docs/loop-transition-lab.md).
+
 ### GIF or Photo and Animation Navigation
 
 On the Action Editor / Dope Sheet header (and in Animation Tools):
