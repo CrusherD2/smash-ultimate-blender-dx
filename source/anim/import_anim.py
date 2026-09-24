@@ -20,7 +20,9 @@ from ..import_paths import walk_import_folders
 from ..model.import_model import get_blender_transform
 from ..blender_compat import assign_action, draw_progress, ensure_action_slot
 from ..addon_preferences import format_animation_name_on_import
-from .fcurve_compat import find_fcurve, new_fcurve, style_material_fcurve, style_visibility_fcurve
+from .fcurve_compat import (
+    collapse_material_groups, find_fcurve, new_fcurve, style_material_fcurve, style_visibility_fcurve,
+)
 from .visibility_tracks import merge_imported_visibility_nodes, visibility_name_from_mesh
 from .raw_anim import (
     RAW_ANIM_EXTENSION,
@@ -1752,6 +1754,7 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
         setup_visibility_drivers(arma)
     if material_group:
         setup_material_drivers(arma)
+        collapse_material_groups(sap_action)
 
     # Assign actions (and slots on Blender 4.4+ / 5.x).
     assign_action(arma.animation_data, bone_action)

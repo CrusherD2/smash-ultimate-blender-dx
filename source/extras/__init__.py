@@ -38,6 +38,7 @@ from . import stage_tools
 from . import animation_scroll
 from . import viewport_capture
 from . import timeline_fps
+from . import dopesheet_split
 from . import refresh_bone_drawing
 from . import collection_presets
 from . import ik_floor_contact
@@ -62,6 +63,7 @@ def register():
     # Register animation_scroll
     animation_scroll.register()
     timeline_fps.register()
+    dopesheet_split.register()
     refresh_bone_drawing.register()
     collection_presets.register()
     ik_floor_contact.register()
@@ -99,6 +101,7 @@ def unregister():
     ik_floor_contact.unregister()
     collection_presets.unregister()
     refresh_bone_drawing.unregister()
+    dopesheet_split.unregister()
     timeline_fps.unregister()
     # Unregister animation_scroll
     animation_scroll.unregister()

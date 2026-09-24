@@ -249,6 +249,7 @@ _EYE_CTRL_BONE = 'BL_EyeLook'
 _EYE_OPT_PREFIX = 'BL_Eye_'
 
 VISIBILITY_GROUP = 'Visibility'
+MATERIAL_GROUP_PREFIX = 'Material ('
 IK_FK_GROUP = 'FK to IK Swap'
 # Blank-looking Dope Sheet row between pose animation and Visibility / IK switch.
 DOPESHEET_SPACER_GROUP = '\u2003'
@@ -427,6 +428,28 @@ def _move_action_group(groups, name, to_index):
         groups.move(from_index, to_index)
     except (AttributeError, TypeError, RuntimeError):
         pass
+
+
+def _set_groups_expanded(action, matches, expanded):
+    for groups in _iter_action_groups(action):
+        for group in groups:
+            if not matches(group.name):
+                continue
+            try:
+                group.show_expanded = expanded
+            except (AttributeError, TypeError, RuntimeError):
+                pass
+
+
+def collapse_material_groups(action):
+    """Collapse `Material (...)` groups so Visibility stays the focus."""
+    _set_groups_expanded(action, lambda name: name.startswith(MATERIAL_GROUP_PREFIX), False)
+
+
+def focus_visibility_groups(action):
+    """Expand Visibility and collapse Material groups."""
+    _set_groups_expanded(action, lambda name: name == VISIBILITY_GROUP, True)
+    collapse_material_groups(action)
 
 
 def order_armature_channel_groups(action):
