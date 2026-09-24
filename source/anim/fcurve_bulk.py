@@ -98,6 +98,10 @@ class PoseKeyWriter:
         for index, value in enumerate(values):
             self.stash_channel(data_path, index, frame, value, group)
 
+    def mark_quaternion(self, data_path):
+        """Hemisphere-align this 4-channel path on flush, like stash_pose_bone does."""
+        self._quaternion_paths.add(data_path)
+
     def stash_pose_bone(self, pose_bone, frame):
         """Stash the bone's current basis transform: location, rotation, scale.
 
