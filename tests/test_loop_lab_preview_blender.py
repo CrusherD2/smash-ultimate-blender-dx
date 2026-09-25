@@ -49,7 +49,7 @@ assert (scene.frame_start, scene.frame_end, scene.frame_current) == (5, 50, 7)
 assert leftovers() == ([], [])
 
 # Transition: A ends at 30 deg, B holds 90 deg, blend 4 -> midpoint (weight .5) at B frame 2.
-used = preview.bake_transition(scene, arma, action, walk, False, 4, False)
+used = preview.bake_transition(scene, arma, action, walk, None, 4, False)
 assert used == 4
 assert (scene.frame_start, scene.frame_end) == (1, 32)
 assert math.isclose(arm_angle(21), 30.0, abs_tol=0.1)       # last A frame
@@ -61,13 +61,13 @@ assert markers == {'LoopLab: a00wait1 → b00walkslow': 22, 'LoopLab: blend end'
 # Motion-list blend frames and hard cut
 walk.sub_motion.blend_frames = 6
 walk.sub_motion.synced = True
-assert preview.bake_transition(scene, arma, action, walk, False, 0, False) == 6
-assert preview.bake_transition(scene, arma, action, walk, False, 0, True) == 0
+assert preview.bake_transition(scene, arma, action, walk, None, 0, False) == 6
+assert preview.bake_transition(scene, arma, action, walk, None, 0, True) == 0
 assert math.isclose(arm_angle(22), 90.0, abs_tol=0.1)
 
 # Cancel frame moves the transition.
 action.pose_markers.new('Cancel Frame').frame = 11
-preview.bake_transition(scene, arma, action, walk, True, 0, True)
+preview.bake_transition(scene, arma, action, walk, preview.CANCEL_FRAME_MARKER, 0, True)
 assert (scene.frame_start, scene.frame_end) == (1, 22)
 preview.exit_preview(scene)
 assert arma.animation_data.action == action and leftovers() == ([], [])

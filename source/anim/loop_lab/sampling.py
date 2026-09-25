@@ -18,6 +18,15 @@ def paired_sap_action(arma, action):
     return bpy.data.actions.get(f'{arma.name} {action.name} SAP Data')
 
 
+ROOT_MOTION_BONE = 'Trans'
+
+
+def root_motion_bones(action):
+    """Bones whose travel is intended: Trans on actions flagged Move in the motion list."""
+    motion = getattr(action, 'sub_motion', None)
+    return {ROOT_MOTION_BONE} if motion is not None and motion.synced and motion.flag_move else set()
+
+
 def action_frames(action):
     start, end = action.frame_range
     return list(range(int(round(start)), int(round(end)) + 1))
