@@ -10,13 +10,17 @@ from bpy.props import BoolProperty, IntProperty, PointerProperty, StringProperty
 from mathutils import Quaternion
 
 from ..fcurve_bulk import PoseKeyWriter
-from ..motion_list_ui import cancel_frame
-from .sampling import assign, current_actions, paired_sap_action, sample_action
+from .sampling import (
+    ROOT_MOTION_BONE, assign, current_actions, paired_sap_action, root_motion_bones, sample_action,
+)
 from .timeline import (
-    blend_length, cycle_seams, cycle_source_frames, lerp, slerp, transition_frames,
+    blend_length, cycle_index, cycle_seams, cycle_source_frames, lerp, slerp, transition_frames,
 )
 
 PREVIEW_NAME = 'LoopLab_Preview'
+CANCEL_FRAME_MARKER = 'Cancel Frame'
+# Where game_dash calls enable_transition_term(FIGHTER_STATUS_TRANSITION_TERM_ID_DASH_TO_RUN).
+DASH_TO_RUN_MARKER = 'Dash To Run'
 MARKER_PREFIX = 'LoopLab: '
 _CONSTANT_MATERIAL = ('custom_bool', 'pattern_index')
 
@@ -158,9 +162,23 @@ def _write_frames(arma, bone_preview, sap_preview, frames):
     linear_writer.flush(sap_preview)
 
 
-def _pose_at(samples, index):
-    return {name: (values[index].loc, values[index].rot, values[index].scale)
+def _pose_at(samples, index, root_offset=None):
+    pose = {name: (values[index].loc, values[index].rot, values[index].scale)
             for name, values in samples.basis.items()}
+    if root_offset is not None and ROOT_MOTION_BONE in pose:
+        loc, rot, scale = pose[ROOT_MOTION_BONE]
+        pose[ROOT_MOTION_BONE] = (tuple(p + q for p, q in zip(loc, root_offset)), rot, scale)
+    return pose
+
+
+def _root_location(samples, index):
+    values = samples.basis.get(ROOT_MOTION_BONE)
+    return values[index].loc if values else None
+
+
+def _marker_frame(action, name):
+    marker = action.pose_markers.get(name) if name else None
+    return None if marker is None else int(marker.frame)
 
 
 def _vis_at(samples, index):
@@ -197,10 +215,17 @@ def bake_cycles(scene, arma, action, cycles):
     samples = sample_action(scene, arma, action, paired_sap_action(arma, action))
     start, end = samples.frames[0], samples.frames[-1]
     index_of = {frame: index for index, frame in enumerate(samples.frames)}
+    # A Move loop keeps travelling: each repeat starts where the last one ended.
+    travel = None
+    if root_motion_bones(action) and ROOT_MOTION_BONE in samples.basis:
+        first, last = _root_location(samples, 0), _root_location(samples, -1)
+        travel = tuple(q - p for p, q in zip(first, last))
     frames = []
     for offset, source in enumerate(cycle_source_frames(start, end, cycles)):
         index = index_of[source]
-        frames.append((start + offset, _pose_at(samples, index), _vis_at(samples, index),
+        repeat = cycle_index(offset, start, end)
+        root_offset = tuple(v * repeat for v in travel) if travel and repeat else None
+        frames.append((start + offset, _pose_at(samples, index, root_offset), _vis_at(samples, index),
                        _mat_at(samples, index), _extra_at(samples, index)))
     _bake(scene, arma, frames, [('loop', seam) for seam in cycle_seams(start, end, cycles)])
 
@@ -223,22 +248,28 @@ def _blend_values(frozen, target, weight):
     return merged
 
 
-def bake_transition(scene, arma, action_a, action_b, use_cancel_frame, blend_override, hard_cut):
+def bake_transition(scene, arma, action_a, action_b, switch_marker, blend_override, hard_cut):
+    """Play A then B. switch_marker names a pose marker on A (CANCEL_FRAME_MARKER,
+    DASH_TO_RUN_MARKER) to switch at instead of A's last frame; None uses the last frame."""
     a = sample_action(scene, arma, action_a, paired_sap_action(arma, action_a))
     b = sample_action(scene, arma, action_b, paired_sap_action(arma, action_b))
     a_index = {frame: index for index, frame in enumerate(a.frames)}
     b_index = {frame: index for index, frame in enumerate(b.frames)}
     transition = a.frames[-1]
-    if use_cancel_frame:
-        cancel = cancel_frame(action_a)
-        if cancel is not None and a.frames[0] <= cancel <= transition:
-            transition = cancel
+    marked = _marker_frame(action_a, switch_marker)
+    if marked is not None and a.frames[0] <= marked <= transition:
+        transition = marked
     motion = getattr(action_b, 'sub_motion', None)
     motion_blend = motion.blend_frames if motion is not None and motion.synced else None
     blend = blend_length(blend_override, motion_blend, hard_cut)
     plan = transition_frames(a.frames[0], transition, b.frames[0], b.frames[-1], blend)
 
     frozen = a_index[transition]
+    # When A moves the fighter (Move flag), B continues from A's root position
+    # at the switch instead of snapping back to the world origin.
+    root_offset = None
+    if root_motion_bones(action_a):
+        root_offset = _root_location(a, frozen)
     frames = []
     first_b = blend_end = None
     for offset, step in enumerate(plan):
@@ -249,7 +280,7 @@ def bake_transition(scene, arma, action_a, action_b, use_cancel_frame, blend_ove
             continue
         first_b = frame if first_b is None else first_b
         index = b_index[step.b_frame]
-        pose, mat = _pose_at(b, index), _mat_at(b, index)
+        pose, mat = _pose_at(b, index, root_offset), _mat_at(b, index)
         if step.weight < 1.0:
             pose = _blend_pose(_pose_at(a, frozen), pose, step.weight)
             mat = _blend_values(_mat_at(a, frozen), mat, step.weight)

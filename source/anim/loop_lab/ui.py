@@ -4,10 +4,12 @@ from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 
 from ...blender_compat import set_pose_bone_select
-from . import heatmap, preview
+from . import acmd, heatmap, preview
 from .analysis import Thresholds, analyze, is_loop_name
 from .fixes import match_tangents, match_visibility, reconcile_endpoints
-from .sampling import action_fingerprint, action_frames, current_actions, paired_sap_action, sample_action
+from .sampling import (
+    action_fingerprint, action_frames, current_actions, paired_sap_action, root_motion_bones, sample_action,
+)
 from .timeline import PRESET_LABELS, pick_preset
 
 MAX_LISTED_BONES = 10
@@ -57,12 +59,6 @@ def _cached_fingerprint(action):
     if action.name not in _fingerprints:
         _fingerprints[action.name] = action_fingerprint(action)
     return _fingerprints[action.name]
-
-
-def root_motion_bones(action):
-    """Bones whose travel is intended: Trans on actions flagged Move in the motion list."""
-    motion = getattr(action, 'sub_motion', None)
-    return {'Trans'} if motion is not None and motion.synced and motion.flag_move else set()
 
 
 @persistent
@@ -145,8 +141,14 @@ class SUB_PG_loop_lab(bpy.types.PropertyGroup):
         description='Motion that plays first')
     action_b: PointerProperty(type=bpy.types.Action, name='B', poll=_bone_action_poll,
         description='Motion that plays second')
-    use_cancel_frame: BoolProperty(name='Use Cancel Frame',
-        description="Switch to B at A's cancel frame instead of its last frame")
+    transition_point: EnumProperty(name='Switch At', default='END', items=[
+        ('END', 'Last Frame', "Switch to B after A's last frame"),
+        ('CANCEL', 'Cancel Frame', "Switch at A's Cancel Frame marker"),
+        ('DASH_TO_RUN', 'Dash → Run', "Switch where game_dash enables Dash -> Run (the Dash To Run marker)"),
+    ], description='Frame of A where the switch to B happens')
+    acmd_source: StringProperty(name='ACMD Source', subtype='DIR_PATH',
+        description="Folder with the moveset's Rust scripts. Leave empty to find it from the "
+                    "animation folder; without an override the base fighter's dumped scripts are used")
     blend_override: IntProperty(name='Blend Frames', default=0, min=0, max=255,
         description="Crossfade length; 0 uses B's motion-list blend frames")
     hard_cut: BoolProperty(name='Hard Cut', description='Switch straight to B with no crossfade')
@@ -268,6 +270,80 @@ class SUB_OT_loop_lab_preview_cycles(bpy.types.Operator):
         return {'FINISHED'}
 
 
+SWITCH_MARKERS = {
+    'END': None,
+    'CANCEL': preview.CANCEL_FRAME_MARKER,
+    'DASH_TO_RUN': preview.DASH_TO_RUN_MARKER,
+}
+
+
+def _motion_folder(context, arma):
+    """The folder this armature's animations were imported from (fighter/<name>/motion/...)."""
+    import json
+    try:
+        folders = list(json.loads(arma.get('sub_anim_import_folders', '[]')))
+    except (TypeError, ValueError):
+        folders = []
+    ssp = getattr(context.scene, 'sub_scene_properties', None)
+    folders.append(getattr(ssp, 'animation_import_folder_path', '') or '')
+    return next((folder for folder in folders if acmd.fighter_from_path(folder)), folders[0])
+
+
+def read_dash_to_run(context, arma, action):
+    """Place the Dash To Run marker from ACMD; returns (blender frame, source). Raises LookupError."""
+    frame, source = acmd.resolve_dash_to_run(
+        _motion_folder(context, arma), bpy.path.abspath(context.scene.sub_loop_lab.acmd_source))
+    blender_frame = int(round(action.frame_range[0])) + acmd.frame_index(frame)
+    marker = (action.pose_markers.get(preview.DASH_TO_RUN_MARKER)
+              or action.pose_markers.new(preview.DASH_TO_RUN_MARKER))
+    marker.frame = blender_frame
+    return blender_frame, source
+
+
+def _dash_action(context):
+    return context.scene.sub_loop_lab.action_a or _action(context)
+
+
+class SUB_OT_loop_lab_read_dash_to_run(bpy.types.Operator):
+    bl_idname = 'sub.loop_lab_read_dash_to_run'
+    bl_label = 'Read from ACMD'
+    bl_description = ("Find where game_dash enables Dash -> Run, in the moveset's scripts or else the "
+                      "base fighter's dumped scripts, and place the Dash To Run marker on A")
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return _armature(context) is not None and _dash_action(context) is not None
+
+    def execute(self, context):
+        action = _dash_action(context)
+        try:
+            frame, source = read_dash_to_run(context, _armature(context), action)
+        except LookupError as error:
+            self.report({'ERROR'}, str(error))
+            return {'CANCELLED'}
+        self.report({'INFO'}, f'Dash To Run on {action.name} at frame {frame} (from {source})')
+        return {'FINISHED'}
+
+
+class SUB_OT_loop_lab_set_dash_to_run_marker(bpy.types.Operator):
+    bl_idname = 'sub.loop_lab_set_dash_to_run_marker'
+    bl_label = 'Set Dash To Run Marker'
+    bl_description = 'Place the Dash To Run marker on the active action at the current frame'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return _action(context) is not None
+
+    def execute(self, context):
+        action = _action(context)
+        marker = (action.pose_markers.get(preview.DASH_TO_RUN_MARKER)
+                  or action.pose_markers.new(preview.DASH_TO_RUN_MARKER))
+        marker.frame = context.scene.frame_current
+        return {'FINISHED'}
+
+
 class SUB_OT_loop_lab_preview_transition(bpy.types.Operator):
     bl_idname = 'sub.loop_lab_preview_transition'
     bl_label = 'Preview Transition'
@@ -283,7 +359,15 @@ class SUB_OT_loop_lab_preview_transition(bpy.types.Operator):
         if a is None or b is None or a == b:
             self.report({'ERROR'}, 'Choose two different actions for A and B')
             return {'CANCELLED'}
-        blend = preview.bake_transition(context.scene, arma, a, b, settings.use_cancel_frame,
+        switch_marker = SWITCH_MARKERS[settings.transition_point]
+        if switch_marker == preview.DASH_TO_RUN_MARKER and a.pose_markers.get(switch_marker) is None:
+            try:
+                frame, source = read_dash_to_run(context, arma, a)
+            except LookupError as error:
+                self.report({'ERROR'}, f'No Dash To Run marker on {a.name}, and reading ACMD failed: {error}')
+                return {'CANCELLED'}
+            self.report({'INFO'}, f'Dash To Run at frame {frame} (from {source})')
+        blend = preview.bake_transition(context.scene, arma, a, b, switch_marker,
                                         settings.blend_override, settings.hard_cut)
         self.report({'INFO'}, f'Blending over {blend} frames' if blend else 'Hard cut')
         return {'FINISHED'}
@@ -318,6 +402,11 @@ class SUB_OT_loop_lab_preset(bpy.types.Operator):
             return {'CANCELLED'}
         settings.action_a = bpy.data.actions[a_name]
         settings.action_b = bpy.data.actions[b_name]
+        # Dash -> Run is decided by game_dash, not the cancel frame or the dash's end.
+        if self.preset == 'DASH_RUN':
+            settings.transition_point = 'DASH_TO_RUN'
+        elif settings.transition_point == 'DASH_TO_RUN':
+            settings.transition_point = 'END'
         return {'FINISHED'}
 
 
@@ -385,9 +474,16 @@ class SUB_PT_loop_lab(bpy.types.Panel):
             grid.operator(SUB_OT_loop_lab_preset.bl_idname, text=label).preset = key
         box.prop(settings, 'action_a')
         box.prop(settings, 'action_b')
-        row = box.row(align=True)
-        row.prop(settings, 'use_cancel_frame')
-        row.prop(settings, 'hard_cut')
+        box.prop(settings, 'transition_point')
+        if settings.transition_point == 'DASH_TO_RUN':
+            action = settings.action_a
+            marker = action.pose_markers.get(preview.DASH_TO_RUN_MARKER) if action else None
+            row = box.row(align=True)
+            row.label(text=f'Frame {marker.frame}' if marker else 'No marker yet', icon='MARKER_HLT')
+            row.operator(SUB_OT_loop_lab_read_dash_to_run.bl_idname, icon='FILE_SCRIPT')
+            row.operator(SUB_OT_loop_lab_set_dash_to_run_marker.bl_idname, text='', icon='MARKER')
+            box.prop(settings, 'acmd_source')
+        box.prop(settings, 'hard_cut')
         sub = box.row()
         sub.enabled = not settings.hard_cut
         sub.prop(settings, 'blend_override')
@@ -437,6 +533,8 @@ classes = (
     SUB_OT_loop_lab_preview_transition,
     SUB_OT_loop_lab_exit_preview,
     SUB_OT_loop_lab_preset,
+    SUB_OT_loop_lab_read_dash_to_run,
+    SUB_OT_loop_lab_set_dash_to_run_marker,
     SUB_PT_loop_lab,
     SUB_PT_loop_lab_thresholds,
 )

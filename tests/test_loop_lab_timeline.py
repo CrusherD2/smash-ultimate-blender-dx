@@ -94,3 +94,8 @@ def test_presets_prefer_exact_motion_names():
     assert timeline.pick_preset(names, 'ATTACK_WAIT') == ('attack11', 'a00wait1')
     assert timeline.pick_preset(['a00wait1'], 'WALK_DASH') == (None, None)
     assert set(timeline.PRESET_LABELS) == set(timeline.PRESETS)
+
+
+def test_cycle_index_counts_completed_loops():
+    # Frames 1..5 repeated 3 times: preview offsets 0..12.
+    assert [timeline.cycle_index(offset, 1, 5) for offset in (0, 4, 5, 8, 9, 12)] == [0, 0, 1, 1, 2, 2]

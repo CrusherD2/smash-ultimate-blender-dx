@@ -18,6 +18,12 @@ def cycle_source_frames(start, end, cycles):
     return frames
 
 
+def cycle_index(offset, start, end):
+    """Which repeat (0-based) the preview frame at offset belongs to."""
+    length = end - start
+    return 0 if offset <= length else (offset - 1) // length
+
+
 def cycle_seams(start, end, cycles):
     return [start + (end - start) * index for index in range(1, cycles)]
 

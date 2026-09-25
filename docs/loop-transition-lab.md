@@ -53,14 +53,46 @@ restores your actions, frame range and current frame.
 
 - **Preview Cycles** repeats the action **Cycles** times. The repeated first
   frame is skipped, since in Smash loops the last frame already equals the
-  first. `LoopLab: loop` markers show each loop point.
+  first. `LoopLab: loop` markers show each loop point. If the action's
+  motion-list **Move** flag is set, each repeat starts where the last one
+  ended, so a run keeps travelling instead of snapping back to the origin.
 - **Preview Transition** plays **A**, then **B**. The preset buttons fill A
   and B from actions in the file by name. By default the game's blend is
   imitated: A's pose at the switch is frozen and faded into B while B keeps
   playing, over B's motion-list **blend frames** (or **Blend Frames**, if set).
-  **Use Cancel Frame** switches at A's cancel frame marker instead of its last
-  frame, and **Hard Cut** switches with no blending. Visibility switches to
-  B's at the transition; material values are blended.
+  **Switch At** picks the frame of A where B takes over: its **Last Frame**,
+  its **Cancel Frame** marker, or **Dash → Run**. **Hard Cut** switches with
+  no blending. Visibility switches to B's at the transition; material values
+  are blended.
+- If A's motion-list **Move** flag is set, B's `Trans` is offset by A's
+  `Trans` position at the switch, so the fighter carries on from where A left
+  it instead of teleporting back to the world origin.
+
+### Dash → Run
+
+Dash doesn't hand over to Run at its cancel frame: the game switches where
+the `game_dash` ACMD script calls
+`enable_transition_term(FIGHTER_STATUS_TRANSITION_TERM_ID_DASH_TO_RUN)`. The
+**Dash → Run** preset selects that switch point, which reads a pose marker
+named `Dash To Run` on the dash action.
+
+**Read from ACMD** places the marker for you:
+
+1. It searches the moveset's own Rust scripts for a `game_dash` override. The
+   moveset is found by walking up from the animation's import folder to the
+   folder holding `Cargo.toml`, or you can pick one under **ACMD Source**.
+   Hidden folders (such as `.temp`) and `target` are skipped, and files under
+   a folder named after the fighter are preferred.
+2. If the moveset doesn't override `game_dash`, it downloads the base
+   fighter's dumped script from
+   [WuBoytH/SSBU-Dumped-Scripts](https://github.com/WuBoytH/SSBU-Dumped-Scripts)
+   (for example `lua2cpp_pacman/pacman/Dash.txt` for a Pac-Man slot). The
+   fighter comes from the `fighter/<name>/motion` import path.
+
+ACMD frames count from 1, so `frame(agent.lua_state_agent, 11.0)` puts the
+marker 10 frames after the action's first frame. **Preview Transition** reads
+the ACMD by itself when the marker is missing, and the marker button next to
+**Read from ACMD** sets it by hand at the current frame.
 
 Previews also carry the animation rig's IK/FK switches and other animated
 properties, switching them to B's at the transition.
