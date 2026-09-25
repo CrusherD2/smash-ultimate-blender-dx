@@ -114,6 +114,7 @@ PRESETS = {
     'DASH_RUN': (('dash',), ('run',)),
     'FALL_LANDING': (('fall',), ('landingheavy', 'landinglight', 'landing')),
     'ATTACK_WAIT': (('attack11', 'attack'), ('wait1', 'wait')),
+    'AERIAL_FALL': (('attackairn', 'attackair'), ('fall', 'fallaerial')),
 }
 PRESET_LABELS = {
     'WAIT_WALK': 'Wait → Walk',
@@ -121,6 +122,7 @@ PRESET_LABELS = {
     'DASH_RUN': 'Dash → Run',
     'FALL_LANDING': 'Fall → Landing',
     'ATTACK_WAIT': 'Attack → Wait',
+    'AERIAL_FALL': 'Aerial → Fall',
 }
 _MOTION_PREFIX = re.compile(r'^[a-z]\d\d')
 

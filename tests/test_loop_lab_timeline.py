@@ -99,3 +99,11 @@ def test_presets_prefer_exact_motion_names():
 def test_cycle_index_counts_completed_loops():
     # Frames 1..5 repeated 3 times: preview offsets 0..12.
     assert [timeline.cycle_index(offset, 1, 5) for offset in (0, 4, 5, 8, 9, 12)] == [0, 0, 1, 1, 2, 2]
+
+
+def test_aerial_fall_preset():
+    names = ['c05attackairf', 'c05attackairn', 'c05attackairlw', 'e00fall', 'e01fallaerial', 'a00wait1']
+    assert timeline.pick_preset(names, 'AERIAL_FALL') == ('c05attackairn', 'e00fall')
+    # Any aerial will do when there is no neutral air; fall_aerial when plain fall is missing.
+    assert timeline.pick_preset(['c05attackairlw', 'e01fallaerial'], 'AERIAL_FALL') == ('c05attackairlw', 'e01fallaerial')
+    assert timeline.PRESET_LABELS['AERIAL_FALL'] == 'Aerial → Fall'
