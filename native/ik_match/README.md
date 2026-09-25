@@ -5,6 +5,9 @@ Blender dependency-graph updates. Python captures the pre-IK pose once per frame
 Rust converts the detached numeric inputs and solves them, and Python retains
 the original search order, scoring and key writer. No Rust worker accesses
 Blender data. The standalone CLI is also retained for numerical diagnostics.
+The capture crosses the FFI as packed float32 (`sub_ik_create_packed`); every
+captured value is already float32 in Blender, so this carries exactly what the
+JSON capture (`sub_ik_create_raw`, still used with an older library) did.
 
 The Windows x64 library is bundled at `native/bin/sub_ik_match_native.dll`.
 It is enabled by default where it is supported, on the corpus evidence in

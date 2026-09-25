@@ -110,7 +110,47 @@ class Solver:
                 ctypes.POINTER(ctypes.c_double), ctypes.c_double, ctypes.c_size_t,
                 ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_float), ctypes.c_size_t]
             library.sub_ik_search.restype = ctypes.c_int
+            # Added after ABI 3 without a bump; an older library keeps JSON.
+            if hasattr(library, 'sub_ik_create_packed'):
+                library.sub_ik_create_packed.argtypes = [
+                    ctypes.POINTER(ctypes.c_float), ctypes.c_size_t, ctypes.c_size_t,
+                    ctypes.c_size_t, ctypes.c_uint32]
+                library.sub_ik_create_packed.restype = ctypes.c_void_p
             _dll = library
+        if hasattr(_dll, 'sub_ik_create_packed'):
+            self.handle = self._create_packed(obj, bones, con)
+        else:
+            self.handle = self._create_json(obj, bones, con)
+        if not self.handle:
+            raise RuntimeError('Rust rejected the captured IK problem')
+        self.buffer = (ctypes.c_float * (16*len(bones)))()
+        self.bones = tuple(bones)
+        self.fallback = False
+
+    @staticmethod
+    def _create_packed(obj, bones, con):
+        """The JSON capture's fields as raw float32, in sub_ik_create_packed's order.
+
+        Every value read here is float32 inside Blender, so passing it as a
+        c_float is exact -- the same numbers the JSON path formats and parses.
+        """
+        parent = bones[0].parent.matrix if bones[0].parent else Matrix.Identity(4)
+        values = [v for matrix in (parent, obj.matrix_world,
+                                   obj.pose.bones[con.subtarget].matrix,
+                                   obj.pose.bones[con.pole_subtarget].matrix)
+                  for row in matrix for v in row]
+        for bone in bones:
+            values.extend(v for row in bone.matrix for v in row)
+            values.extend(v for row in bone.bone.matrix for v in row)
+            values.extend(bone.head)
+            values.extend(bone.tail)
+            values.append(bone.bone.length)
+        backend = 1 if os.environ.get('SUB_NATIVE_SVD', 'approximate') == 'eigen' else 0
+        packed = (ctypes.c_float * len(values))(*values)
+        return _dll.sub_ik_create_packed(packed, len(values), len(bones), con.iterations, backend)
+
+    @staticmethod
+    def _create_json(obj, bones, con):
         rows = lambda matrix: [list(row) for row in matrix]
         case = dict(parent=rows(bones[0].parent.matrix) if bones[0].parent else rows(Matrix.Identity(4)),
                     poses=[rows(b.matrix) for b in bones], rests=[rows(b.bone.matrix) for b in bones],
@@ -123,12 +163,7 @@ class Solver:
                     # an unverified solver.
                     backend=os.environ.get('SUB_NATIVE_SVD', 'approximate'))
         data = json.dumps(case).encode()
-        self.handle = _dll.sub_ik_create_raw(data, len(data))
-        if not self.handle:
-            raise RuntimeError('Rust rejected the captured IK problem')
-        self.buffer = (ctypes.c_float * (16*len(bones)))()
-        self.bones = tuple(bones)
-        self.fallback = False
+        return _dll.sub_ik_create_raw(data, len(data))
 
     def solve(self, angle):
         status = _dll.sub_ik_solve(self.handle, angle, self.buffer, len(self.buffer))
@@ -139,11 +174,12 @@ class Solver:
         return [Matrix([self.buffer[offset+r*4:offset+r*4+4] for r in range(4)])
                 for offset in range(0,len(self.buffer),16)]
 
-    def search(self, reference_columns, seeds, tolerance, refine_steps):
+    def search(self, reference_columns, seeds, tolerance, refine_steps, matrices=True):
         """Run the whole pole search natively. None means fall back to Blender.
 
         reference_columns is one tuple of four columns per solved bone, in the
-        same order the per-candidate path scores them.
+        same order the per-candidate path scores them. With matrices=False the
+        settled pose is not converted into Matrix objects and comes back None.
         """
         flat = [value for columns in reference_columns
                 for column in columns for value in column]
@@ -156,9 +192,10 @@ class Solver:
         if status != 1:
             self.fallback = True
             return None
-        matrices = [Matrix([self.buffer[offset+r*4:offset+r*4+4] for r in range(4)])
-                    for offset in range(0, len(self.buffer), 16)]
-        return angle.value, matrices
+        if not matrices:
+            return angle.value, None
+        return angle.value, [Matrix([self.buffer[offset+r*4:offset+r*4+4] for r in range(4)])
+                             for offset in range(0, len(self.buffer), 16)]
 
     def close(self):
         if self.handle:
@@ -194,6 +231,12 @@ def supported(obj, bones, con):
 class Factory:
     def __init__(self):
         self.solvers = []
+        # Resolved once per match rather than per chain-frame: the mode reads
+        # the environment and the add-on preferences, and cannot change
+        # mid-match. Verification keeps the per-candidate path, because its
+        # whole purpose is comparing each candidate against Blender.
+        self.search = (os.environ.get('SUB_NATIVE_SEARCH', '1') == '1'
+                       and enabled() and not verifying())
 
     def __call__(self, obj, job, bones, con, frame):
         if not supported(obj, bones, con):
@@ -238,6 +281,7 @@ def evaluate_steps(context, steps, batch):
             evaluate_steps(context, [step], True)
         return
     pending = steps
+    verify = verifying()
     while pending:
         waiting, requests = [], []
         evaluate_scene = False
@@ -283,7 +327,6 @@ def evaluate_steps(context, steps, batch):
                         request.matrices = [Matrix([output[i+r*4:i+r*4+4] for r in range(4)])
                                             for i in range(offset,offset+size,16)]
                     offset += size
-            verify = verifying()
             if verify or any(r.solver.fallback for r in requests):
                 if diag.enabled():
                     start = time.perf_counter()
