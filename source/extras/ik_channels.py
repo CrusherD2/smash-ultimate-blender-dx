@@ -1046,9 +1046,9 @@ def _is_self_contained(obj, jobs):
     return _dependency_audit(obj, jobs, separate=False) is not None
 
 
-def _evaluate_match_steps(context, steps, batch):
+def _evaluate_match_steps(context, steps, batch, native=False):
     from . import ik_match_diag as diag
-    if not batch:
+    if not batch and not native:
         for step in steps:
             for _ in step:
                 if diag.enabled():
@@ -1104,7 +1104,7 @@ _POLE_TOLERANCE = 1e-9
 # every fallback: Blender-only drops 2983 -> 1727 evaluations (-42%) and
 # verification 3140 -> 1884. Those paths are reached with the preference off,
 # on the chain-frames the native guard declines (up to 21.3% of one corpus
-# rig), and whenever a match cannot batch.
+# rig), and whenever the rig is not self-contained.
 _POLE_REFINE_STEPS = 4
 
 
@@ -1298,19 +1298,13 @@ def _match_chain_steps(obj, job, matrices, frame, key, writer, entry, previous_p
     seeds = [delta, -delta, entry['angle'] or 0.0]
     # One native call per chain and frame instead of one crossing per
     # candidate. Verification mode keeps the per-candidate path, because its
-    # whole purpose is comparing each candidate against Blender. The mode is
-    # resolved by ik_native rather than read from the environment here, so this
+    # whole purpose is comparing each candidate against Blender. The factory
+    # resolves that gate once per match through ik_native's mode(), so this
     # gate and get_factory's cannot disagree about what an unset variable means.
-    #
-    # `not verifying()` alone is also true under SUB_NATIVE_IK=0. That is safe
-    # only because `native is not None` implies get_factory admitted the mode,
-    # which is true but only at a distance, so the enabled-mode test is spelled
-    # out here rather than left to be re-derived by the next reader.
-    from . import ik_native
     found = None
-    if (native is not None and os.environ.get('SUB_NATIVE_SEARCH', '1') == '1'
-            and ik_native.enabled() and not ik_native.verifying()):
-        found = native.search(reference_columns, seeds, _POLE_TOLERANCE, _POLE_REFINE_STEPS)
+    if native is not None and _native.search:
+        found = native.search(reference_columns, seeds, _POLE_TOLERANCE, _POLE_REFINE_STEPS,
+                              matrices=False)
         if found is None:
             # The native collinearity guard refused this chain-frame and the
             # Python search below will do the whole thing instead. Counted per
@@ -1325,9 +1319,9 @@ def _match_chain_steps(obj, job, matrices, frame, key, writer, entry, previous_p
             # on the worst; see docs/benchmarks/native-default-2026-09-13.md.
             diag.add('native_declined', 0.0, 1)
     if found is not None:
-        # found[1] is the pose the native search settled on, and it is bit-identical
-        # to Blender's at this angle -- 632/632 chain-frames on both supported
-        # versions. It is still deliberately unused: the correction below needs
+        # The pose the native search settled on is bit-identical to Blender's at
+        # this angle -- 632/632 chain-frames on both supported versions. It is
+        # still deliberately not requested (matrices=False): the correction below needs
         # path[-1] too, and the endpoint bone is outside the native model (Solver
         # is built over solver[:-1]). Computing path[:-1] from here saves nothing,
         # because the barrier is one per frame shared across chains and path[-1]
@@ -1436,7 +1430,10 @@ def match(context, obj, limbs='BOTH', entire=True, key=True, clean=False, _batch
                 con.mute = True
             self_contained = _is_self_contained(obj, jobs)
             batch = _batch and self_contained and _can_batch_match(obj, jobs)
-            if batch:
+            # Native solves need a closed rig, not independent limbs: an
+            # unbatched match runs each chain to completion before the next,
+            # so nothing but that chain's pole angle moves during its search.
+            if self_contained:
                 from . import ik_native
                 native_factory = ik_native.get_factory()
             # Capture the entire source before writing any destination channels.
@@ -1471,7 +1468,8 @@ def match(context, obj, limbs='BOTH', entire=True, key=True, clean=False, _batch
                                                    cache[job[2]], previous_pole, native_factory)
                                 for job in jobs
                             ]
-                        _evaluate_match_steps(work_context, steps, batch)
+                        _evaluate_match_steps(work_context, steps, batch,
+                                              native_factory is not None)
             with diag.stage('write'):
                 if writer is not None:
                     writer.flush()

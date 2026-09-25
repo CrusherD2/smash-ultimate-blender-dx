@@ -26,6 +26,54 @@ pub struct Input {
     #[serde(default)]
     pub backend: crate::math::Backend,
 }
+/// Values per bone in the packed layout: pose 16, rest 9, head 3, tail 3, length 1.
+pub const PACKED_BONE: usize = 32;
+/// Leading matrices in the packed layout: parent, object, target, pole.
+pub const PACKED_HEADER: usize = 64;
+
+impl Input {
+    /// Read the packed float32 layout `sub_ik_create_packed` documents.
+    ///
+    /// Every value Blender hands over is already float32, so this carries the
+    /// same numbers the JSON capture did, without formatting and parsing them.
+    pub fn from_packed(
+        values: &[f32],
+        bones: usize,
+        iterations: usize,
+        backend: crate::math::Backend,
+    ) -> Option<Input> {
+        if bones == 0 || bones > 16 || values.len() != PACKED_HEADER + bones * PACKED_BONE {
+            return None;
+        }
+        if values.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        fn mat4(v: &[f32]) -> Mat4 {
+            std::array::from_fn(|r| std::array::from_fn(|c| v[r * 4 + c]))
+        }
+        fn mat3(v: &[f32]) -> Mat3 {
+            std::array::from_fn(|r| std::array::from_fn(|c| v[r * 3 + c]))
+        }
+        fn vec3(v: &[f32]) -> Vec3 {
+            [v[0], v[1], v[2]]
+        }
+        let bone = |i: usize| &values[PACKED_HEADER + i * PACKED_BONE..][..PACKED_BONE];
+        Some(Input {
+            parent: mat4(&values[0..16]),
+            object: mat4(&values[16..32]),
+            target: mat4(&values[32..48]),
+            pole: mat4(&values[48..64]),
+            poses: (0..bones).map(|i| mat4(&bone(i)[0..16])).collect(),
+            rests: (0..bones).map(|i| mat3(&bone(i)[16..25])).collect(),
+            heads: (0..bones).map(|i| vec3(&bone(i)[25..28])).collect(),
+            tails: (0..bones).map(|i| vec3(&bone(i)[28..31])).collect(),
+            lengths: (0..bones).map(|i| bone(i)[31]).collect(),
+            iterations,
+            backend,
+        })
+    }
+}
+
 fn dot(a: Vec3, b: Vec3) -> f32 {
     (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]
 }

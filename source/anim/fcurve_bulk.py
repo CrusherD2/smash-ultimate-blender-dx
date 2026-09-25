@@ -82,11 +82,21 @@ class PoseKeyWriter:
         self.interpolation = interpolation
         # (data_path, index) -> {'group': str, 'frames': [], 'values': []}
         self._channels = {}
+        # data_path -> (channels, frames, rows): whole vectors held back from
+        # _channels until they are needed. A match stashes tens of thousands of
+        # components; appending one row per vector instead of one value per
+        # component is most of what stashing costs.
+        self._vectors = {}
         self._quaternion_paths = set()
+        # pose-bone name -> path_from_id(), which is an RNA call per stash.
+        self._bone_paths = {}
 
     # -- stashing -------------------------------------------------------------
 
     def stash_channel(self, data_path, index, frame, value, group=''):
+        if data_path in self._vectors:
+            # Keep this key after the vector rows already stashed for it.
+            self._expand(data_path)
         key = (data_path, index)
         channel = self._channels.get(key)
         if channel is None:
@@ -95,8 +105,40 @@ class PoseKeyWriter:
         channel['values'].append(float(value))
 
     def stash_vector(self, data_path, frame, values, group=''):
-        for index, value in enumerate(values):
-            self.stash_channel(data_path, index, frame, value, group)
+        values = tuple(values)
+        vector = self._vectors.get(data_path)
+        if vector is None:
+            if any((data_path, index) in self._channels for index in range(len(values))):
+                # Already stashed per component; stay in that representation.
+                for index, value in enumerate(values):
+                    self.stash_channel(data_path, index, frame, value, group)
+                return
+            # Register the channels now so flush order is first-stash order,
+            # exactly as when every component was stashed individually.
+            channels = []
+            for index in range(len(values)):
+                channel = self._channels[(data_path, index)] = {
+                    'group': group, 'frames': [], 'values': []}
+                channels.append(channel)
+            vector = self._vectors[data_path] = (channels, [], [])
+        elif len(values) != len(vector[0]):
+            self._expand(data_path)
+            for index, value in enumerate(values):
+                self.stash_channel(data_path, index, frame, value, group)
+            return
+        vector[1].append(float(frame))
+        vector[2].append(values)
+
+    def _expand(self, data_path):
+        """Move one path's held-back vector rows into its channels."""
+        channels, frames, rows = self._vectors.pop(data_path)
+        for index, channel in enumerate(channels):
+            channel['frames'].extend(frames)
+            channel['values'].extend(float(row[index]) for row in rows)
+
+    def _expand_all(self):
+        for data_path in list(self._vectors):
+            self._expand(data_path)
 
     def mark_quaternion(self, data_path):
         """Hemisphere-align this 4-channel path on flush, like stash_pose_bone does."""
@@ -109,8 +151,10 @@ class PoseKeyWriter:
         callers can swap one for the other without changing what lands in the
         action.
         """
-        base = pose_bone.path_from_id()
         group = pose_bone.name
+        base = self._bone_paths.get(group)
+        if base is None:
+            base = self._bone_paths[group] = pose_bone.path_from_id()
         self.stash_vector(f'{base}.location', frame, pose_bone.location, group)
         self.stash_vector(f'{base}.scale', frame, pose_bone.scale, group)
 
@@ -195,6 +239,7 @@ class PoseKeyWriter:
         if action is None:
             action = self._ensure_action()
 
+        self._expand_all()
         self._align_quaternion_channels()
         interpolation = _interpolation_value(self.interpolation)
         written = 0
