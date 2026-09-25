@@ -93,6 +93,9 @@ def step_check():
 
     with bpy.context.temp_override(window=window, screen=screen, area=bottom):
         assert bpy.ops.sub.dopesheet_align() == {'FINISHED'}
+    # Merge the way a user does: the X button in the TOP editor's header.
+    header = next(r for r in top.regions if r.type == 'HEADER')
+    with bpy.context.temp_override(window=window, screen=screen, area=top, region=header):
         assert bpy.ops.sub.dopesheet_merge() == {'FINISHED'}
     assert len(screen.areas) == count
     assert top.spaces.active.mode == 'DOPESHEET'

@@ -176,12 +176,18 @@ class SUB_OT_dopesheet_merge(Operator):
     def execute(self, context):
         top, bottom = split_pair(context.screen, context.area)
         mode = _previous_modes.pop(top.as_pointer(), "DOPESHEET")
-        with context.temp_override(area=bottom, region=_window_region(bottom)):
-            bpy.ops.screen.area_close()
+        # Restore the top editor while every area and the window context are
+        # still valid. Changing a space's mode re-initialises its area through
+        # the context window, and after area_close that lookup can come back
+        # empty and crash Blender (seen on 5.2 when merging from the top header).
         space = top.spaces.active
-        space.mode = mode
         space.dopesheet.show_transforms = True
+        space.mode = mode
         top.tag_redraw()
+        # Closing the other area is the last thing this operator does.
+        with context.temp_override(window=context.window, screen=context.screen,
+                                   area=bottom, region=_window_region(bottom)):
+            bpy.ops.screen.area_close()
         return {"FINISHED"}
 
 
