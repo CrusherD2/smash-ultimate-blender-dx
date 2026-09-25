@@ -17,7 +17,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - New Aerial → Fall transition preset
 - Previews of motions with the Move flag carry the fighter's position into the next motion (and into each repeat of a loop) instead of snapping back to the origin
 - New "Split Bones / Vis" button in the Dope Sheet header: splits it into a Bones editor on top and a Visibility / Material editor below, with Align and Merge buttons. Material tracks start collapsed so Visibility stays in focus
-- IK matching when importing onto an animation rig and when matching custom components is up to about 2.5x faster (it now uses the native IK accelerator). FK → IK matching is about 10% faster. Results are unchanged
+- IK matching when importing onto an animation rig and when matching custom components is up to about 3x faster (it now uses the native IK accelerator). FK → IK matching is about 10–15% faster. Results are unchanged
 
 ## 4.8.0 - 2026-09-23
 - Drag and drop Smash files onto the 3D Viewport or Outliner to import them: model files, animations (.nuanmb/.rawanim), swing.prc, stage lighting and .shpcanim. A single drop can mix types, and animations and swing.prc go onto the model that was just imported. Also under File > Import > Smash Ultimate

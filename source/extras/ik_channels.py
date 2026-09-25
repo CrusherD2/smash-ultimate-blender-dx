@@ -1245,11 +1245,22 @@ def _match_chain_steps(obj, job, matrices, frame, key, writer, entry, previous_p
     # Repeated candidates do not need another scene evaluation.
     native = None
     if _native is not None:
-        # Capture the exact pre-IK pose once, sharing this barrier across limbs.
-        con.mute = True
-        yield
-        native = _native(obj, job, solver[:-1], con, frame)
-        con.mute = False
+        # The pre-IK pose is usually exact arithmetic on what placement just
+        # wrote (see ik_native.Factory.capture). Otherwise evaluate it with
+        # the solver muted, sharing that barrier across limbs.
+        capture = _native.capture(obj, solver[:-1], con)
+        if capture is not None and not _native.verify_capture:
+            native = _native(obj, job, solver[:-1], con, frame, capture)
+        else:
+            con.mute = True
+            yield
+            if capture is not None:
+                from .ik_native import Capture
+                if not capture.same_as(Capture.evaluated(obj, solver[:-1], con)):
+                    diag.add('capture_mismatch', 0.0, 1)
+                diag.add('capture_verified', 0.0, 1)
+            native = _native(obj, job, solver[:-1], con, frame)
+            con.mute = False
     reference_columns = [tuple(matrices[name].col[i].copy() for i in range(4))
                          for name in path[:-1]]
     errors = {}
