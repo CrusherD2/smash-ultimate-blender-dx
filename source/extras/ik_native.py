@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from mathutils import Matrix
 
-from . import ik_match_diag as diag
+from . import ik_match_diag as diag, pose_math
 
 _dll = None
 
@@ -83,42 +83,79 @@ def verifying():
     return mode() == '1'
 
 
+def _library():
+    global _dll
+    if _dll is None:
+        path = Path(__file__).resolve().parents[2] / 'native/bin/sub_ik_match_native.dll'
+        library = ctypes.CDLL(str(path))
+        library.sub_ik_abi_version.restype = ctypes.c_uint32
+        if library.sub_ik_abi_version() != 3:
+            raise RuntimeError('Incompatible native IK library')
+        library.sub_ik_create.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+        library.sub_ik_create.restype = ctypes.c_void_p
+        library.sub_ik_create_raw.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+        library.sub_ik_create_raw.restype = ctypes.c_void_p
+        library.sub_ik_solve.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.POINTER(ctypes.c_float), ctypes.c_size_t]
+        library.sub_ik_solve.restype = ctypes.c_int
+        library.sub_ik_free.argtypes = [ctypes.c_void_p]
+        library.sub_ik_free.restype = None
+        library.sub_ik_iterations.argtypes = [ctypes.c_void_p]
+        library.sub_ik_iterations.restype = ctypes.c_size_t
+        library.sub_ik_solve_many.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_float), ctypes.c_size_t,
+                                          ctypes.POINTER(ctypes.c_float), ctypes.c_size_t, ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint8)]
+        library.sub_ik_solve_many.restype = ctypes.c_bool
+        library.sub_ik_search.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_double), ctypes.c_double, ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_float), ctypes.c_size_t]
+        library.sub_ik_search.restype = ctypes.c_int
+        # Added after ABI 3 without a bump; an older library keeps JSON.
+        if hasattr(library, 'sub_ik_create_packed'):
+            library.sub_ik_create_packed.argtypes = [
+                ctypes.POINTER(ctypes.c_float), ctypes.c_size_t, ctypes.c_size_t,
+                ctypes.c_size_t, ctypes.c_uint32]
+            library.sub_ik_create_packed.restype = ctypes.c_void_p
+        _dll = library
+    return _dll
+
+
+class Capture:
+    """The pre-IK pose a Solver is built from.
+
+    parent, object, target and pole are armature-space 4x4 matrices (object is
+    the object's world matrix); poses, heads and tails have one entry per
+    solved bone. Values are float32 as Blender stores them.
+    """
+    __slots__ = ('parent', 'object', 'target', 'pole', 'poses', 'heads', 'tails')
+
+    def __init__(self, parent, object, target, pole, poses, heads, tails):
+        self.parent, self.object, self.target, self.pole = parent, object, target, pole
+        self.poses, self.heads, self.tails = poses, heads, tails
+
+    @classmethod
+    def evaluated(cls, obj, bones, con):
+        """Read from the last evaluation, with the IK constraint muted in it."""
+        parent = bones[0].parent.matrix if bones[0].parent else Matrix.Identity(4)
+        return cls(parent, obj.matrix_world, obj.pose.bones[con.subtarget].matrix,
+                   obj.pose.bones[con.pole_subtarget].matrix,
+                   [b.matrix for b in bones], [b.head for b in bones], [b.tail for b in bones])
+
+    def same_as(self, other):
+        rows = lambda m: tuple(tuple(r) for r in m)
+        return (all(rows(a) == rows(b) for a, b in zip(
+                    (self.parent, self.object, self.target, self.pole, *self.poses),
+                    (other.parent, other.object, other.target, other.pole, *other.poses)))
+                and all(tuple(a) == tuple(b) for a, b in zip(
+                    (*self.heads, *self.tails), (*other.heads, *other.tails))))
+
+
 class Solver:
-    def __init__(self, obj, job, bones, con, frame):
-        global _dll
-        if _dll is None:
-            path = Path(__file__).resolve().parents[2] / 'native/bin/sub_ik_match_native.dll'
-            library = ctypes.CDLL(str(path))
-            library.sub_ik_abi_version.restype = ctypes.c_uint32
-            if library.sub_ik_abi_version() != 3:
-                raise RuntimeError('Incompatible native IK library')
-            library.sub_ik_create.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-            library.sub_ik_create.restype = ctypes.c_void_p
-            library.sub_ik_create_raw.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-            library.sub_ik_create_raw.restype = ctypes.c_void_p
-            library.sub_ik_solve.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.POINTER(ctypes.c_float), ctypes.c_size_t]
-            library.sub_ik_solve.restype = ctypes.c_int
-            library.sub_ik_free.argtypes = [ctypes.c_void_p]
-            library.sub_ik_free.restype = None
-            library.sub_ik_iterations.argtypes = [ctypes.c_void_p]
-            library.sub_ik_iterations.restype = ctypes.c_size_t
-            library.sub_ik_solve_many.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_float), ctypes.c_size_t,
-                                              ctypes.POINTER(ctypes.c_float), ctypes.c_size_t, ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint8)]
-            library.sub_ik_solve_many.restype = ctypes.c_bool
-            library.sub_ik_search.argtypes = [
-                ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_size_t,
-                ctypes.POINTER(ctypes.c_double), ctypes.c_double, ctypes.c_size_t,
-                ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_float), ctypes.c_size_t]
-            library.sub_ik_search.restype = ctypes.c_int
-            # Added after ABI 3 without a bump; an older library keeps JSON.
-            if hasattr(library, 'sub_ik_create_packed'):
-                library.sub_ik_create_packed.argtypes = [
-                    ctypes.POINTER(ctypes.c_float), ctypes.c_size_t, ctypes.c_size_t,
-                    ctypes.c_size_t, ctypes.c_uint32]
-                library.sub_ik_create_packed.restype = ctypes.c_void_p
-            _dll = library
+    def __init__(self, obj, job, bones, con, frame, capture=None):
+        _library()
         if hasattr(_dll, 'sub_ik_create_packed'):
-            self.handle = self._create_packed(obj, bones, con)
+            if capture is None:
+                capture = Capture.evaluated(obj, bones, con)
+            self.handle = self._create_packed(capture, bones, con)
         else:
             self.handle = self._create_json(obj, bones, con)
         if not self.handle:
@@ -128,22 +165,19 @@ class Solver:
         self.fallback = False
 
     @staticmethod
-    def _create_packed(obj, bones, con):
+    def _create_packed(capture, bones, con):
         """The JSON capture's fields as raw float32, in sub_ik_create_packed's order.
 
-        Every value read here is float32 inside Blender, so passing it as a
-        c_float is exact -- the same numbers the JSON path formats and parses.
+        Every value here is float32 inside Blender, so passing it as a c_float
+        is exact -- the same numbers the JSON path formats and parses.
         """
-        parent = bones[0].parent.matrix if bones[0].parent else Matrix.Identity(4)
-        values = [v for matrix in (parent, obj.matrix_world,
-                                   obj.pose.bones[con.subtarget].matrix,
-                                   obj.pose.bones[con.pole_subtarget].matrix)
+        values = [v for matrix in (capture.parent, capture.object, capture.target, capture.pole)
                   for row in matrix for v in row]
-        for bone in bones:
-            values.extend(v for row in bone.matrix for v in row)
+        for bone, pose, head, tail in zip(bones, capture.poses, capture.heads, capture.tails):
+            values.extend(v for row in pose for v in row)
             values.extend(v for row in bone.bone.matrix for v in row)
-            values.extend(bone.head)
-            values.extend(bone.tail)
+            values.extend(head)
+            values.extend(tail)
             values.append(bone.bone.length)
         backend = 1 if os.environ.get('SUB_NATIVE_SVD', 'approximate') == 'eigen' else 0
         packed = (ctypes.c_float * len(values))(*values)
@@ -228,6 +262,14 @@ def supported(obj, bones, con):
     return True
 
 
+_IDENTITY = Matrix.Identity(4)
+_IDENTITY_ROWS = tuple(tuple(row) for row in _IDENTITY)
+
+
+def _unconstrained(pose_bone):
+    return not any(not c.mute for c in pose_bone.constraints)
+
+
 class Factory:
     def __init__(self):
         self.solvers = []
@@ -237,12 +279,115 @@ class Factory:
         # whole purpose is comparing each candidate against Blender.
         self.search = (os.environ.get('SUB_NATIVE_SEARCH', '1') == '1'
                        and enabled() and not verifying())
+        # Verification also takes the capture from an evaluation, and checks
+        # the arithmetic one against it. SUB_IK_CAPTURE_VERIFY=1 does only
+        # that, so the check can run on the accelerated path too.
+        self.verify_capture = (verifying()
+                               or os.environ.get('SUB_IK_CAPTURE_VERIFY') == '1')
+        self._offsets = {}
+        self._shapes = {}
 
-    def __call__(self, obj, job, bones, con, frame):
-        if not supported(obj, bones, con):
+    def _offset(self, bone):
+        """Blender's offs_bone: rest rotation, head, plus the parent's length.
+
+        Built the way ik_match_fast.sample_fk builds it, which is what makes
+        convert_local_to_pose reproduce the evaluated pose bit for bit.
+        """
+        offset = self._offsets.get(bone.name)
+        if offset is None:
+            offset = bone.matrix.to_4x4()
+            offset.translation = bone.head
+            if bone.parent:
+                offset[1][3] += bone.parent.length
+            self._offsets[bone.name] = offset
+        return offset
+
+    @staticmethod
+    def _modeled(obj, bones, con):
+        """The structural half of capture()'s guard, fixed for a whole match.
+
+        Hierarchy, inheritance flags and constraint mute states cannot change
+        mid-match: the dependency audit that admits native matching rejects
+        animated constraint settings, so this is checked once per chain.
+        """
+        parent = bones[0].parent
+        if parent is None or any(b.parent is None or b.parent.name != a.name
+                                 for a, b in zip(bones, bones[1:])):
+            return False
+        if not all(_unconstrained(b) for b in (parent, *parent.parent_recursive)):
+            return False
+        if not all(pose_math.supports(b) and not b.bone.use_connect for b in bones):
+            return False
+        controls = (obj.pose.bones[con.subtarget], obj.pose.bones[con.pole_subtarget])
+        return all(_unconstrained(b) and pose_math.supports(b) and not b.bone.use_connect
+                   for control in controls for b in (control, *control.parent_recursive))
+
+    def capture(self, obj, bones, con):
+        """The pre-IK capture without evaluating, or None when it must evaluate.
+
+        Call right after placement. The evaluation this replaces has the IK
+        constraint muted and every placed basis written, so for bones with no
+        live constraints each pose is Blender's own bone composition
+        (convert_local_to_pose) of the basis just written onto its parent's
+        pose. That is the same C code the depsgraph runs, so the result is the
+        same float32 values, not an approximation of them. The chain's parent
+        is not placed, so its pose from the last evaluation is still current.
+
+        The controls are composed the same way from the root down, because a
+        leg's IK target hangs off the foot-roll chain rather than being a root.
+
+        Everything outside that model returns None: a transformed object (a
+        muted constraint stack still round-trips pose matrices through object
+        space), live constraints anywhere above the chain or on the controls
+        and their parents, connected bones, and inheritance modes pose_math
+        does not model.
+        """
+        if not hasattr(_library(), 'sub_ik_create_packed') or not supported(obj, bones, con):
+            return None
+        if (tuple(tuple(r) for r in obj.matrix_world) != _IDENTITY_ROWS
+                or tuple(tuple(r) for r in obj.matrix_basis) != _IDENTITY_ROWS):
+            return None
+        key = con.as_pointer()
+        shaped = self._shapes.get(key)
+        if shaped is None:
+            shaped = self._shapes[key] = self._modeled(obj, bones, con)
+        if not shaped:
+            return None
+        parent = bones[0].parent
+        controls = (obj.pose.bones[con.subtarget], obj.pose.bones[con.pole_subtarget])
+        parent_world = parent.matrix.copy()
+        world = parent_world
+        poses, heads, tails = [], [], []
+        for bone in bones:
+            world = bone.bone.convert_local_to_pose(
+                bone.matrix_basis, self._offset(bone.bone),
+                parent_matrix=world, parent_matrix_local=_IDENTITY)
+            head = world.translation
+            poses.append(world)
+            heads.append(head)
+            # BKE_pose_where_is_bone_tail: head + Y axis * length, in float32.
+            tails.append(head + world.col[1].xyz * bone.bone.length)
+        worlds = {}
+        def pose(bone):
+            world = worlds.get(bone.name)
+            if world is None:
+                if bone.parent is None:
+                    world = bone.bone.convert_local_to_pose(bone.matrix_basis, self._offset(bone.bone))
+                else:
+                    world = bone.bone.convert_local_to_pose(
+                        bone.matrix_basis, self._offset(bone.bone),
+                        parent_matrix=pose(bone.parent), parent_matrix_local=_IDENTITY)
+                worlds[bone.name] = world
+            return world
+        target, pole = (pose(b) for b in controls)
+        return Capture(parent_world, obj.matrix_world.copy(), target, pole, poses, heads, tails)
+
+    def __call__(self, obj, job, bones, con, frame, capture=None):
+        # A capture is only built for supported chains.
+        if capture is None and not supported(obj, bones, con):
             return None
         try:
-            solver = Solver(obj, job, bones, con, frame)
+            solver = Solver(obj, job, bones, con, frame, capture)
         except (OSError, ValueError, RuntimeError, AttributeError):
             return None
         self.solvers.append(solver)

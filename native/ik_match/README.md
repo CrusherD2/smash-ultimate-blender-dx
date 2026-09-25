@@ -8,6 +8,12 @@ Blender data. The standalone CLI is also retained for numerical diagnostics.
 The capture crosses the FFI as packed float32 (`sub_ik_create_packed`); every
 captured value is already float32 in Blender, so this carries exactly what the
 JSON capture (`sub_ik_create_raw`, still used with an older library) did.
+The capture itself is normally not an evaluation: `Factory.capture` composes
+the placed bases with Blender's own `convert_local_to_pose`, which reproduces
+the IK-muted evaluation bit for bit, and declines (falling back to evaluating)
+for transformed objects, live constraints and unmodelled inheritance.
+`SUB_IK_CAPTURE_VERIFY=1` evaluates anyway and counts mismatches; see
+`tests/test_native_ik_capture_blender.py`.
 
 The Windows x64 library is bundled at `native/bin/sub_ik_match_native.dll`.
 It is enabled by default where it is supported, on the corpus evidence in
