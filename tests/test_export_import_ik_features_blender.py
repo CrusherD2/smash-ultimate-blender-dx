@@ -42,6 +42,24 @@ with tempfile.TemporaryDirectory() as folder:
     ssp.model_import_models.clear()
     ssp.model_import_models_index = 0
 
+    # Browsing to a folder must turn the toggle on without clicking the list first.
+    costume.mkdir(parents=True)
+    for suffix in ('.numdlb', '.nusktb', '.numshb', '.numatb'):
+        (costume / ('model' + suffix)).touch()
+    for selector in (bpy.ops.sub.ssbh_model_folder_selector, bpy.ops.sub.ssbh_individual_model_selector):
+        folder_to_pick = root if selector == bpy.ops.sub.ssbh_model_folder_selector else costume
+        ssp.auto_import_default_eyelid = False
+        assert selector('EXEC_DEFAULT', directory=str(folder_to_pick)) == {'FINISHED'}
+        assert ssp.auto_import_default_eyelid is True, selector
+    specific.unlink()
+    shared.unlink()
+    ssp.auto_import_default_eyelid = True
+    assert bpy.ops.sub.ssbh_model_folder_selector('EXEC_DEFAULT', directory=str(root)) == {'FINISHED'}
+    assert ssp.auto_import_default_eyelid is False
+    ssp.model_import_models.clear()
+    ssp.model_import_models_index = 0
+    ssp.model_import_folder_path = ssp.last_model_folder = ''
+
 calls = []
 context = SimpleNamespace(window_manager=SimpleNamespace(
     progress_begin=lambda *args: calls.append('begin'),
