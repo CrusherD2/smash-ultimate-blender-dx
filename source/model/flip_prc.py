@@ -81,13 +81,29 @@ class BoneEntry:
     exact: bool        # False when the rest pose isn't left/right symmetric
 
 
+_FLIP_SEPARATORS = '_-.'
+
+
+def _flip_bases(name: str, at: int) -> list[str]:
+    """Name with the 'flip' at index `at` removed, also dropping a separator before it
+    (TntFLIP -> Tnt, balloon_root_red_flip -> balloon_root_red)."""
+    base = name[:at] + name[at + 4:]
+    out = [base]
+    if at > 1 and name[at - 1] in _FLIP_SEPARATORS:
+        out.insert(0, name[:at - 1] + name[at + 4:])
+    return out
+
+
 _SIDE_SWAP = {'L': 'R', 'R': 'L', 'l': 'r', 'r': 'l'}
 _SIDE_WORDS = (('left', 'right'), ('Left', 'Right'), ('LEFT', 'RIGHT'))
 
 
 def swap_candidates(name: str) -> list[str]:
     """Possible counterpart names, most specific first. Callers keep only ones that exist."""
-    out = [name[:-4]] if name.lower().endswith('flip') else [name + 'FLIP']
+    if name.lower().endswith('flip'):
+        out = _flip_bases(name, len(name) - 4)
+    else:
+        out = [name + 'FLIP', name + '_flip']
     for left, right in _SIDE_WORDS:
         if left in name:
             out.append(name.replace(left, right, 1))
@@ -202,7 +218,7 @@ def mesh_pairs(mesh_names: list[str], listed: set[int],
     """vanilla_keys: mesh keys of the base model; a pair it already had is left alone."""
     keys = _unique(mesh_key(name) for name in mesh_names)
     by_lower = {k: k for k in keys}
-    flip_of = {k.replace('flip', '', 1): k for k in keys if 'flip' in k}
+    flip_of = {base: k for k in keys if 'flip' in k for base in _flip_bases(k, k.find('flip'))}
     pairs: list[tuple[str, str]] = []
     warnings: list[str] = []
     done: set[str] = set()
@@ -210,8 +226,8 @@ def mesh_pairs(mesh_names: list[str], listed: set[int],
         if key in done:
             continue
         if 'flip' in key:
-            base = key.replace('flip', '', 1)
-            pair = (base, key) if base in by_lower else None
+            base = next((b for b in _flip_bases(key, key.find('flip')) if b in by_lower), None)
+            pair = (base, key) if base is not None else None
         elif key in flip_of:
             pair = (key, flip_of[key])
         else:

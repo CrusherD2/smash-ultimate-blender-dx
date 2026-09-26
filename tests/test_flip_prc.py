@@ -216,3 +216,27 @@ class VanillaModelFilterTest(unittest.TestCase):
     def test_vanilla_material_pairs_are_not_added(self):
         pairs, _ = flip_prc.material_pairs(['EyeL', 'EyeR', 'CapeL', 'CapeR'], set(), vanilla_labels={'eyel', 'eyer'})
         self.assertEqual(pairs, [('CapeL', 'CapeR')])
+
+
+class UnderscoreFlipTest(unittest.TestCase):
+    """Rigs like Pac-Man/Shy Guy name the flipped copy with a separator: balloon_root_red_flip."""
+
+    def test_swap_candidates_handle_separated_flip(self):
+        self.assertIn('balloon_rope_yellow', flip_prc.swap_candidates('balloon_rope_yellow_flip'))
+        self.assertIn('balloon_rope_yellow_flip', [c.lower() for c in flip_prc.swap_candidates('balloon_rope_yellow')])
+
+    def test_separated_flip_bones_pair(self):
+        bones = [bone('Trans'), bone('balloon_root_yellow', 0), bone('balloon_root_yellow_flip', 0),
+                 bone('balloon_rope_red_FLIP', 0), bone('balloon_rope_red', 0)]
+        new = {'balloon_root_yellow', 'balloon_root_yellow_flip', 'balloon_rope_red_FLIP', 'balloon_rope_red'}
+        entries, warnings = flip_prc.bone_entries(bones, new, set())
+        self.assertEqual(sorted((e.list_key, e.lhs, e.rhs) for e in entries),
+                         [(flip_prc.PAIR_BONES, 'balloon_root_yellow', 'balloon_root_yellow_flip'),
+                          (flip_prc.PAIR_BONES, 'balloon_rope_red', 'balloon_rope_red_FLIP')])
+        self.assertFalse(any('counterpart' in w for w in warnings), warnings)
+
+    def test_separated_flip_meshes_pair(self):
+        names = ['balloon_body_red_VIS_O_OBJShape', 'balloon_body_red_flip_VIS_O_OBJShape']
+        pairs, warnings = flip_prc.mesh_pairs(names, set())
+        self.assertEqual(pairs, [('balloon_body_red', 'balloon_body_red_flip')])
+        self.assertEqual(warnings, [])
