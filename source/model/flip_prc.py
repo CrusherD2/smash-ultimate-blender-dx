@@ -168,3 +168,76 @@ def bone_entries(bones: list[FlipBone], new_names: set[str], listed: set[int]) -
             warnings.append(f'{entry.lhs}: rest pose is not left/right symmetric, so it will only mirror '
                             f'approximately (trans {entry.trans}, rot {entry.rot})')
     return entries, warnings
+
+
+def mesh_key(name: str) -> str | None:
+    """flip.prc names a VIS mesh by the lowercase part before '_vis' (PanM_VIS_O_OBJShape -> panm)."""
+    lower = name.lower()
+    cut = lower.find('_vis')
+    return lower[:cut] if cut > 0 else None
+
+
+def _unique(values):
+    seen, out = set(), []
+    for value in values:
+        if value is not None and value not in seen:
+            seen.add(value)
+            out.append(value)
+    return out
+
+
+def _side_pair(name: str, names_by_lower: dict[str, str]) -> tuple[str, str] | None:
+    """(L, R) for a name whose L/R-swapped counterpart exists."""
+    for candidate in swap_candidates(name):
+        if candidate.lower().endswith('flip') != name.lower().endswith('flip'):
+            continue  # FLIP pairs are handled separately for meshes, and never apply to materials
+        found = names_by_lower.get(candidate.lower())
+        if found is not None and found != name:
+            return (name, found) if is_left(name, found) else (found, name)
+    return None
+
+
+def mesh_pairs(mesh_names: list[str], listed: set[int]) -> tuple[list[tuple[str, str]], list[str]]:
+    keys = _unique(mesh_key(name) for name in mesh_names)
+    by_lower = {k: k for k in keys}
+    flip_of = {k.replace('flip', '', 1): k for k in keys if 'flip' in k}
+    pairs: list[tuple[str, str]] = []
+    warnings: list[str] = []
+    done: set[str] = set()
+    for key in keys:
+        if key in done:
+            continue
+        if 'flip' in key:
+            base = key.replace('flip', '', 1)
+            pair = (base, key) if base in by_lower else None
+        elif key in flip_of:
+            pair = (key, flip_of[key])
+        else:
+            pair = _side_pair(key, by_lower)
+        if pair is None:
+            if 'flip' in key and hash40(key) not in listed:
+                warnings.append(f'mesh {key}: named FLIP but no matching normal mesh was found, so it was not added')
+            continue
+        done.update(pair)
+        if hash40(pair[0]) in listed or hash40(pair[1]) in listed:
+            continue
+        pairs.append(pair)
+    return pairs, warnings
+
+
+def material_pairs(labels: list[str], listed: set[int]) -> tuple[list[tuple[str, str]], list[str]]:
+    labels = _unique(labels)
+    by_lower = {label.lower(): label for label in labels}
+    pairs: list[tuple[str, str]] = []
+    done: set[str] = set()
+    for label in labels:
+        if label in done:
+            continue
+        pair = _side_pair(label, by_lower)
+        if pair is None:
+            continue
+        done.update(pair)
+        if hash40(pair[0].lower()) in listed or hash40(pair[1].lower()) in listed:
+            continue
+        pairs.append(pair)
+    return pairs, []
