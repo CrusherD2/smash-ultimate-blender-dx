@@ -1748,8 +1748,12 @@ def flip_bones_from_skel(skel: ssbh_data_py.skel_data.SkelData) -> list[flip_prc
 
 
 def make_flip_prc(vanilla_flip_prc: str, bones: list[flip_prc.FlipBone], new_bone_names: set[str],
-                  mesh_names: list[str], material_labels: list[str]):
-    """The vanilla flip.prc plus entries for what the model adds, or None if nothing is new."""
+                  mesh_names: list[str], material_labels: list[str],
+                  vanilla_mesh_keys: set[str] | None = None, vanilla_material_labels: set[str] | None = None):
+    """The vanilla flip.prc plus entries for what the model adds, or None if nothing is new.
+
+    vanilla_mesh_keys / vanilla_material_labels come from the base model's .numdlb; mesh and
+    material pairs it already had are left out. None means the base model is unknown."""
     root = pyprc.param(vanilla_flip_prc)
     lists = {key.value: value for key, value in list(root)}
     if not any(key in lists for key in flip_prc.KNOWN_LISTS):
@@ -1768,8 +1772,8 @@ def make_flip_prc(vanilla_flip_prc: str, bones: list[flip_prc.FlipBone], new_bon
                     listed.add(field_value.value.value)
 
     bone_entries, warnings = flip_prc.bone_entries(bones, new_bone_names, listed)
-    meshes, mesh_warnings = flip_prc.mesh_pairs(mesh_names, listed)
-    materials, material_warnings = flip_prc.material_pairs(material_labels, listed)
+    meshes, mesh_warnings = flip_prc.mesh_pairs(mesh_names, listed, vanilla_mesh_keys)
+    materials, material_warnings = flip_prc.material_pairs(material_labels, listed, vanilla_material_labels)
     warnings = warnings + mesh_warnings + material_warnings
 
     labels: list[str] = []
@@ -1820,11 +1824,24 @@ def write_flip_prc(operator, context, folder: Path, ssbh_skel_data, arma) -> Non
                                         is_standard_smash_bone)
     meshes = [child for child in arma.children if child.type == 'MESH']
     mesh_names = [trim_name(mesh.name) for mesh in meshes]
-    material_labels = [trim_name(mesh.material_slots[0].material.name) for mesh in meshes
-                       if mesh.material_slots and mesh.material_slots[0].material]
+    # Multi-material meshes export one entry per slot, so every slot's material counts.
+    material_labels = [trim_name(slot.material.name) for mesh in meshes
+                       for slot in mesh.material_slots if slot.material]
+    vanilla_mesh_keys = vanilla_material_labels = None
+    vanilla_numdlb = Path(ssp.vanilla_nusktb).with_name('model.numdlb') if ssp.vanilla_nusktb else None
+    if vanilla_numdlb is not None and vanilla_numdlb.is_file():
+        try:
+            vanilla_modl = ssbh_data_py.modl_data.read_modl(str(vanilla_numdlb))
+            vanilla_mesh_keys = {flip_prc.mesh_key(entry.mesh_object_name) for entry in vanilla_modl.entries}
+            vanilla_material_labels = {entry.material_label.lower() for entry in vanilla_modl.entries}
+        except Exception:
+            vanilla_mesh_keys = vanilla_material_labels = None
+    if vanilla_mesh_keys is None:
+        operator.report({'WARNING'}, 'flip.prc: no vanilla model.numdlb next to the vanilla .nusktb, so left/right'
+                        ' and FLIP meshes and materials the base model already had may also be added')
     try:
         prc, warnings = make_flip_prc(ssp.vanilla_flip_prc, flip_bones_from_skel(ssbh_skel_data), new_names,
-                                      mesh_names, material_labels)
+                                      mesh_names, material_labels, vanilla_mesh_keys, vanilla_material_labels)
     except Exception as e:
         operator.report({'ERROR'}, f'Failed to make flip.prc from "{ssp.vanilla_flip_prc}", Error="{e}"')
         return
