@@ -197,4 +197,27 @@ with tempfile.TemporaryDirectory() as folder:
 ssp.vanilla_flip_prc = ''
 ssp.vanilla_nusktb = ''
 
+# Swing bones are only written when the export toggle asks for them.
+with tempfile.TemporaryDirectory() as folder:
+    vanilla = Path(folder) / 'vanilla_flip.prc'
+    write_vanilla(vanilla)
+    ssp.vanilla_flip_prc = str(vanilla)
+    base_skel = ssbh_data_py.skel_data.SkelData()
+    base_skel.bones.append(ssbh_data_py.skel_data.BoneData('Trans', root_matrix, None))
+    base_skel.save(str(Path(folder) / 'model.nusktb'))
+    ssp.vanilla_nusktb = str(Path(folder) / 'model.nusktb')
+    swing_skel = ssbh_data_py.skel_data.SkelData()
+    swing_skel.bones.append(ssbh_data_py.skel_data.BoneData('Trans', root_matrix, None))
+    swing_skel.bones.append(ssbh_data_py.skel_data.BoneData('S_Tail1', root_matrix, 0))
+    ssp.flip_prc_include_swing_bones = False
+    export.write_flip_prc(operator, bpy.context, Path(folder), swing_skel, arma)
+    written = read(Path(folder) / 'flip.prc') if (Path(folder) / 'flip.prc').exists() else {}
+    assert flip_prc.SINGLE_BONES not in written, written
+    ssp.flip_prc_include_swing_bones = True
+    export.write_flip_prc(operator, bpy.context, Path(folder), swing_skel, arma)
+    written = read(Path(folder) / 'flip.prc')
+    assert written[flip_prc.SINGLE_BONES][0]['name'] == flip_prc.hash40('s_tail1'), written
+ssp.vanilla_flip_prc = ''
+ssp.vanilla_nusktb = ''
+
 print('flip.prc writer OK')

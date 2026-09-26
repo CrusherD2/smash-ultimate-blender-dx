@@ -11,7 +11,7 @@ the "What's New" popup shows them once after the update installs. Sections
 that aren't headed by a version number (like "Unreleased") are never shown.
 
 ## Unreleased
-- Model export can now write a flip.prc: select the vanilla flip.prc (next to update.prc) and custom bones, FLIP meshes and left/right materials are added with the right flip axes, so the fighter mirrors properly when facing left
+- Model export can now write a flip.prc: select the vanilla flip.prc (next to update.prc) and custom bones, FLIP meshes and left/right materials are added with the right flip axes, so the fighter mirrors properly when facing left. Swing bones are only included when "Include Swing Bones" is ticked
 - New Loop & Transition Lab panel: rates how well a loop joins up, colors the worst bones in the viewport, flags visibility and material jumps at the loop point, and can fix the ends and match tangents
 - Preview a loop repeated several times, or an A → B transition blended the way the game does it (or as a hard cut); exiting the preview restores your animation
 - Dash → Run previews switch where `game_dash` enables Dash → Run. **Read from ACMD** finds that frame in the moveset's scripts, or in the base fighter's dumped scripts when the moveset doesn't override it

@@ -319,6 +319,12 @@ class SubSceneProperties(PropertyGroup):
         description='The path to the vanilla flip.prc file the exported flip.prc extends',
         default='',
     )
+    flip_prc_include_swing_bones: BoolProperty(
+        name='Include Swing Bones',
+        description='Also add new S_ swing bones to the exported flip.prc. Swing bones are mostly driven by '
+                    'physics, so whether they need flipping depends on the character',
+        default=False,
+    )
     smash_armature: PointerProperty(
         name='Smash Armature',
         description='Select the Smash armature',

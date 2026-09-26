@@ -140,7 +140,11 @@ def looks_sided(name: str) -> bool:
             or name.rstrip('0123456789')[-1:] in ('L', 'R'))
 
 
-def _flippable(name: str) -> bool:
+def _flippable(name: str, include_swing: bool = True) -> bool:
+    """H_ helpers are driven by the game and BL_ controls never export. S_ swing bones are
+    mostly physics driven, so whether they are flipped is the user's call."""
+    if not include_swing and name.startswith('S_'):
+        return False
     return not name.startswith(('H_', 'BL_'))
 
 
@@ -152,7 +156,8 @@ def new_bone_names(export_names: list[str], vanilla_names: set[str] | None, is_s
     return {name for name in export_names if name.lower() not in vanilla_lower}
 
 
-def bone_entries(bones: list[FlipBone], new_names: set[str], listed: set[int]) -> tuple[list[BoneEntry], list[str]]:
+def bone_entries(bones: list[FlipBone], new_names: set[str], listed: set[int],
+                 include_swing: bool = True) -> tuple[list[BoneEntry], list[str]]:
     names_by_lower = {b.name.lower(): b.name for b in bones}
     index = {b.name: i for i, b in enumerate(bones)}
     entries: list[BoneEntry] = []
@@ -160,10 +165,10 @@ def bone_entries(bones: list[FlipBone], new_names: set[str], listed: set[int]) -
     done: set[str] = set()
     for b in bones:
         name = b.name
-        if name in done or name not in new_names or not _flippable(name) or hash40(name.lower()) in listed:
+        if name in done or name not in new_names or not _flippable(name, include_swing) or hash40(name.lower()) in listed:
             continue
         partner = find_partner(name, names_by_lower)
-        if partner is not None and not _flippable(partner):
+        if partner is not None and not _flippable(partner, include_swing):
             partner = None
         if partner is not None and hash40(partner.lower()) in listed:
             warnings.append(f'{name}: its counterpart {partner} is already in the vanilla flip.prc, '
