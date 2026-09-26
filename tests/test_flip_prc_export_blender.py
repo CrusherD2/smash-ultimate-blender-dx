@@ -5,6 +5,7 @@ python tests/run_blender_test.py --blender <blender.exe> tests/test_flip_prc_exp
 from pathlib import Path
 import importlib
 import tempfile
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -113,5 +114,50 @@ skel.bones.append(ssbh_data_py.skel_data.BoneData('Hip', hip_matrix, 0))
 converted = export.flip_bones_from_skel(skel)
 assert [(b.name, b.parent) for b in converted] == [('Trans', None), ('Hip', 0)]
 assert flip_prc.pair_masks(converted, 1, 1) == ('kyz', 'kxy', True)
+
+# Picker plumbing: the property exists, siblings are found, arma change resets it.
+ssp = bpy.context.scene.sub_scene_properties
+assert hasattr(ssp, 'vanilla_flip_prc')
+bpy.ops.sub.vanilla_flip_prc_selector.get_rna_type()  # raises if the operator isn't registered
+with tempfile.TemporaryDirectory() as folder:
+    motion = Path(folder) / 'fighter/test/motion/body/c00'
+    model_dir = Path(folder) / 'fighter/test/model/body/c00'
+    motion.mkdir(parents=True)
+    model_dir.mkdir(parents=True)
+    assert Path(export.flip_prc_sibling(str(motion / 'update.prc'))) == motion / 'flip.prc'
+    assert Path(export.flip_prc_sibling(str(model_dir / 'model.nusktb'))) == motion / 'flip.prc'
+    ssp.vanilla_flip_prc = str(motion / 'flip.prc')
+    export.model_export_arma_update(ssp, bpy.context)
+    assert ssp.vanilla_flip_prc == ''
+
+# write_flip_prc end to end on a real armature and exported skel.
+reports = []
+operator = SimpleNamespace(report=lambda kind, message: reports.append((next(iter(kind)), message)))
+bpy.ops.object.armature_add()
+arma = bpy.context.object
+with tempfile.TemporaryDirectory() as folder:
+    vanilla = Path(folder) / 'vanilla_flip.prc'
+    write_vanilla(vanilla)
+    ssp.vanilla_flip_prc = str(vanilla)
+    ssp.vanilla_nusktb = ''
+    skel = ssbh_data_py.skel_data.SkelData()
+    skel.bones.append(ssbh_data_py.skel_data.BoneData('Trans', root_matrix, None))
+    skel.bones.append(ssbh_data_py.skel_data.BoneData('Cape', root_matrix, 0))
+    export.write_flip_prc(operator, bpy.context, Path(folder), skel, arma)
+    written = read(Path(folder) / 'flip.prc')
+    assert written[flip_prc.SINGLE_BONES][0]['name'] == flip_prc.hash40('cape'), reports
+
+    # Nothing new -> INFO and no file.
+    (Path(folder) / 'flip.prc').unlink()
+    skel.bones.pop()
+    export.write_flip_prc(operator, bpy.context, Path(folder), skel, arma)
+    assert not (Path(folder) / 'flip.prc').exists()
+    assert any(kind == 'INFO' and 'flip.prc' in message for kind, message in reports), reports
+
+    # Wrong file -> ERROR, no exception.
+    ssp.vanilla_flip_prc = str(Path(folder) / 'missing.prc')
+    export.write_flip_prc(operator, bpy.context, Path(folder), skel, arma)
+    assert any(kind == 'ERROR' and 'flip.prc' in message for kind, message in reports), reports
+ssp.vanilla_flip_prc = ''
 
 print('flip.prc writer OK')
