@@ -1,0 +1,117 @@
+"""Run in factory background Blender with --python-exit-code 1.
+
+python tests/run_blender_test.py --blender <blender.exe> tests/test_flip_prc_export_blender.py
+"""
+from pathlib import Path
+import importlib
+import tempfile
+
+import numpy as np
+
+fixture = Path(__file__).with_name('test_addon_registration_blender.py')
+exec(compile(fixture.read_text().split('addon_utils.disable(MODULE')[0], str(fixture), 'exec'))
+export = importlib.import_module(MODULE + '.source.model.export_model')
+flip_prc = importlib.import_module(MODULE + '.source.model.flip_prc')
+pyprc = export.pyprc
+ssbh_data_py = export.ssbh_data_py
+export.batch_add_hash_labels = lambda labels, extra_paths=(): None  # keep the user's ParamLabels.csv untouched
+
+H = pyprc.hash
+IDENTITY = flip_prc.IDENTITY
+LIST, STRUCT, HASH = 11, 12, 9
+# Key fields by hash: str(hash) depends on whether labels happen to be loaded.
+FIELD_NAMES = {H(name).value: name for name in ('name', 'trans', 'rot', 'lhs_name', 'rhs_name', 'scale')}
+
+
+def entry(**fields):
+    """Values: bool, label string, or raw hash int (an unlabelled vanilla name)."""
+    items = []
+    for key, value in fields.items():
+        items.append((H(key), pyprc.param.bool(value) if isinstance(value, bool) else pyprc.param.hash(H(value))))
+    return pyprc.param.struct(items)
+
+
+def write_vanilla(path):
+    root = pyprc.param.struct([
+        (H(flip_prc.BASE_BONES), pyprc.param.list([entry(name='trans', trans='kyz', rot='knone')])),
+        (H(flip_prc.PAIR_BONES), pyprc.param.list([
+            entry(trans='kxy', rot='kxy', lhs_name='arml', rhs_name='armr', scale=True),
+            entry(trans='kxy', rot='kxy', lhs_name=flip_prc.hash40('clawl'), rhs_name=flip_prc.hash40('clawr'), scale=True),
+        ])),
+    ])
+    root.save(str(path))
+
+
+def read(path_or_param):
+    root = pyprc.param(str(path_or_param)) if not hasattr(path_or_param, 'type') else path_or_param
+    out = {}
+    for key, value in list(root):
+        rows = []
+        for item in list(value):
+            rows.append({FIELD_NAMES[k.value]: (v.value.value if v.type == HASH else v.value) for k, v in list(item)})
+        out[key.value] = rows
+    return out
+
+
+arm = ((0.766, -0.643, 0.0), (0.643, 0.766, 0.0), (0.0, 0.0, 1.0))
+arm_r = tuple(tuple((-v[0], v[1], v[2]) if n < 2 else (v[0], -v[1], -v[2])) for n, v in enumerate(arm))
+bones = [flip_prc.FlipBone('Trans', None, IDENTITY), flip_prc.FlipBone('ArmL', 0, arm),
+         flip_prc.FlipBone('ArmR', 0, arm_r), flip_prc.FlipBone('ClawL', 1, arm),
+         flip_prc.FlipBone('ClawR', 2, arm_r), flip_prc.FlipBone('TntL', 1, arm),
+         flip_prc.FlipBone('TntR', 2, arm_r), flip_prc.FlipBone('Cape', 0, IDENTITY)]
+meshes = ['fork_VIS_O_OBJShape', 'forkFLIP_VIS_O_OBJShape', 'BodyShape']
+materials = ['EyeL', 'EyeR', 'Body']
+
+with tempfile.TemporaryDirectory() as folder:
+    vanilla = Path(folder) / 'vanilla_flip.prc'
+    write_vanilla(vanilla)
+    before = read(vanilla)
+
+    root, warnings = export.make_flip_prc(str(vanilla), bones, {'ClawL', 'ClawR', 'TntL', 'TntR', 'Cape'},
+                                          meshes, materials)
+    out = Path(folder) / 'flip.prc'
+    root.save(str(out))
+    after = read(out)
+
+    # Vanilla entries are untouched and still first.
+    assert after[flip_prc.BASE_BONES] == before[flip_prc.BASE_BONES]
+    assert after[flip_prc.PAIR_BONES][:2] == before[flip_prc.PAIR_BONES]
+    # test_unlabelled_vanilla_hash_counts_as_listed: ClawL/ClawR were only stored as raw hashes.
+    new_pairs = after[flip_prc.PAIR_BONES][2:]
+    assert [(r['lhs_name'], r['rhs_name']) for r in new_pairs] == [(flip_prc.hash40('tntl'), flip_prc.hash40('tntr'))]
+    tnt = new_pairs[0]
+    assert tnt['trans'] == flip_prc.hash40('kxy') and tnt['scale'] is True
+    # The single and the new lists (raw hash keys) were created.
+    assert after[flip_prc.SINGLE_BONES] == [{'name': flip_prc.hash40('cape'), 'trans': flip_prc.hash40('kyz'),
+                                             'rot': flip_prc.hash40('kyz')}]
+    assert after[flip_prc.MESHES] == [{'lhs_name': flip_prc.hash40('fork'), 'rhs_name': flip_prc.hash40('forkflip')}]
+    assert after[flip_prc.PAIR_MATERIALS] == [{'lhs_name': flip_prc.hash40('eyel'), 'rhs_name': flip_prc.hash40('eyer')}]
+    assert warnings == [], warnings
+
+    # Re-exporting against the generated file adds nothing.
+    again, _ = export.make_flip_prc(str(out), bones, {'ClawL', 'ClawR', 'TntL', 'TntR', 'Cape'}, meshes, materials)
+    assert again is None
+
+    # test_non_flip_prc_is_rejected: an update.prc-like file is refused with a clear error.
+    update_like = Path(folder) / 'update.prc'
+    pyprc.param.struct([(H('bones'), pyprc.param.list([]))]).save(str(update_like))
+    try:
+        export.make_flip_prc(str(update_like), bones, {'Cape'}, [], [])
+    except ValueError as error:
+        assert 'flip.prc' in str(error)
+    else:
+        raise AssertionError('update.prc was accepted as a flip.prc')
+
+# flip_bones_from_skel: axes are the rows of the world transform (translation in the last row).
+skel = ssbh_data_py.skel_data.SkelData()
+# BoneData only accepts float32 arrays.
+root_matrix = np.eye(4, dtype=np.float32)
+hip_matrix = np.array([[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 9.0, 0.0, 1.0]],
+                      dtype=np.float32)
+skel.bones.append(ssbh_data_py.skel_data.BoneData('Trans', root_matrix, None))
+skel.bones.append(ssbh_data_py.skel_data.BoneData('Hip', hip_matrix, 0))
+converted = export.flip_bones_from_skel(skel)
+assert [(b.name, b.parent) for b in converted] == [('Trans', None), ('Hip', 0)]
+assert flip_prc.pair_masks(converted, 1, 1) == ('kyz', 'kxy', True)
+
+print('flip.prc writer OK')

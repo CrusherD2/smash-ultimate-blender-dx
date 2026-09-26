@@ -23,7 +23,8 @@ if TYPE_CHECKING:
 
 from ...dependencies import ssbh_data_py
 from ...dependencies import pyprc
-from ..param_labels import add_hash_label
+from ..param_labels import add_hash_label, batch_add_hash_labels
+from . import flip_prc
 from .material import material_inputs
 
 
@@ -1671,6 +1672,91 @@ def make_update_prc(operator: Operator, context, bones_not_in_vanilla: list[Edit
         bones_real_list.append(new_prc_struct)
     bones_fake_list.set_list(bones_real_list)
     return prc_root
+
+
+# pyprc param type ids.
+_PRC_HASH, _PRC_LIST, _PRC_STRUCT = 9, 11, 12
+_FLIP_NAME_FIELDS = ('name', 'lhs_name', 'rhs_name')
+
+
+def _flip_struct(fields: list[tuple[str, str | bool]], labels: list[str]):
+    items = []
+    for key, value in fields:
+        if isinstance(value, bool):
+            items.append((pyprc.hash(key), pyprc.param.bool(value)))
+        else:
+            labels.append(value)
+            items.append((pyprc.hash(key), pyprc.param.hash(pyprc.hash(value))))
+    return pyprc.param.struct(items)
+
+
+def flip_bones_from_skel(skel: ssbh_data_py.skel_data.SkelData) -> list[flip_prc.FlipBone]:
+    """Rest world axes per bone. SkelData matrices keep translation in the last row,
+    so row i holds local axis i in Smash world space."""
+    out = []
+    for bone in skel.bones:
+        m = skel.calculate_world_transform(bone)
+        axes = tuple(tuple(float(m[i][k]) for k in range(3)) for i in range(3))
+        out.append(flip_prc.FlipBone(bone.name, bone.parent_index, axes))
+    return out
+
+
+def make_flip_prc(vanilla_flip_prc: str, bones: list[flip_prc.FlipBone], new_bone_names: set[str],
+                  mesh_names: list[str], material_labels: list[str]):
+    """The vanilla flip.prc plus entries for what the model adds, or None if nothing is new."""
+    root = pyprc.param(vanilla_flip_prc)
+    lists = {key.value: value for key, value in list(root)}
+    if not any(key in lists for key in flip_prc.KNOWN_LISTS):
+        raise ValueError(f'"{vanilla_flip_prc}" does not look like a flip.prc (none of its lists were found)')
+
+    name_fields = {pyprc.hash(name).value for name in _FLIP_NAME_FIELDS}
+    listed: set[int] = set()
+    for value in lists.values():
+        if value.type != _PRC_LIST:
+            continue
+        for item in list(value):
+            if item.type != _PRC_STRUCT:
+                continue
+            for field, field_value in list(item):
+                if field.value in name_fields and field_value.type == _PRC_HASH:
+                    listed.add(field_value.value.value)
+
+    bone_entries, warnings = flip_prc.bone_entries(bones, new_bone_names, listed)
+    meshes, mesh_warnings = flip_prc.mesh_pairs(mesh_names, listed)
+    materials, material_warnings = flip_prc.material_pairs(material_labels, listed)
+    warnings = warnings + mesh_warnings + material_warnings
+
+    labels: list[str] = []
+    additions: dict[int, list] = {}
+    for entry in bone_entries:
+        if entry.list_key == flip_prc.PAIR_BONES:
+            fields = [('trans', entry.trans), ('rot', entry.rot), ('lhs_name', entry.lhs.lower()),
+                      ('rhs_name', entry.rhs.lower()), ('scale', True)]
+        else:
+            fields = [('name', entry.lhs.lower()), ('trans', entry.trans), ('rot', entry.rot)]
+        additions.setdefault(entry.list_key, []).append(_flip_struct(fields, labels))
+    for lhs, rhs in meshes:
+        additions.setdefault(flip_prc.MESHES, []).append(
+            _flip_struct([('lhs_name', lhs), ('rhs_name', rhs)], labels))
+    for lhs, rhs in materials:
+        additions.setdefault(flip_prc.PAIR_MATERIALS, []).append(
+            _flip_struct([('lhs_name', lhs.lower()), ('rhs_name', rhs.lower())], labels))
+    if not additions:
+        return None, warnings
+
+    root_fields = list(root)
+    new_lists = False
+    for key, structs in additions.items():
+        existing = lists.get(key)
+        if existing is not None and existing.type == _PRC_LIST:
+            existing.set_list(list(existing) + structs)
+        else:
+            root_fields.append((pyprc.hash(key), pyprc.param.list(structs)))
+            new_lists = True
+    if new_lists:
+        root.set_struct(root_fields)
+    batch_add_hash_labels(sorted(set(labels)))
+    return root, warnings
 
 def find_non_helper_ancestor_index(bone: EditBone, bones: list[EditBone]) -> int:
     if bone.parent is None:
