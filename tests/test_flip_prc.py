@@ -240,3 +240,13 @@ class UnderscoreFlipTest(unittest.TestCase):
         pairs, warnings = flip_prc.mesh_pairs(names, set())
         self.assertEqual(pairs, [('balloon_body_red', 'balloon_body_red_flip')])
         self.assertEqual(warnings, [])
+
+
+class SwingToggleTest(unittest.TestCase):
+    def test_swing_bones_can_be_left_out(self):
+        bones = [bone('Trans'), bone('S_CapeL1', 0), bone('S_CapeR1', 0), bone('Cape', 0)]
+        new = {'S_CapeL1', 'S_CapeR1', 'Cape'}
+        entries, _ = flip_prc.bone_entries(bones, new, set(), include_swing=False)
+        self.assertEqual([e.lhs for e in entries], ['Cape'])
+        entries, _ = flip_prc.bone_entries(bones, new, set(), include_swing=True)
+        self.assertEqual(sorted(e.lhs for e in entries), ['Cape', 'S_CapeL1'])

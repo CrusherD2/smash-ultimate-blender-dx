@@ -121,6 +121,7 @@ class SUB_PT_export_model(Panel):
         else:
             layout.row().label(text=f'Selected reference flip.prc: {ssp.vanilla_flip_prc}')
             layout.row().operator('sub.vanilla_flip_prc_selector', icon='FILE', text='Re-Select Vanilla flip.prc')
+            layout.row().prop(ssp, 'flip_prc_include_swing_bones')
         layout.row().label(text='Selected reference .nusktb: ' + ssp.vanilla_nusktb)
         layout.row().operator('sub.vanilla_nusktb_selector', icon='FILE', text='Re-Select Vanilla Nusktb')
 
@@ -1749,7 +1750,8 @@ def flip_bones_from_skel(skel: ssbh_data_py.skel_data.SkelData) -> list[flip_prc
 
 def make_flip_prc(vanilla_flip_prc: str, bones: list[flip_prc.FlipBone], new_bone_names: set[str],
                   mesh_names: list[str], material_labels: list[str],
-                  vanilla_mesh_keys: set[str] | None = None, vanilla_material_labels: set[str] | None = None):
+                  vanilla_mesh_keys: set[str] | None = None, vanilla_material_labels: set[str] | None = None,
+                  include_swing_bones: bool = True):
     """The vanilla flip.prc plus entries for what the model adds, or None if nothing is new.
 
     vanilla_mesh_keys / vanilla_material_labels come from the base model's .numdlb; mesh and
@@ -1771,7 +1773,7 @@ def make_flip_prc(vanilla_flip_prc: str, bones: list[flip_prc.FlipBone], new_bon
                 if field.value in name_fields and field_value.type == _PRC_HASH:
                     listed.add(field_value.value.value)
 
-    bone_entries, warnings = flip_prc.bone_entries(bones, new_bone_names, listed)
+    bone_entries, warnings = flip_prc.bone_entries(bones, new_bone_names, listed, include_swing_bones)
     meshes, mesh_warnings = flip_prc.mesh_pairs(mesh_names, listed, vanilla_mesh_keys)
     materials, material_warnings = flip_prc.material_pairs(material_labels, listed, vanilla_material_labels)
     warnings = warnings + mesh_warnings + material_warnings
@@ -1841,7 +1843,8 @@ def write_flip_prc(operator, context, folder: Path, ssbh_skel_data, arma) -> Non
                         ' and FLIP meshes and materials the base model already had may also be added')
     try:
         prc, warnings = make_flip_prc(ssp.vanilla_flip_prc, flip_bones_from_skel(ssbh_skel_data), new_names,
-                                      mesh_names, material_labels, vanilla_mesh_keys, vanilla_material_labels)
+                                      mesh_names, material_labels, vanilla_mesh_keys, vanilla_material_labels,
+                                      ssp.flip_prc_include_swing_bones)
     except Exception as e:
         operator.report({'ERROR'}, f'Failed to make flip.prc from "{ssp.vanilla_flip_prc}", Error="{e}"')
         return
