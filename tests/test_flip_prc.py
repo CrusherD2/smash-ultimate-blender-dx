@@ -84,3 +84,79 @@ class MaskTest(unittest.TestCase):
         bones = [flip_prc.FlipBone('ArmL', None, arm), flip_prc.FlipBone('ArmR', None, mirrored(arm, 'z')),
                  flip_prc.FlipBone('HandL', 0, hand), flip_prc.FlipBone('HandR', 1, mirrored(hand, 'y'))]
         self.assertEqual(flip_prc.pair_masks(bones, 2, 3), ('kxy', 'kxz', True))
+
+
+def bone(name, parent=None, axes=IDENTITY):
+    return flip_prc.FlipBone(name, parent, axes)
+
+
+def arm_rig(*extra):
+    arm = rotated(IDENTITY, 'z', -40)
+    bones = [bone('Trans'), bone('ArmL', 0, arm), bone('ArmR', 0, mirrored(arm, 'z'))]
+    for name, parent, axes in extra:
+        bones.append(bone(name, parent, axes))
+    return bones
+
+
+class PairNameTest(unittest.TestCase):
+    def test_swap_candidates_cover_smash_naming(self):
+        self.assertIn('FingerR11', flip_prc.swap_candidates('FingerL11'))
+        self.assertIn('TntFLIP', flip_prc.swap_candidates('Tnt'))
+        self.assertIn('Tnt', flip_prc.swap_candidates('TntFLIP'))
+        self.assertIn('right_upper_eyelid', flip_prc.swap_candidates('left_upper_eyelid'))
+        self.assertIn('flagL_cloth_bone1', flip_prc.swap_candidates('flagR_cloth_bone1'))
+        self.assertIn('spear_handler', flip_prc.swap_candidates('spear_handlel'))
+
+    def test_left_side_is_lhs(self):
+        self.assertTrue(flip_prc.is_left('ArmL', 'ArmR'))
+        self.assertFalse(flip_prc.is_left('flagR_root', 'flagL_root'))
+        self.assertTrue(flip_prc.is_left('Tnt', 'TntFLIP'))
+        self.assertFalse(flip_prc.is_left('TntFLIP', 'Tnt'))
+        self.assertTrue(flip_prc.is_left('left_eyelid', 'right_eyelid'))
+
+    def test_new_bone_names_ignore_case(self):
+        names = ['Trans', 'hip', 'TntL', 'TntR']
+        self.assertEqual(flip_prc.new_bone_names(names, {'trans', 'hip'}), {'TntL', 'TntR'})
+
+    def test_new_bone_names_fall_back_to_standard_check(self):
+        standard = lambda name: name in ('Trans', 'Hip')
+        self.assertEqual(flip_prc.new_bone_names(['Trans', 'Hip', 'Cape'], None, standard), {'Cape'})
+
+
+class BoneEntryTest(unittest.TestCase):
+    def test_new_pair_becomes_one_pair_entry(self):
+        bones = arm_rig()
+        entries, warnings = flip_prc.bone_entries(bones, {'ArmL', 'ArmR'}, set())
+        self.assertEqual(entries, [flip_prc.BoneEntry(flip_prc.PAIR_BONES, 'ArmL', 'ArmR', 'kyz', 'kxy', True)])
+        self.assertEqual(warnings, [])
+
+    def test_pair_is_emitted_when_only_one_side_is_new(self):
+        entries, _ = flip_prc.bone_entries(arm_rig(), {'ArmR'}, set())
+        self.assertEqual([(e.lhs, e.rhs) for e in entries], [('ArmL', 'ArmR')])
+
+    def test_center_bone_becomes_single(self):
+        hip = ((0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))
+        entries, _ = flip_prc.bone_entries(arm_rig(('Cape', 0, hip)), {'Cape'}, set())
+        self.assertEqual(entries, [flip_prc.BoneEntry(flip_prc.SINGLE_BONES, 'Cape', None, 'kyz', 'kxy', True)])
+
+    def test_helpers_and_controls_are_skipped_swing_bones_are_not(self):
+        extra = (('H_Elbow', 0, IDENTITY), ('BL_Look', 0, IDENTITY), ('S_Cape1', 0, IDENTITY))
+        entries, _ = flip_prc.bone_entries(arm_rig(*extra), {'H_Elbow', 'BL_Look', 'S_Cape1'}, set())
+        self.assertEqual([e.lhs for e in entries], ['S_Cape1'])
+
+    def test_already_listed_bones_are_skipped(self):
+        listed = {flip_prc.hash40('arml')}
+        entries, warnings = flip_prc.bone_entries(arm_rig(), {'ArmL', 'ArmR'}, listed)
+        self.assertEqual([(e.list_key, e.lhs) for e in entries], [(flip_prc.SINGLE_BONES, 'ArmR')])
+        self.assertTrue(any('ArmL' in w and 'already' in w for w in warnings))
+
+    def test_sided_bone_without_partner_warns(self):
+        entries, warnings = flip_prc.bone_entries(arm_rig(('GloveL', 1, IDENTITY)), {'GloveL'}, set())
+        self.assertEqual(entries[0].list_key, flip_prc.SINGLE_BONES)
+        self.assertTrue(any('GloveL' in w and 'counterpart' in w for w in warnings))
+
+    def test_asymmetric_bone_warns(self):
+        hair = rotated(((0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)), 'y', 35)
+        entries, warnings = flip_prc.bone_entries(arm_rig(('Hair1', 0, hair)), {'Hair1'}, set())
+        self.assertFalse(entries[0].exact)
+        self.assertTrue(any('Hair1' in w and 'symmetric' in w for w in warnings))
