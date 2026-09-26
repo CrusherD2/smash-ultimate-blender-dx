@@ -160,3 +160,41 @@ class BoneEntryTest(unittest.TestCase):
         entries, warnings = flip_prc.bone_entries(arm_rig(('Hair1', 0, hair)), {'Hair1'}, set())
         self.assertFalse(entries[0].exact)
         self.assertTrue(any('Hair1' in w and 'symmetric' in w for w in warnings))
+
+
+class MeshPairTest(unittest.TestCase):
+    def test_mesh_key_is_lowercase_name_before_vis(self):
+        self.assertEqual(flip_prc.mesh_key('ForkFLIP_VIS_O_OBJShape'), 'forkflip')
+        self.assertIsNone(flip_prc.mesh_key('BodyShape'))
+
+    def test_flip_suffix_and_mid_name_flip_pair(self):
+        names = ['forkFLIP_VIS_O_OBJShape', 'fork_VIS_O_OBJShape',
+                 'Amy_Brow4_VIS_O_OBJShape', 'Amy_Brow4FLIPLid_VIS_O_OBJShape', 'Amy_Brow4Lid_VIS_O_OBJShape',
+                 'BodyShape']
+        pairs, warnings = flip_prc.mesh_pairs(names, set())
+        self.assertEqual(sorted(pairs), [('amy_brow4lid', 'amy_brow4fliplid'), ('fork', 'forkflip')])
+        self.assertEqual(warnings, [])
+
+    def test_left_right_meshes_pair(self):
+        pairs, _ = flip_prc.mesh_pairs(['flagR_cloth_VIS_O_OBJShape', 'flagL_cloth_VIS_O_OBJShape'], set())
+        self.assertEqual(pairs, [('flagl_cloth', 'flagr_cloth')])
+
+    def test_duplicate_mesh_names_pair_once(self):
+        names = ['fork_VIS_O_OBJShape', 'fork_VIS_O_OBJShape.001', 'forkFLIP_VIS_O_OBJShape']
+        self.assertEqual(flip_prc.mesh_pairs(names, set())[0], [('fork', 'forkflip')])
+
+    def test_listed_and_unpaired_meshes(self):
+        names = ['fork_VIS_O_OBJShape', 'forkFLIP_VIS_O_OBJShape', 'spoonFLIP_VIS_O_OBJShape']
+        pairs, warnings = flip_prc.mesh_pairs(names, {flip_prc.hash40('fork')})
+        self.assertEqual(pairs, [])
+        self.assertTrue(any('spoonflip' in w for w in warnings))
+
+
+class MaterialPairTest(unittest.TestCase):
+    def test_eye_materials_pair(self):
+        pairs, _ = flip_prc.material_pairs(['EyeR', 'EyeL', 'eyel1', 'eyer1', 'EyeL2', 'EyeR2', 'Body'], set())
+        self.assertEqual(sorted(pairs), [('EyeL', 'EyeR'), ('EyeL2', 'EyeR2'), ('eyel1', 'eyer1')])
+
+    def test_listed_materials_are_skipped(self):
+        pairs, _ = flip_prc.material_pairs(['EyeL', 'EyeR'], {flip_prc.hash40('eyel')})
+        self.assertEqual(pairs, [])
