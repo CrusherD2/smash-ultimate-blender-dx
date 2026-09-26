@@ -43,21 +43,20 @@ def stage_scale_for(fighter_scale: float) -> float:
 def _import_reference_mesh() -> list[bpy.types.Object]:
     """Import the bundled stage and return the objects it created.
 
-    Prefers the .glb because Collada import is legacy and absent from newer
-    Blender builds. The .dae is the original export and stays in the repo as the
-    source of truth, so it is also usable as a fallback where Collada exists.
+    Prefers the .glb. The .dae is the original export and stays in the repo as
+    the source of truth, so it is the fallback: Blender's own Collada importer
+    reads it before 5.0, and the addon's importer from 5.0 on.
     """
+    from ...collada_import import supported as addon_collada_supported
+
     before = set(bpy.data.objects)
 
     if os.path.exists(_GLB_PATH):
         bpy.ops.import_scene.gltf(filepath=_GLB_PATH)
-    elif os.path.exists(_DAE_PATH) and hasattr(bpy.ops.wm, "collada_import"):
-        bpy.ops.wm.collada_import(filepath=_DAE_PATH)
+    elif os.path.exists(_DAE_PATH) and addon_collada_supported():
+        bpy.ops.import_scene.collada(filepath=_DAE_PATH)
     elif os.path.exists(_DAE_PATH):
-        raise RuntimeError(
-            "Only BF.dae is bundled and this Blender build has no Collada "
-            "importer. Re-add BF.glb to the addon's stage_tools/assets folder."
-        )
+        bpy.ops.wm.collada_import(filepath=_DAE_PATH)
     else:
         raise RuntimeError(f"No Battlefield reference mesh found in {_ASSET_DIR}")
 

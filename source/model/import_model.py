@@ -369,6 +369,7 @@ class SUB_OP_select_model_import_folder(Operator):
         count = populate_mods_directory_models(ssp, self.directory)
         if count == 0:
             count = populate_individual_model(ssp, self.directory)
+        sync_auto_import_default_eyelid(ssp)
         if count == 0:
             self.report({'WARNING'}, "No models found in the selected directory.")
         else:
@@ -582,6 +583,7 @@ class SUB_OP_select_individual_model(Operator):
         ssp.model_import_folder_path = self.directory
         ssp.last_model_folder = self.directory
         count = populate_individual_model(ssp, self.directory)
+        sync_auto_import_default_eyelid(ssp)
         if count == 0:
             self.report({'WARNING'}, "No model files found in the selected folder or its subfolders.")
         else:
