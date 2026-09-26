@@ -314,6 +314,11 @@ class SubSceneProperties(PropertyGroup):
         description='The path to the vanilla update.prc file',
         default='',
     )
+    vanilla_flip_prc: StringProperty(
+        name='Vanilla flip.prc file path',
+        description='The path to the vanilla flip.prc file the exported flip.prc extends',
+        default='',
+    )
     smash_armature: PointerProperty(
         name='Smash Armature',
         description='Select the Smash armature',

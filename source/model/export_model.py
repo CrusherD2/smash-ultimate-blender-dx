@@ -113,6 +113,14 @@ class SUB_PT_export_model(Panel):
             else:
                 layout.row().label(text=f'Selected reference update.prc: {ssp.vanilla_update_prc}')
                 layout.row().operator('sub.vanilla_update_prc_selector', icon='FILE', text='Re-Select Vanilla update.prc')
+        layout.row().label(text='flip.prc makes custom bones, FLIP meshes and L/R materials mirror when facing left.')
+        layout.row().label(text='The new "flip.prc" goes in the motion folder, next to update.prc.')
+        if '' == ssp.vanilla_flip_prc:
+            layout.row().label(text='Select the vanilla "flip.prc" to generate a new one.')
+            layout.row().operator('sub.vanilla_flip_prc_selector', icon='FILE', text='Select Vanilla flip.prc')
+        else:
+            layout.row().label(text=f'Selected reference flip.prc: {ssp.vanilla_flip_prc}')
+            layout.row().operator('sub.vanilla_flip_prc_selector', icon='FILE', text='Re-Select Vanilla flip.prc')
         layout.row().label(text='Selected reference .nusktb: ' + ssp.vanilla_nusktb)
         layout.row().operator('sub.vanilla_nusktb_selector', icon='FILE', text='Re-Select Vanilla Nusktb')
 
@@ -134,6 +142,15 @@ def vanilla_reference_sibling(filepath, target):
             parts[index] = destination
             return str(Path(*parts).with_name(filename))
     return ''
+
+
+def flip_prc_sibling(filepath: str) -> str:
+    """flip.prc lives beside update.prc in motion/body/cXX."""
+    path = Path(bpy.path.abspath(filepath))
+    if path.parent.parent.name.lower() == 'body' and path.parent.parent.parent.name.lower() == 'motion':
+        return str(path.with_name('flip.prc'))
+    update = vanilla_reference_sibling(filepath, 'prc')
+    return str(Path(update).with_name('flip.prc')) if update else ''
 
 
 class SUB_OP_vanilla_update_prc_selector(Operator, ImportHelper):
@@ -158,6 +175,29 @@ class SUB_OP_vanilla_update_prc_selector(Operator, ImportHelper):
         sibling = vanilla_reference_sibling(self.filepath, 'skel')
         if sibling and os.path.isfile(sibling):
             ssp.vanilla_nusktb = sibling
+        flip = flip_prc_sibling(self.filepath)
+        if flip and os.path.isfile(flip):
+            ssp.vanilla_flip_prc = flip
+        return {'FINISHED'}
+
+class SUB_OP_vanilla_flip_prc_selector(Operator, ImportHelper):
+    bl_idname = 'sub.vanilla_flip_prc_selector'
+    bl_label = 'Vanilla flip.prc Selector'
+    bl_description = 'Choose the vanilla flip.prc that the exported flip.prc extends'
+
+    filter_glob: StringProperty(
+        default='*.prc',
+        options={'HIDDEN'}
+    )
+    def invoke(self, context, event):
+        ssp = context.scene.sub_scene_properties
+        start = ssp.vanilla_update_prc or ssp.vanilla_nusktb
+        self.filepath = ssp.vanilla_flip_prc or (flip_prc_sibling(start) if start else '')
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        context.scene.sub_scene_properties.vanilla_flip_prc = self.filepath
         return {'FINISHED'}
 
 class SUB_OP_vanilla_nusktb_selector(Operator, ImportHelper):
@@ -189,6 +229,9 @@ class SUB_OP_vanilla_nusktb_selector(Operator, ImportHelper):
         sibling = vanilla_reference_sibling(self.filepath, 'prc')
         if sibling and os.path.isfile(sibling):
             ssp.vanilla_update_prc = sibling
+        flip = flip_prc_sibling(self.filepath)
+        if flip and os.path.isfile(flip):
+            ssp.vanilla_flip_prc = flip
         return {'FINISHED'}      
 
 class SUB_OP_model_exporter(Operator):
@@ -381,6 +424,7 @@ def model_export_arma_update(self, context):
     ssp: SubSceneProperties = context.scene.sub_scene_properties
     ssp.vanilla_nusktb = ''
     ssp.vanilla_update_prc = ''
+    ssp.vanilla_flip_prc = ''
 
 def trim_name(name: str) -> str:
     trimmed_name = re.split(r'\.\d\d\d$', name)[0]
@@ -606,6 +650,8 @@ def export_model(operator: bpy.types.Operator, context, directory, include_numdl
                 prc.save(prc_path)
             except Exception as e:
                 operator.report({'ERROR'}, f'Failed to save update.prc, Error="{e}" ; Traceback=\n{traceback.format_exc()}')
+        if ssbh_skel_data is not None:
+            write_flip_prc(operator, context, folder, ssbh_skel_data, arma)
 
     if include_nuhlpb:
         try:
@@ -1757,6 +1803,41 @@ def make_flip_prc(vanilla_flip_prc: str, bones: list[flip_prc.FlipBone], new_bon
         root.set_struct(root_fields)
     batch_add_hash_labels(sorted(set(labels)))
     return root, warnings
+
+
+def write_flip_prc(operator, context, folder: Path, ssbh_skel_data, arma) -> None:
+    ssp: SubSceneProperties = context.scene.sub_scene_properties
+    if not ssp.vanilla_flip_prc:
+        return
+    vanilla_names = None
+    if ssp.vanilla_nusktb and os.path.isfile(ssp.vanilla_nusktb):
+        try:
+            vanilla_names = {bone.name for bone in ssbh_data_py.skel_data.read_skel(ssp.vanilla_nusktb).bones}
+        except Exception:
+            vanilla_names = None
+    from ..extras.anim_flip import is_standard_smash_bone
+    new_names = flip_prc.new_bone_names([bone.name for bone in ssbh_skel_data.bones], vanilla_names,
+                                        is_standard_smash_bone)
+    meshes = [child for child in arma.children if child.type == 'MESH']
+    mesh_names = [trim_name(mesh.name) for mesh in meshes]
+    material_labels = [trim_name(mesh.material_slots[0].material.name) for mesh in meshes
+                       if mesh.material_slots and mesh.material_slots[0].material]
+    try:
+        prc, warnings = make_flip_prc(ssp.vanilla_flip_prc, flip_bones_from_skel(ssbh_skel_data), new_names,
+                                      mesh_names, material_labels)
+    except Exception as e:
+        operator.report({'ERROR'}, f'Failed to make flip.prc from "{ssp.vanilla_flip_prc}", Error="{e}"')
+        return
+    for warning in warnings:
+        operator.report({'WARNING'}, f'flip.prc: {warning}')
+    if prc is None:
+        operator.report({'INFO'}, 'flip.prc: nothing new to add, the vanilla flip.prc already covers this model')
+        return
+    path = str(folder.joinpath('flip.prc'))
+    try:
+        prc.save(path)
+    except Exception as e:
+        operator.report({'ERROR'}, f'Failed to save flip.prc, Error="{e}" ; Traceback=\n{traceback.format_exc()}')
 
 def find_non_helper_ancestor_index(bone: EditBone, bones: list[EditBone]) -> int:
     if bone.parent is None:

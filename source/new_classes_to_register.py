@@ -25,6 +25,7 @@ classes = [
     source.model.export_model.SUB_OP_model_exporter,
     source.model.export_model.SUB_OP_vanilla_nusktb_selector,
     source.model.export_model.SUB_OP_vanilla_update_prc_selector,
+    source.model.export_model.SUB_OP_vanilla_flip_prc_selector,
     source.exo.magic_exo_skel.SUB_OP_build_bone_list,
     source.exo.magic_exo_skel.SUB_OP_populate_bone_list,
     source.exo.magic_exo_skel.SUB_OP_update_bone_list,
