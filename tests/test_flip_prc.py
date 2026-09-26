@@ -198,3 +198,21 @@ class MaterialPairTest(unittest.TestCase):
     def test_listed_materials_are_skipped(self):
         pairs, _ = flip_prc.material_pairs(['EyeL', 'EyeR'], {flip_prc.hash40('eyel')})
         self.assertEqual(pairs, [])
+
+
+class VanillaModelFilterTest(unittest.TestCase):
+    """Pairs the base model already had are left alone; only what the mod adds is paired."""
+
+    def test_vanilla_mesh_pairs_are_not_added(self):
+        names = ['tonguel1_VIS_O_OBJShape', 'tonguer1_VIS_O_OBJShape', 'fork_VIS_O_OBJShape', 'forkFLIP_VIS_O_OBJShape']
+        pairs, _ = flip_prc.mesh_pairs(names, set(), vanilla_keys={'tonguel1', 'tonguer1'})
+        self.assertEqual(pairs, [('fork', 'forkflip')])
+
+    def test_mesh_pair_with_one_new_side_is_added(self):
+        names = ['fork_VIS_O_OBJShape', 'forkFLIP_VIS_O_OBJShape']
+        pairs, _ = flip_prc.mesh_pairs(names, set(), vanilla_keys={'fork'})
+        self.assertEqual(pairs, [('fork', 'forkflip')])
+
+    def test_vanilla_material_pairs_are_not_added(self):
+        pairs, _ = flip_prc.material_pairs(['EyeL', 'EyeR', 'CapeL', 'CapeR'], set(), vanilla_labels={'eyel', 'eyer'})
+        self.assertEqual(pairs, [('CapeL', 'CapeR')])

@@ -197,7 +197,9 @@ def _side_pair(name: str, names_by_lower: dict[str, str]) -> tuple[str, str] | N
     return None
 
 
-def mesh_pairs(mesh_names: list[str], listed: set[int]) -> tuple[list[tuple[str, str]], list[str]]:
+def mesh_pairs(mesh_names: list[str], listed: set[int],
+               vanilla_keys: set[str] | None = None) -> tuple[list[tuple[str, str]], list[str]]:
+    """vanilla_keys: mesh keys of the base model; a pair it already had is left alone."""
     keys = _unique(mesh_key(name) for name in mesh_names)
     by_lower = {k: k for k in keys}
     flip_of = {k.replace('flip', '', 1): k for k in keys if 'flip' in k}
@@ -221,11 +223,15 @@ def mesh_pairs(mesh_names: list[str], listed: set[int]) -> tuple[list[tuple[str,
         done.update(pair)
         if hash40(pair[0]) in listed or hash40(pair[1]) in listed:
             continue
+        if vanilla_keys is not None and pair[0] in vanilla_keys and pair[1] in vanilla_keys:
+            continue
         pairs.append(pair)
     return pairs, warnings
 
 
-def material_pairs(labels: list[str], listed: set[int]) -> tuple[list[tuple[str, str]], list[str]]:
+def material_pairs(labels: list[str], listed: set[int],
+                   vanilla_labels: set[str] | None = None) -> tuple[list[tuple[str, str]], list[str]]:
+    """vanilla_labels: lowercase material labels of the base model; a pair it already had is left alone."""
     labels = _unique(labels)
     by_lower = {label.lower(): label for label in labels}
     pairs: list[tuple[str, str]] = []
@@ -238,6 +244,8 @@ def material_pairs(labels: list[str], listed: set[int]) -> tuple[list[tuple[str,
             continue
         done.update(pair)
         if hash40(pair[0].lower()) in listed or hash40(pair[1].lower()) in listed:
+            continue
+        if vanilla_labels is not None and pair[0].lower() in vanilla_labels and pair[1].lower() in vanilla_labels:
             continue
         pairs.append(pair)
     return pairs, []

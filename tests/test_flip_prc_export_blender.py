@@ -160,4 +160,41 @@ with tempfile.TemporaryDirectory() as folder:
     assert any(kind == 'ERROR' and 'flip.prc' in message for kind, message in reports), reports
 ssp.vanilla_flip_prc = ''
 
+# write_flip_prc with real meshes: every material slot counts, and pairs the base
+# model (vanilla model.numdlb beside the vanilla .nusktb) already had are left alone.
+def mesh_child(name, materials):
+    mesh = bpy.data.meshes.new(name)
+    for material in materials:
+        mesh.materials.append(bpy.data.materials.get(material) or bpy.data.materials.new(material))
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    obj.parent = arma
+    return obj
+
+
+mesh_child('tonguel_VIS_O_OBJShape', ['Skin'])
+mesh_child('tonguer_VIS_O_OBJShape', ['Skin'])
+mesh_child('face_VIS_O_OBJShape', ['Skin', 'EyeL', 'EyeR'])
+with tempfile.TemporaryDirectory() as folder:
+    base = Path(folder) / 'fighter/test/model/body/c00'
+    base.mkdir(parents=True)
+    vanilla_skel = ssbh_data_py.skel_data.SkelData()
+    vanilla_skel.bones.append(ssbh_data_py.skel_data.BoneData('Trans', root_matrix, None))
+    vanilla_skel.save(str(base / 'model.nusktb'))
+    modl = ssbh_data_py.modl_data.ModlData()
+    for mesh_name in ('tonguel_VIS_O_OBJShape', 'tonguer_VIS_O_OBJShape'):
+        modl.entries.append(ssbh_data_py.modl_data.ModlEntryData(mesh_name, 0, 'Skin'))
+    modl.save(str(base / 'model.numdlb'))
+    vanilla = Path(folder) / 'vanilla_flip.prc'
+    write_vanilla(vanilla)
+    ssp.vanilla_flip_prc = str(vanilla)
+    ssp.vanilla_nusktb = str(base / 'model.nusktb')
+    export.write_flip_prc(operator, bpy.context, Path(folder), vanilla_skel, arma)
+    written = read(Path(folder) / 'flip.prc')
+    assert written[flip_prc.PAIR_MATERIALS] == [{'lhs_name': flip_prc.hash40('eyel'),
+                                                 'rhs_name': flip_prc.hash40('eyer')}], (written, reports)
+    assert flip_prc.MESHES not in written, written
+ssp.vanilla_flip_prc = ''
+ssp.vanilla_nusktb = ''
+
 print('flip.prc writer OK')
