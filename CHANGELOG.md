@@ -18,6 +18,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - New Aerial → Fall transition preset
 - Previews of motions with the Move flag carry the fighter's position into the next motion (and into each repeat of a loop) instead of snapping back to the origin
 - New "Split Bones / Vis" button in the Dope Sheet header: splits it into a Bones editor on top and a Visibility / Material editor below, with Align and Merge buttons. Material tracks start collapsed so Visibility stays in focus
+- Export Doctor only reports on what you're exporting: animation exports check just the exported animations (no mesh warnings), model exports no longer warn about animations, and Animation Only checks the active action
 
 ## 4.8.0 - 2026-09-23
 - Drag and drop Smash files onto the 3D Viewport or Outliner to import them: model files, animations (.nuanmb/.rawanim), swing.prc, stage lighting and .shpcanim. A single drop can mix types, and animations and swing.prc go onto the model that was just imported. Also under File > Import > Smash Ultimate

@@ -129,10 +129,12 @@ class DoctorScene:
         self.ssp = getattr(context.scene, 'sub_scene_properties', None)
 
         self.armature = self._find_armature(context)
-        self.meshes = self._find_meshes()
+        # Each scope gathers only what its export writes, so a model export never
+        # hears about animations and an animation export never hears about meshes.
+        self.meshes = self._find_meshes() if SCOPE_MODEL in self.scopes else []
         self.materials = self._find_materials()
         self.camera = self._find_camera(context)
-        self.actions = self._find_actions(bpy, actions)
+        self.actions = self._find_actions(bpy, actions) if SCOPE_ANIM in self.scopes else []
 
     def _find_armature(self, context):
         # Animation export uses the active object, independently of the model
