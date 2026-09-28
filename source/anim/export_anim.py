@@ -626,69 +626,79 @@ class SUB_OP_batch_export_anim(AnimationExport, Operator):
         start_time = time.perf_counter()
         
         export_count = 0
-        for item in selected_actions:
-            if not item.export:
-                continue
-                
-            action_name = item.name
-            # Set the action on the object
-            obj.animation_data.action = item.action
+        cancelled_at = None
+        from ..progress import Progress
+        with Progress(context, total=total_count, label='Exporting animations', cancellable=True) as progress:
+            for index, item in enumerate(selected_actions):
+                if not item.export:
+                    continue
+                # Esc stops between animations: every file already written stays.
+                if progress.cancel_requested:
+                    cancelled_at = index
+                    break
+                progress.update(index, item.name)
 
-            # --- SAP Data Sync: Set the SAP action to match this animation ---
-            expected_sap_action_name = f"{obj.name} {action_name} SAP Data"
-            expected_sap_action = bpy.data.actions.get(expected_sap_action_name)
-            if expected_sap_action or obj.data.animation_data:
-                # Clear a previous clip's SAP action when this clip has none.
-                # Ensure animation_data exists on the armature data
-                if obj.data.animation_data is None:
-                    obj.data.animation_data_create()
-                obj.data.animation_data.action = expected_sap_action
-            # --------------------------------------------------------------
+                action_name = item.name
+                # Set the action on the object
+                obj.animation_data.action = item.action
+
+                # --- SAP Data Sync: Set the SAP action to match this animation ---
+                expected_sap_action_name = f"{obj.name} {action_name} SAP Data"
+                expected_sap_action = bpy.data.actions.get(expected_sap_action_name)
+                if expected_sap_action or obj.data.animation_data:
+                    # Clear a previous clip's SAP action when this clip has none.
+                    # Ensure animation_data exists on the armature data
+                    if obj.data.animation_data is None:
+                        obj.data.animation_data_create()
+                    obj.data.animation_data.action = expected_sap_action
+                # --------------------------------------------------------------
             
-            # Create export path with sanitized filename
-            safe_name = ensure_nuanmb_filename(sanitize_filename(action_name))
-            filepath = os.path.join(self.directory, safe_name)
+                # Create export path with sanitized filename
+                safe_name = ensure_nuanmb_filename(sanitize_filename(action_name))
+                filepath = os.path.join(self.directory, safe_name)
             
-            # Determine last keyframe for this action if auto-range is enabled
-            if self.use_auto_range:
-                last_blender_frame = self.find_last_keyframe(item.action)
-                self.report({'INFO'}, f"Auto-detected frame range for {action_name}: {self.first_blender_frame}-{last_blender_frame}")
-            else:
-                # Use scene frame range if auto-range is disabled
-                last_blender_frame = context.scene.frame_end
-            
-            try:
-                if obj.type == 'ARMATURE':
-                    if ssp.anim_include_raw_animation:
-                        raw_path = resolve_raw_anim_export_path(filepath, ssp)
-                        export_raw_animation_for_object(context, self, obj, raw_path, self.first_blender_frame, last_blender_frame)
-                    yield from export_model_anim_fast_steps(
-                        context, self, obj, filepath,
-                        self.include_transform_track, self.include_material_track,
-                        self.include_visibility_track, self.first_blender_frame,
-                        last_blender_frame,
-                        self.transform_compensate_scale,
-                        self.transform_override_translation,
-                        self.transform_override_rotation,
-                        self.transform_override_scale,
-                        self.transform_override_compensate_scale,
-                        [i.name for i in ssp.anim_override_bone_list],
-                        ssp.anim_override_use_exclude_list)
+                # Determine last keyframe for this action if auto-range is enabled
+                if self.use_auto_range:
+                    last_blender_frame = self.find_last_keyframe(item.action)
+                    self.report({'INFO'}, f"Auto-detected frame range for {action_name}: {self.first_blender_frame}-{last_blender_frame}")
                 else:
-                    # Camera export
-                    yield from export_camera_anim_steps(context, self, obj, filepath,
-                        self.first_blender_frame, last_blender_frame,
-                        self.transform_compensate_scale,
-                        self.transform_override_translation,
-                        self.transform_override_rotation,
-                        self.transform_override_scale,
-                        self.transform_override_compensate_scale)
+                    # Use scene frame range if auto-range is disabled
+                    last_blender_frame = context.scene.frame_end
+            
+                try:
+                    if obj.type == 'ARMATURE':
+                        if ssp.anim_include_raw_animation:
+                            raw_path = resolve_raw_anim_export_path(filepath, ssp)
+                            export_raw_animation_for_object(context, self, obj, raw_path, self.first_blender_frame, last_blender_frame)
+                        yield from export_model_anim_fast_steps(
+                            context, self, obj, filepath,
+                            self.include_transform_track, self.include_material_track,
+                            self.include_visibility_track, self.first_blender_frame,
+                            last_blender_frame,
+                            self.transform_compensate_scale,
+                            self.transform_override_translation,
+                            self.transform_override_rotation,
+                            self.transform_override_scale,
+                            self.transform_override_compensate_scale,
+                            [i.name for i in ssp.anim_override_bone_list],
+                            ssp.anim_override_use_exclude_list)
+                    else:
+                        # Camera export
+                        yield from export_camera_anim_steps(context, self, obj, filepath,
+                            self.first_blender_frame, last_blender_frame,
+                            self.transform_compensate_scale,
+                            self.transform_override_translation,
+                            self.transform_override_rotation,
+                            self.transform_override_scale,
+                            self.transform_override_compensate_scale)
                 
-                export_count += 1
+                    export_count += 1
                 
-            except Exception as e:
-                self.report({'ERROR'}, f"Failed to export {safe_name}: {str(e)}")
+                except Exception as e:
+                    self.report({'ERROR'}, f"Failed to export {safe_name}: {str(e)}")
         
+            progress.update(total_count)
+
         # Clear transient preset flags
         ssp.anim_preset_force_override_translation = False
 
@@ -698,6 +708,9 @@ class SUB_OP_batch_export_anim(AnimationExport, Operator):
         context.scene.frame_set(current_frame)
         
         end_time = time.perf_counter()
+        if cancelled_at is not None:
+            self.report({'WARNING'}, f"Cancelled at {cancelled_at}/{total_count}: exported {export_count} animations in {end_time - start_time:.2f} seconds")
+            return {'CANCELLED'}
         self.report({'INFO'}, f"Successfully exported {export_count}/{total_count} animations in {end_time - start_time:.2f} seconds")
         
         return {'FINISHED'} if export_count == total_count else {'CANCELLED'}

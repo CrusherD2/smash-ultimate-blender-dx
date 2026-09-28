@@ -326,10 +326,15 @@ def import_animation_paths(context, operator, filepaths):
     imported = 0
     failed = 0
     context.scene.tool_settings.use_keyframe_insert_auto = False
-    context.window_manager.progress_begin(0, len(paths))
+    from ..progress import Progress
+    progress = Progress(context, total=len(paths), label='Importing animations', cancellable=True)
+    progress.__enter__()
     try:
         for index, path in enumerate(paths):
-            context.window_manager.progress_update(index)
+            if progress.cancel_requested:
+                operator.report({'WARNING'}, f'Cancelled at {index}/{len(paths)}; animations already imported are kept.')
+                break
+            progress.update(index, path.name)
             if not path.is_file():
                 operator.report({'WARNING'}, f'Animation file not found: {path}')
                 failed += 1
@@ -353,7 +358,7 @@ def import_animation_paths(context, operator, filepaths):
                 failed += 1
                 operator.report({'ERROR'}, f"Failed to import '{path.name}': {exc}")
     finally:
-        context.window_manager.progress_end()
+        progress.__exit__(None, None, None)
         context.scene.tool_settings.use_keyframe_insert_auto = old_auto_key
         if obj.type == 'ARMATURE' and context.mode != old_mode:
             try:
@@ -557,6 +562,12 @@ class SUB_OP_import_all_animations(bpy.types.Operator):
             if obj.type == 'ARMATURE' and self.old_mode != 'POSE':
                 bpy.ops.object.mode_set(mode='POSE', toggle=False)
             
+            from ..progress import Progress
+            self._badge = Progress(context, total=max(1, total_animations - start_index),
+                                   label='Importing animations', cancellable=True)
+            self._badge_start = start_index
+            self._badge.__enter__()
+
             # Start timer for processing animations
             self._timer = context.window_manager.event_timer_add(0.1, window=context.window)
             context.window_manager.modal_handler_add(self)
@@ -577,6 +588,9 @@ class SUB_OP_import_all_animations(bpy.types.Operator):
         anim_item = ssp.animation_import_files[self.current_animation_index]
         self.progress_text = f"Importing: {anim_item.name}"
         self.progress = self.current_animation_index / total_animations
+        badge = getattr(self, '_badge', None)
+        if badge is not None:
+            badge.update(self.current_animation_index - self._badge_start, anim_item.name)
         
         # Force UI update
         for area in context.screen.areas:
@@ -605,7 +619,14 @@ class SUB_OP_import_all_animations(bpy.types.Operator):
         
         self.current_animation_index += 1
     
+    def _end_badge(self):
+        badge = getattr(self, '_badge', None)
+        if badge is not None:
+            badge.__exit__(None, None, None)
+            self._badge = None
+
     def cancel_import(self, context):
+        self._end_badge()
         # Clean up
         if hasattr(self, '_timer'):
             context.window_manager.event_timer_remove(self._timer)
@@ -632,6 +653,7 @@ class SUB_OP_import_all_animations(bpy.types.Operator):
             area.tag_redraw()
     
     def finish_import(self, context):
+        self._end_badge()
         # Clean up
         if hasattr(self, '_timer'):
             context.window_manager.event_timer_remove(self._timer)

@@ -291,7 +291,7 @@ class SUB_OP_anim_rig_remove_ik(Operator):
         _activate_armature(context, arm)
         with anim_layers_compat.anim_layers_paused():
             if self.bake:
-                with ProgressCursor(context) as progress:
+                with ProgressCursor(context, "Removing IK") as progress:
                     progress.update(0.15)
                     apply_ik_animation.bake_and_clean_current_action(
                         context, arm, remove_ik_rig=True, limbs=self.limbs

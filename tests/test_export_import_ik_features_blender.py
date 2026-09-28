@@ -52,7 +52,7 @@ try:
             raise ValueError('test cleanup')
 except ValueError:
     pass
-assert calls == ['begin', 'end'] and progress.ExportProgress.depth == 0
+assert calls == ['begin', 'end'] and not importlib.import_module(MODULE + '.source.progress')._stack
 
 bpy.ops.object.armature_add()
 obj = bpy.context.object

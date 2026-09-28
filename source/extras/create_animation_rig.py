@@ -7,6 +7,7 @@ from bpy.app.handlers import persistent
 from bpy.types import Operator
 from mathutils import Vector
 
+from ..progress import Progress
 from . import fk_to_ik
 from .ik_leg_placement import place_leg_ik_edit_bones
 from ..blender_compat import (
@@ -532,55 +533,11 @@ def labeled_slider_widget(context, label):
     return _ensure_widget_object(context, widget_id, verts, edges)
 
 
-class ProgressCursor:
-    """Status-bar progress plus a changing mouse cursor, matching Bulk IK."""
+class ProgressCursor(Progress):
+    """A 0..1 progress step with the cursor badge; ``update(factor)`` as before."""
 
-    def __init__(self, context):
-        self.context = context
-        self._active = False
-
-    def __enter__(self):
-        try:
-            self.context.window_manager.progress_begin(0, 100)
-            self.context.window.cursor_modal_set("WAIT")
-            self._active = True
-        except Exception:
-            self._active = False
-        return self
-
-    def update(self, factor):
-        if not self._active:
-            return
-        factor = max(0.0, min(1.0, float(factor)))
-        try:
-            self.context.window_manager.progress_update(factor * 100.0)
-        except Exception:
-            pass
-        try:
-            window = self.context.window
-            if factor < 0.25:
-                window.cursor_modal_set("WAIT")
-            elif factor < 0.5:
-                window.cursor_modal_set("CROSSHAIR")
-            elif factor < 0.75:
-                window.cursor_modal_set("MOVE_X")
-            else:
-                window.cursor_modal_set("MOVE_Y")
-        except Exception:
-            pass
-
-    def __exit__(self, exc_type, exc, tb):
-        if not self._active:
-            return False
-        try:
-            self.context.window_manager.progress_end()
-        except Exception:
-            pass
-        try:
-            self.context.window.cursor_modal_restore()
-        except Exception:
-            pass
-        return False
+    def __init__(self, context, label=''):
+        super().__init__(context, label=label)
 
 
 _WIDGET_BUILDERS = {
@@ -3061,7 +3018,7 @@ class SUB_OP_create_animation_rig(Operator):
                 return {'CANCELLED'}
         _activate_armature(context, armature_obj)
         cleaned = 0
-        with ProgressCursor(context) as progress:
+        with ProgressCursor(context, "Creating animation rig") as progress:
             progress.update(0.05)
             ik_created = False
             if self.setup_ik:
@@ -3264,7 +3221,7 @@ class SUB_OP_bake_and_remove_rig(Operator):
             from .component_workflow import bake_remove
             count = bake_remove(context, armature_obj, True)
             parts.append(f'{count} custom component bones')
-        with ProgressCursor(context) as progress:
+        with ProgressCursor(context, "Baking rig") as progress:
             steps = int(self.bake_fingers) + int(self.bake_eyes) + int(self.bake_ik) + 1
             done = 0
             if self.bake_eyes:

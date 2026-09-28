@@ -890,15 +890,15 @@ class SUB_OP_fk_to_ik_transfer(bpy.types.Operator):
             self._collect_keys = bool(self.auto_keyframe)
             self._key_store = {}
             
-            if self.show_progress:
-                context.window_manager.progress_begin(0, 100)
-            
+            # Inside Bulk IK this fills the batch's current animation.
+            from ..progress import Progress
+            badge = Progress(context, total=total_frames, label='Matching IK')
+            badge.__enter__()
+
             try:
                 with anim_layers_compat.bind_driving_action_for_bake(armature_object, context):
                     for frame_num in range(start_frame, end_frame + 1):
-                        if self.show_progress:
-                            progress = (frame_num - start_frame) / total_frames * 100
-                            context.window_manager.progress_update(progress)
+                        badge.update(frame_num - start_frame, f'Frame {frame_num}')
 
                         context.scene.frame_set(frame_num)
                         total_transfers += self.process_frame(context)
@@ -906,9 +906,8 @@ class SUB_OP_fk_to_ik_transfer(bpy.types.Operator):
                     if self._collect_keys:
                         self._flush_recorded_keys(armature_object)
                     
-                if self.show_progress:
-                    context.window_manager.progress_end()
-                
+                badge.__exit__(None, None, None)
+
                 context.scene.frame_set(original_frame)
                 
                 keep_frame = start_frame if self.reference_frame == 'FIRST' else end_frame
@@ -935,8 +934,7 @@ class SUB_OP_fk_to_ik_transfer(bpy.types.Operator):
                 return {'FINISHED'}
                 
             except Exception as e:
-                if self.show_progress:
-                    context.window_manager.progress_end()
+                badge.__exit__(None, None, None)
                 context.scene.frame_set(original_frame)
                 self.report({'ERROR'}, f"Error processing animation: {str(e)}")
                 return {'CANCELLED'}

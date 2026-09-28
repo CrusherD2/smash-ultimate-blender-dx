@@ -155,8 +155,12 @@ def _write_action(dest, name, names, result, fake_user, interpolation):
     return action
 
 
-def _parallel_samples(context, source, dest, actions, names, bases, slots, progress):
-    """Yield sampled arrays; subprocesses each own an independent dependency graph."""
+def _parallel_samples(context, source, dest, actions, names, bases, slots, progress, cancelled=lambda: False):
+    """Yield sampled arrays; subprocesses each own an independent dependency graph.
+
+    Returning early (on ``cancelled``) terminates the workers; clips they had
+    not finished are simply never produced.
+    """
     worker = Path(__file__).with_name('bake_worker.py')
     workers = min(len(actions), max(1, (os.cpu_count() or 2) // 2), 4)
     with tempfile.TemporaryDirectory(prefix='ultimate-bake-') as directory:
@@ -189,6 +193,8 @@ def _parallel_samples(context, source, dest, actions, names, bases, slots, progr
                 jobs.append((process, log))
             pending = set(range(len(actions)))
             while pending:
+                if cancelled():
+                    return
                 for process, log in jobs:
                     code = process.poll()
                     if code not in (None, 0):
@@ -209,6 +215,8 @@ def _parallel_samples(context, source, dest, actions, names, bases, slots, progr
                 if pending and all(p.poll() is not None for p, _ in jobs):
                     raise RuntimeError('Bake workers exited without producing all clips')
                 if pending:
+                    # Keeps the badge current while the workers run.
+                    progress((len(actions) - len(pending)) / len(actions))
                     time.sleep(0.1)
             for process, _ in jobs:
                 if process.wait() != 0:
@@ -246,16 +254,20 @@ def bake_visual_actions(context, source, dest, actions, fake_user_new=True,
              if source.animation_data.action == action else None for action in actions]
     baked = {}
     success = False
-    context.window_manager.progress_begin(0, 100)
+    cancelled = False
+    from ..progress import Progress
+    badge = Progress(context, total=len(actions), label=log_label, cancellable=True)
+    badge.__enter__()
     try:
         # Free every original name before evaluation starts. Never normalize real
         # names (e.g. a legitimate .001); only our temporary suffix is removed.
         for action, name in zip(actions, original_names):
             action.name = name + '_old'
             action.use_fake_user = True
-        progress = lambda fraction: context.window_manager.progress_update(fraction * 100)
+        progress = badge.set_fraction
         if parallel:
-            samples = _parallel_samples(context, source, dest, actions, names, bases, slots, progress)
+            samples = _parallel_samples(context, source, dest, actions, names, bases, slots, progress,
+                                        lambda: badge.cancel_requested)
         else:
             samples = ((i, _sample_action(context, source, dest, action, names, *bases, slots[i]))
                        for i, action in enumerate(actions))
@@ -264,12 +276,23 @@ def bake_visual_actions(context, source, dest, actions, fake_user_new=True,
                 baked[index] = _write_action(dest, original_names[index], names, result,
                                              fake_user_new, interp_name)
                 progress(len(baked) / len(actions))
+                # Esc keeps every clip already baked and stops before the next.
+                if badge.cancel_requested:
+                    break
         finally:
             close = getattr(samples, 'close', None)
             if close:
                 close()
-        success = True
+        cancelled = badge.cancel_requested and len(baked) < len(actions)
+        # Nothing finished before the cancel: roll back exactly as on failure.
+        success = bool(baked)
     finally:
+        if success and cancelled:
+            # Unbaked originals get their names back, as if never touched.
+            for index, (action, name, fake) in enumerate(zip(actions, original_names, original_fake)):
+                if index not in baked:
+                    action.name = name
+                    action.use_fake_user = fake
         if not success:
             for action in baked.values():
                 bpy.data.actions.remove(action, do_unlink=True)
@@ -287,7 +310,7 @@ def bake_visual_actions(context, source, dest, actions, fake_user_new=True,
             if clear_users_old and source != dest:
                 assign_action(source.animation_data, None)
                 _reset_pose(source)
-            assign_action(dest.animation_data, baked[0])
+            assign_action(dest.animation_data, baked[min(baked)])
             # The evaluated result already includes these contributions. Keep
             # constraints available for inspection when the UI doesn't delete
             # them, but never apply them a second time over the baked keys.
@@ -308,9 +331,10 @@ def bake_visual_actions(context, source, dest, actions, fake_user_new=True,
                     driver.mute = True
         context.scene.frame_set(frame, subframe=subframe)
         context.view_layer.update()
-        context.window_manager.progress_end()
-    print(f'{log_label}: baked {len(baked)} actions using ' + ('Blender worker processes' if parallel else 'live evaluation'))
-    return [(action, baked[i]) for i, action in enumerate(actions)]
+        badge.__exit__(None, None, None)
+    print(f'{log_label}: baked {len(baked)} actions using ' + ('Blender worker processes' if parallel else 'live evaluation')
+          + (f' (cancelled, {len(actions) - len(baked)} not baked)' if cancelled else ''))
+    return [(actions[i], baked[i]) for i in sorted(baked)]
 
 
 def bake_visible_actions(context, source_armature, dest_armature, actions_to_bake,

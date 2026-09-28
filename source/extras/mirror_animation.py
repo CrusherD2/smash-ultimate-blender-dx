@@ -1098,14 +1098,20 @@ class SUB_OT_mirror_all_actions(Operator):
         armature.select_set(True)
 
         total_actions = len(actions)
-        context.window_manager.progress_begin(0, total_actions)
-        context.window.cursor_modal_set("WAIT")
+        from ..progress import Progress
+        badge = Progress(context, total=total_actions, label='Mirroring', cancellable=True)
+        badge.__enter__()
 
         processed = 0
         skipped = 0
+        cancelled_at = None
         try:
             for action_index, action in enumerate(actions):
-                context.window_manager.progress_update(action_index / total_actions)
+                # Esc stops between animations; the ones already mirrored stay mirrored.
+                if badge.cancel_requested:
+                    cancelled_at = action_index
+                    break
+                badge.update(action_index, action.name)
                 assign_action(armature.animation_data, action)
                 success, _used_smash_y = apply_mirror_to_action(
                     context,
@@ -1125,8 +1131,7 @@ class SUB_OT_mirror_all_actions(Operator):
                 else:
                     skipped += 1
         finally:
-            context.window_manager.progress_end()
-            context.window.cursor_modal_restore()
+            badge.__exit__(None, None, None)
             if original_action:
                 assign_action(armature.animation_data, original_action)
             context.scene.frame_set(original_frame)
@@ -1138,6 +1143,9 @@ class SUB_OT_mirror_all_actions(Operator):
         message = f"Mirrored {processed}/{total_actions} animation(s) on {self.axis}-axis"
         if skipped:
             message += f" ({skipped} skipped, no keyframes)"
+        if cancelled_at is not None:
+            self.report({"WARNING"}, f"Cancelled at {cancelled_at}/{total_actions}. {message}")
+            return {'CANCELLED'}
         self.report({"INFO"}, message)
         return {'FINISHED'}
 
