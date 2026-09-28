@@ -20,6 +20,8 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - New "Split Bones / Vis" button in the Dope Sheet header: splits it into a Bones editor on top and a Visibility / Material editor below, with Align and Merge buttons. Material tracks start collapsed so Visibility stays in focus
 - Export Doctor only reports on what you're exporting: animation exports check just the exported animations (no mesh warnings), model exports no longer warn about animations, and Animation Only checks the active action
 - Open .nutexb / Replace with .nutexb: load Smash textures straight into an image (Image Editor > Image menu, the image node's sidebar, or the refresh button in Ultimate Material Data > Textures). Model export copies the original .nutexb through untouched unless you paint over it
+- Long operations show a badge beside the cursor with the percentage, the count (e.g. 12 / 40), a progress bar and the current item. Turn it off with Show Progress Badge in the add-on preferences
+- Press Esc to stop a batch (animation export and import, Mirror All, Bulk IK, retarget bakes) after the current item. Everything already finished is kept
 
 ## 4.8.0 - 2026-09-23
 - Drag and drop Smash files onto the 3D Viewport or Outliner to import them: model files, animations (.nuanmb/.rawanim), swing.prc, stage lighting and .shpcanim. A single drop can mix types, and animations and swing.prc go onto the model that was just imported. Also under File > Import > Smash Ultimate

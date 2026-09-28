@@ -6,6 +6,7 @@ from mathutils import Vector
 
 from ..blender_compat import assign_action, assign_bone_to_collection, ensure_bone_collection
 from ..anim.fcurve_compat import collect_actions_for_armatures
+from ..progress import Progress
 from . import anim_layers_compat
 from .apply_ik_animation import (
     action_bake_frame_range,
@@ -205,19 +206,6 @@ def _draw_bulk_ik_bone_pickers(layout, context, ssp):
     op.target_property = "bulk_ik_foot_r"
 
 
-def _update_progress_cursor(context, progress):
-    wm = context.window_manager
-    wm.progress_update(progress)
-    if progress < 0.25:
-        context.window.cursor_modal_set("WAIT")
-    elif progress < 0.5:
-        context.window.cursor_modal_set("CROSSHAIR")
-    elif progress < 0.75:
-        context.window.cursor_modal_set("MOVE_X")
-    else:
-        context.window.cursor_modal_set("MOVE_Y")
-
-
 class SUB_OP_bulk_ik_pick_bone(bpy.types.Operator):
     bl_idname = "sub.bulk_ik_pick_bone"
     bl_label = "Pick Bone"
@@ -338,14 +326,17 @@ class SUB_OP_bulk_ik_match_all(bpy.types.Operator):
             bpy.ops.object.mode_set(mode="POSE")
 
         total_actions = len(actions)
-        context.window_manager.progress_begin(0, total_actions)
-        context.window.cursor_modal_set("WAIT")
+        badge = Progress(context, total=total_actions, label='Bulk IK', cancellable=True)
+        badge.__enter__()
+        cancelled_at = None
 
         processed = 0
         try:
             for action_index, action in enumerate(actions):
-                progress = action_index / total_actions
-                _update_progress_cursor(context, progress)
+                if badge.cancel_requested:
+                    cancelled_at = action_index
+                    break
+                badge.update(action_index, action.name)
 
                 assign_action(armature_object.animation_data, action)
                 fr_start, fr_end = action_bake_frame_range(
@@ -375,7 +366,10 @@ class SUB_OP_bulk_ik_match_all(bpy.types.Operator):
                     continue
                 processed += 1
 
-            _update_progress_cursor(context, 1.0)
+            badge.update(total_actions)
+            if cancelled_at is not None:
+                self.report({"WARNING"}, f"Bulk IK cancelled at {cancelled_at}/{total_actions}: {processed} animations converted")
+                return {"CANCELLED"}
             self.report({"INFO"}, f"Bulk IK complete: {processed}/{total_actions} animations")
             return {"FINISHED"}
 
@@ -384,8 +378,7 @@ class SUB_OP_bulk_ik_match_all(bpy.types.Operator):
             return {"CANCELLED"}
 
         finally:
-            context.window_manager.progress_end()
-            context.window.cursor_modal_restore()
+            badge.__exit__(None, None, None)
             context.scene.frame_start = original_frame_start
             context.scene.frame_end = original_frame_end
             if original_action and armature_object.animation_data:
@@ -452,8 +445,9 @@ class SUB_OP_bulk_ik_bake_all(bpy.types.Operator):
         ik_bone_names = get_ik_bone_names(armature_object.data)
         fk_bone_names = collect_fk_bone_names(armature_object, bone_names)
         total_actions = len(actions)
-        context.window_manager.progress_begin(0, total_actions)
-        context.window.cursor_modal_set("WAIT")
+        badge = Progress(context, total=total_actions, label='Baking IK to FK', cancellable=True)
+        badge.__enter__()
+        cancelled_at = None
 
         data = armature_object.data
         had_data_animation = data.animation_data is not None
@@ -470,8 +464,10 @@ class SUB_OP_bulk_ik_bake_all(bpy.types.Operator):
         try:
             with anim_layers_compat.bind_driving_action_for_bake(armature_object, context):
                 for action_index, action in enumerate(actions):
-                    progress = action_index / total_actions
-                    _update_progress_cursor(context, progress)
+                    if badge.cancel_requested:
+                        cancelled_at = action_index
+                        break
+                    badge.update(action_index, action.name)
 
                     assign_action(armature_object.animation_data, action)
                     # Switch animation and its keyed IK/FK settings together.
@@ -497,9 +493,18 @@ class SUB_OP_bulk_ik_bake_all(bpy.types.Operator):
                     removed_fcurves_total += remove_ik_fcurves_from_action(action, ik_bone_names)
                     processed += 1
 
-                remove_constraints_from_bones(armature_object, fk_bone_names)
-                delete_ik_bones_from_armature(armature_object)
-            _update_progress_cursor(context, 1.0)
+                # A cancelled run keeps the IK rig: the animations not baked yet still need it.
+                if cancelled_at is None:
+                    remove_constraints_from_bones(armature_object, fk_bone_names)
+                    delete_ik_bones_from_armature(armature_object)
+            badge.update(total_actions)
+            if cancelled_at is not None:
+                self.report(
+                    {"WARNING"},
+                    f"Bulk bake cancelled at {cancelled_at}/{total_actions}: {processed} animations baked, "
+                    f"IK rig kept for the rest",
+                )
+                return {"CANCELLED"}
             self.report(
                 {"INFO"},
                 f"Bulk bake complete: {processed}/{total_actions} animations, "
@@ -518,8 +523,7 @@ class SUB_OP_bulk_ik_bake_all(bpy.types.Operator):
             data.animation_data.use_nla = data_nla
             if not had_data_animation:
                 data.animation_data_clear()
-            context.window_manager.progress_end()
-            context.window.cursor_modal_restore()
+            badge.__exit__(None, None, None)
             context.scene.frame_start = original_frame_start
             context.scene.frame_end = original_frame_end
             if original_action and armature_object.animation_data:

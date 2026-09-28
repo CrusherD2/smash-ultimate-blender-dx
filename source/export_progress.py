@@ -1,31 +1,22 @@
-"""Cursor progress shared by synchronous and modal exporters."""
+"""Cursor progress shared by synchronous and modal exporters (see progress.py)."""
 from functools import wraps
 import bpy
 
+from .progress import Progress
 
-class ExportProgress:
-    depth = 0
 
-    def __init__(self, context):
-        self.context = context
+class ExportProgress(Progress):
+    """A fraction-reporting step; exporters fill it with ``progress.update_current``."""
 
-    def __enter__(self):
-        if not self.depth:
-            self.context.window_manager.progress_begin(0, 100)
-        type(self).depth += 1
-        return self
-
-    def __exit__(self, *exc):
-        type(self).depth -= 1
-        if not self.depth:
-            self.context.window_manager.progress_end()
+    def __init__(self, context, label='Exporting'):
+        super().__init__(context, label=label)
 
 
 def export_progress(function):
     @wraps(function)
     def wrapped(*args, **kwargs):
-        with ExportProgress(bpy.context):
+        with ExportProgress(bpy.context) as progress:
             result = function(*args, **kwargs)
-            bpy.context.window_manager.progress_update(100)
+            progress.set_fraction(1.0)
             return result
     return wrapped

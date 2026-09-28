@@ -15,6 +15,7 @@ from .default_textures import generated_default_texture_name_value
 from ...export_model import would_trimmed_names_be_unique, trim_name
 
 from ....export_progress import export_progress
+from ....progress import update_current as update_progress
 
 
 @export_progress
@@ -53,7 +54,7 @@ def export_nutexb_from_blender_materials(operator: bpy.types.Operator, materials
                 finally:
                     path.unlink(missing_ok=True)
                     completed += 1
-                    bpy.context.window_manager.progress_update(45 + 15 * completed / max(1, len(images)))
+                    update_progress((45 + 15 * completed / max(1, len(images))) / 100, name)
 
             for index, image in enumerate(sorted(images, key=lambda image: image.name)):
                 if len(pending) >= workers:
@@ -72,7 +73,7 @@ def export_nutexb_from_blender_materials(operator: bpy.types.Operator, materials
                         shutil.copyfile(source, nutexb_filepath)
                     operator.report({'INFO'}, f"Copied `{source.name}` through unchanged for `{image.name}`.")
                     completed += 1
-                    bpy.context.window_manager.progress_update(45 + 15 * completed / max(1, len(images)))
+                    update_progress((45 + 15 * completed / max(1, len(images))) / 100, image.name)
                     continue
 
                 temp_image_path = Path(staging) / f'{index}.png'

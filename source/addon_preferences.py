@@ -93,6 +93,13 @@ class SUB_AddonPreferences(AddonPreferences):
         default=True,
     )
 
+    show_progress_badge: BoolProperty(
+        name="Show Progress Badge",
+        description="During long operations, show the percentage, the count out of the total "
+                    "and the current item beside the cursor. Adds a few redraws per second",
+        default=True,
+    )
+
     show_update_popup: BoolProperty(
         name="Show Update Popup",
         description="When Blender starts and a newer compatible version of the plugin is "
@@ -161,8 +168,9 @@ class SUB_AddonPreferences(AddonPreferences):
         row.operator("sub.update_whats_new", text="What's New in This Version", icon='TEXT')
 
         box = layout.box()
-        box.label(text="Panel Help Buttons")
+        box.label(text="Interface")
         box.prop(self, "show_panel_help_buttons")
+        box.prop(self, "show_progress_badge")
 
         box = layout.box()
         box.label(text="Additional ParamLabels Files")

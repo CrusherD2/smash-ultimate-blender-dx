@@ -1493,7 +1493,7 @@ class SUB_OP_bake_finger_sliders(Operator):
         _activate_armature(context, armature_obj)
         if context.mode != "POSE":
             bpy.ops.object.mode_set(mode="POSE")
-        with ProgressCursor(context) as progress:
+        with ProgressCursor(context, "Baking finger sliders") as progress:
             keyed = bake_finger_slider_keys(context, armature_obj, progress=progress)
         self.report(
             {"INFO"},

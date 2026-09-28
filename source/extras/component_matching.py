@@ -556,7 +556,7 @@ def match_animation_steps(context, obj, start, end, include_fingers=False, match
     paused=[]
     native_graph=None
     try:
-        with ProgressCursor(context) as progress, _disable_autokey(context), defer_pose_tool_updates(), anim_layers_compat.anim_layers_paused(), anim_layers_compat.bind_driving_action_for_bake(obj,context), ik_match_fast.suspend_viewport_handlers():
+        with ProgressCursor(context, "Matching components") as progress, _disable_autokey(context), defer_pose_tool_updates(), anim_layers_compat.anim_layers_paused(), anim_layers_compat.bind_driving_action_for_bake(obj,context), ik_match_fast.suspend_viewport_handlers():
             paused=_pause_armature_meshes(context, obj)
             sample_names=set(all_owners)
             for name in list(sample_names):
