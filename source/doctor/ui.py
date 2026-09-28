@@ -275,6 +275,20 @@ def _scopes_for(scope):
     return (SCOPE_MODEL, SCOPE_ANIM)
 
 
+def _actions_for(context, scope):
+    """Animation Only checks what the animation exporter would write: the active action."""
+    if scope != 'ANIM':
+        return None
+    obj = context.active_object
+    anim = getattr(obj, 'animation_data', None) if obj is not None else None
+    action = anim.action if anim is not None else None
+    return [action] if action is not None else []
+
+
+def _rerun(context, scope):
+    return run_checks(context, _scopes_for(scope), actions=_actions_for(context, scope))
+
+
 class SUB_OP_doctor_run(Operator):
     bl_idname = 'sub.doctor_run'
     bl_label = 'Run Checks'
@@ -290,7 +304,7 @@ class SUB_OP_doctor_run(Operator):
 
     def execute(self, context):
         state = context.scene.sub_doctor
-        results = run_checks(context, _scopes_for(self.scope))
+        results = _rerun(context, self.scope)
         store_results(state, results, self.scope)
         tally = counts(results)
         if not results:
@@ -363,7 +377,7 @@ class SUB_OP_doctor_fix_result(Operator):
         ok, message = run_fix(context, entry.to_result())
         self.report({'INFO'} if ok else {'ERROR'}, message)
 
-        store_results(context.scene.sub_doctor, run_checks(context, _scopes_for(scope)), scope)
+        store_results(context.scene.sub_doctor, _rerun(context, scope), scope)
         return {'FINISHED'} if ok else {'CANCELLED'}
 
 
@@ -397,7 +411,7 @@ class SUB_OP_doctor_fix_safe(Operator):
             else:
                 failures.append(message)
 
-        store_results(context.scene.sub_doctor, run_checks(context, _scopes_for(scope)), scope)
+        store_results(context.scene.sub_doctor, _rerun(context, scope), scope)
 
         if failures:
             self.report(
