@@ -87,6 +87,9 @@ _blit_ubyte_ok = True
 _saved_mesh_filter = {}
 _applied_bg = None
 _applied_light = None
+# Stage reflection cube map and color grading LUT paths the renderer holds ("" = defaults).
+_applied_cube = None
+_applied_lut = None
 _applied_light_frame = None
 _bg_picker_touched = False
 _MSGBUS_OWNER = object()
@@ -359,6 +362,10 @@ def _bind_lib(lib):
         ("ssbh_preview_load_lighting", c_int, [c_void_p, c_char_p]),
         ("ssbh_preview_clear_lighting", c_int, [c_void_p]),
         ("ssbh_preview_set_lighting_frame", c_int, [c_void_p, c_float]),
+        ("ssbh_preview_load_stage_cube_map", c_int, [c_void_p, c_char_p]),
+        ("ssbh_preview_clear_stage_cube_map", c_int, [c_void_p]),
+        ("ssbh_preview_load_color_lut", c_int, [c_void_p, c_char_p]),
+        ("ssbh_preview_clear_color_lut", c_int, [c_void_p]),
         ("ssbh_preview_render_wait", c_int, [
             c_void_p,
             ctypes.c_void_p,
@@ -476,6 +483,7 @@ def shutdown_preview():
     _applied_bg = None
     _applied_light = None
     _applied_light_frame = None
+    _reset_stage_textures()
     _bone_name_tuple = None
     _name_arr_keep = None
     _reset_extra_state()
@@ -3149,10 +3157,53 @@ def _using_gpu():
         return False
 
 
+def _reset_stage_textures():
+    global _applied_cube, _applied_lut
+    _applied_cube = None
+    _applied_lut = None
+
+
+def _apply_stage_texture(preview, path, applied, load_name, clear_name, what):
+    """Load or clear one stage texture; returns the path now applied."""
+    global _last_error
+    load_fn = getattr(_lib, load_name, None)
+    clear_fn = getattr(_lib, clear_name, None)
+    if load_fn is None or path == (applied or ""):
+        return applied
+    if path and os.path.isfile(path):
+        if load_fn(preview, path.encode("utf-8")) == 0:
+            return path
+        _last_error = _native_error() or f"Failed to load {what}"
+        return path  # don't retry a bad file every frame
+    if clear_fn is not None and applied:
+        clear_fn(preview)
+    return ""
+
+
+def _apply_stage_textures(preview, scene):
+    """Stage Tools' reflection cube map and color grading LUT, as SSBH Editor's Stage Lighting window."""
+    global _applied_cube, _applied_lut
+    ssp = getattr(scene, "sub_scene_properties", None)
+    cube = (getattr(ssp, "stage_cubemap_path", "") or "").strip() if ssp is not None else ""
+    lut = (getattr(ssp, "stage_lut_path", "") or "").strip() if ssp is not None else ""
+    _applied_cube = _apply_stage_texture(
+        preview, cube, _applied_cube,
+        "ssbh_preview_load_stage_cube_map", "ssbh_preview_clear_stage_cube_map", "reflection cube map")
+    _applied_lut = _apply_stage_texture(
+        preview, lut, _applied_lut,
+        "ssbh_preview_load_color_lut", "ssbh_preview_clear_color_lut", "color grading LUT")
+
+
+def refresh_stage_textures():
+    """Stage Tools changed the cube map or LUT path; the next frame applies it."""
+    _tag_preview_redraw()
+
+
 def _apply_viewport_look(preview, scene):
     global _applied_bg, _applied_light, _applied_light_frame, _last_error
     if preview is None or _lib is None or scene is None:
         return
+    _apply_stage_textures(preview, scene)
     setter = getattr(_lib, "ssbh_preview_set_clear_color", None)
     if setter is not None:
         clear = (0.0, 0.0, 0.0, 0.0)

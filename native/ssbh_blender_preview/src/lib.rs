@@ -85,6 +85,7 @@ pub struct Preview {
     matl_overrides: HashMap<(usize, String), ssbh_data::matl_data::MatlEntryData>,
     material_anim_path: String,
     material_anim: Option<ssbh_data::anim_data::AnimData>,
+    color_lut: Option<ssbh_wgpu::NutexbFile>,
 }
 
 fn set_error(msg: impl AsRef<str>) {
@@ -345,6 +346,7 @@ impl Preview {
             matl_overrides: HashMap::new(),
             material_anim_path: String::new(),
             material_anim: None,
+            color_lut: None,
         })
     }
 
@@ -418,6 +420,10 @@ impl Preview {
         }
         self.renderer
             .resize(&self.device, width, height, scale);
+        // ssbh_wgpu's resize rebuilds post processing with its default LUT.
+        if let Some(lut) = &self.color_lut {
+            self.renderer.update_color_lut(&self.device, &self.queue, lut);
+        }
         self.output = create_output(&self.device, width, height);
         self.width = width;
         self.height = height;
@@ -526,6 +532,68 @@ impl Preview {
         self.lighting = None;
         self.lighting_uploaded_frame = None;
         self.renderer.reset_stage_uniforms(&self.queue);
+    }
+
+    /// `#replace_cubemap` for every material, as SSBH Editor's Stage Lighting window sets it.
+    fn load_stage_cube_map(&mut self, path: &Path) -> Result<(), String> {
+        let nutexb = ssbh_wgpu::NutexbFile::read_from_file(path)
+            .map_err(|e| format!("Failed to load cube map {}: {e}", path.display()))?;
+        // ssbh_wgpu ignores anything that isn't a cube map without saying so.
+        if nutexb.footer.layer_count != 6 {
+            return Err(format!(
+                "{} is not a cube map ({} layers)",
+                path.display(),
+                nutexb.footer.layer_count
+            ));
+        }
+        self.shared.update_stage_cube_map(&self.device, &self.queue, &nutexb);
+        self.recreate_all_materials();
+        Ok(())
+    }
+
+    fn clear_stage_cube_map(&mut self) {
+        self.shared.reset_stage_cube_map(&self.device, &self.queue);
+        self.recreate_all_materials();
+    }
+
+    /// Materials hold their textures, so a new cube map needs them rebuilt.
+    /// Parameter overrides (material anims, custom vectors) are re-applied after.
+    fn recreate_all_materials(&mut self) {
+        for (model, render_model) in self.models.iter().zip(self.render_models.iter_mut()) {
+            if let Some(matl) = model.find_matl() {
+                render_model.recreate_materials(&self.device, &matl.entries, &self.shared);
+            }
+        }
+        for ((model_index, _), entry) in &self.matl_overrides {
+            if let Some(render_model) = self.render_models.get_mut(*model_index) {
+                render_model.update_material_params(&self.queue, entry, &self.shared);
+            }
+        }
+    }
+
+    fn load_color_lut(&mut self, path: &Path) -> Result<(), String> {
+        let nutexb = ssbh_wgpu::NutexbFile::read_from_file(path)
+            .map_err(|e| format!("Failed to load color grading LUT {}: {e}", path.display()))?;
+        let (_texture, dim) = nutexb_wgpu::create_texture(&nutexb, &self.device, &self.queue)
+            .map_err(|e| format!("Failed to create color grading LUT {}: {e:?}", path.display()))?;
+        if dim != wgpu::TextureViewDimension::D3 {
+            return Err(format!(
+                "{} is not a 3D color grading LUT ({}x{}x{} {:?})",
+                path.display(),
+                nutexb.footer.width,
+                nutexb.footer.height,
+                nutexb.footer.depth,
+                nutexb.footer.image_format
+            ));
+        }
+        self.renderer.update_color_lut(&self.device, &self.queue, &nutexb);
+        self.color_lut = Some(nutexb);
+        Ok(())
+    }
+
+    fn clear_color_lut(&mut self) {
+        self.color_lut = None;
+        self.renderer.reset_color_lut(&self.device, &self.queue);
     }
 
     fn set_lighting_frame(&mut self, frame: f32) {
@@ -1658,6 +1726,74 @@ pub unsafe extern "C" fn ssbh_preview_clear_lighting(ptr: *mut Preview) -> i32 {
     let result = catch(|| {
         let preview = unsafe { preview_mut(ptr)? };
         preview.clear_lighting();
+        Ok(())
+    });
+    match result {
+        Ok(()) => 0,
+        Err(err) => {
+            set_error(err);
+            -1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ssbh_preview_load_stage_cube_map(ptr: *mut Preview, path: *const c_char) -> i32 {
+    clear_error();
+    let result = catch(|| {
+        let preview = unsafe { preview_mut(ptr)? };
+        let path = Path::new(unsafe { c_str(path)? });
+        preview.load_stage_cube_map(path)
+    });
+    match result {
+        Ok(()) => 0,
+        Err(err) => {
+            set_error(err);
+            -1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ssbh_preview_clear_stage_cube_map(ptr: *mut Preview) -> i32 {
+    clear_error();
+    let result = catch(|| {
+        let preview = unsafe { preview_mut(ptr)? };
+        preview.clear_stage_cube_map();
+        Ok(())
+    });
+    match result {
+        Ok(()) => 0,
+        Err(err) => {
+            set_error(err);
+            -1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ssbh_preview_load_color_lut(ptr: *mut Preview, path: *const c_char) -> i32 {
+    clear_error();
+    let result = catch(|| {
+        let preview = unsafe { preview_mut(ptr)? };
+        let path = Path::new(unsafe { c_str(path)? });
+        preview.load_color_lut(path)
+    });
+    match result {
+        Ok(()) => 0,
+        Err(err) => {
+            set_error(err);
+            -1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ssbh_preview_clear_color_lut(ptr: *mut Preview) -> i32 {
+    clear_error();
+    let result = catch(|| {
+        let preview = unsafe { preview_mut(ptr)? };
+        preview.clear_color_lut();
         Ok(())
     });
     match result {
