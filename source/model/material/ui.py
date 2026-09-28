@@ -170,6 +170,9 @@ class SUB_PT_matl_data_textures(MaterialPanel):
             prop_subrow.scale_x = 1.5
             prop_subrow.prop(texture, "image", text="")
             if texture.image is not None:
+                replace = prop_subrow.operator('sub.replace_image_nutexb', text='', icon='FILE_REFRESH')
+                replace.image_name = texture.image.name
+            if texture.image is not None:
                 width, height = texture.image.size
                 box.label(text=f"{width} x {height}" if width and height else "Image data unavailable")
 

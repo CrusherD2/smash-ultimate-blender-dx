@@ -6,7 +6,10 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 from subprocess import run, CalledProcessError
 
+import shutil
+
 from .convert_nutexb_to_png import get_ultimate_tex_path
+from .nutexb_image import unchanged_source_nutexb
 from ..create_matl_from_blender_materials import has_sub_matl_data, get_linked_materials
 from .default_textures import generated_default_texture_name_value
 from ...export_model import would_trimmed_names_be_unique, trim_name
@@ -55,6 +58,23 @@ def export_nutexb_from_blender_materials(operator: bpy.types.Operator, materials
             for index, image in enumerate(sorted(images, key=lambda image: image.name)):
                 if len(pending) >= workers:
                     finish(pending.pop(0))
+                nutexb_filepath: Path
+                if trim_names:
+                    nutexb_filepath = export_dir.joinpath(trim_name(image.name) + ".nutexb")
+                else:
+                    nutexb_filepath = export_dir.joinpath(image.name + ".nutexb")
+
+                # Images opened from a .nutexb keep that file's compression,
+                # mipmaps and layout as long as nobody painted over them.
+                source = unchanged_source_nutexb(image)
+                if source is not None:
+                    if source.resolve() != nutexb_filepath.resolve():
+                        shutil.copyfile(source, nutexb_filepath)
+                    operator.report({'INFO'}, f"Copied `{source.name}` through unchanged for `{image.name}`.")
+                    completed += 1
+                    bpy.context.window_manager.progress_update(45 + 15 * completed / max(1, len(images)))
+                    continue
+
                 temp_image_path = Path(staging) / f'{index}.png'
                 # Incase a user attempts to export placeholder images.
                 if not image.packed_file:
@@ -76,12 +96,6 @@ def export_nutexb_from_blender_materials(operator: bpy.types.Operator, materials
                         continue
                 finally:
                     image.file_format = original_format
-
-                nutexb_filepath: Path
-                if trim_names:
-                    nutexb_filepath = export_dir.joinpath(trim_name(image.name) + ".nutexb")
-                else:
-                    nutexb_filepath = export_dir.joinpath(image.name + ".nutexb")
 
                 format: str
                 if image.colorspace_settings.name == 'sRGB':
