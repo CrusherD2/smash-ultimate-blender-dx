@@ -86,6 +86,9 @@ ssp.stage_light_set_index = bpy.data.collections.find(light01.name)
 assert ssp.stage_light_active_set == light01.name
 assert light00.hide_viewport and not light01.hide_viewport
 assert lights.find_stage_light_collection(context) == light01
+# The ambient fill stays visible: it moves into the active set.
+fill = lights._find_fill_light(context)
+assert fill is not None and fill.name in light01.objects, fill and fill.users_collection[:]
 
 # -- edit light01 only -----------------------------------------------------------
 light = next(obj for obj in light01.objects if obj.type == 'LIGHT' and obj.get('sub_stage_light_node') == 'LightChr')

@@ -145,6 +145,11 @@ def _set_fill_light(context, enabled: bool):
             collection.objects.link(fill)
         else:
             context.scene.collection.objects.link(fill)
+    if collection is not None and fill.name not in collection.objects:
+        # The fill follows the active light set; other sets' collections are hidden.
+        for owner in list(fill.users_collection):
+            owner.objects.unlink(fill)
+        collection.objects.link(fill)
     fill.hide_viewport = False
     fill.hide_render = False
     fill.hide_select = True
