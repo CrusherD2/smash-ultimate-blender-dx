@@ -17,6 +17,8 @@ codegen-units = 1
 # Clone or junction ScanMountGoat/ssbh_wgpu (or your SSBH Editor vendor copy)
 # into native/vendor/ssbh_wgpu. See native/README.md.
 ssbh_wgpu = { path = "../vendor/ssbh_wgpu/ssbh_wgpu" }
+# Validates stage cube maps / LUTs up front; ssbh_wgpu ignores bad ones silently.
+nutexb_wgpu = { path = "../vendor/ssbh_wgpu/nutexb_wgpu" }
 ssbh_data = "0.19.0"
 wgpu = "29.0.1"
 glam = "0.28.0"

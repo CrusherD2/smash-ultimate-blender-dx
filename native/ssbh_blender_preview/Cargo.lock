@@ -2152,6 +2152,7 @@ dependencies = [
  "futures",
  "glam",
  "image",
+ "nutexb_wgpu",
  "ssbh_data",
  "ssbh_wgpu",
  "wgpu",

@@ -22,6 +22,9 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Open .nutexb / Replace with .nutexb: load Smash textures straight into an image (Image Editor > Image menu, the image node's sidebar, or the refresh button in Ultimate Material Data > Textures). Model export copies the original .nutexb through untouched unless you paint over it
 - Long operations show a badge beside the cursor with the percentage, the count (e.g. 12 / 40), a progress bar and the current item. Turn it off with Show Progress Badge in the add-on preferences
 - Press Esc to stop a batch (animation export and import, Mirror All, Bulk IK, retarget bakes) after the current item. Everything already finished is kept
+- Stage Tools: Import / Export Render Folder loads a stage's whole render/ folder (light sets, reflection cube map, both SH grids, render_param.prc, color grading LUT). Export copies files you didn't change byte-for-byte
+- Stage Tools: switch between light sets (light00, light01...), add or remove sets, and edit render_param.prc values in a searchable list
+- Smash Viewport shows the stage's reflection cube map and color grading LUT, as SSBH Editor does
 
 ## 4.8.0 - 2026-09-23
 - Drag and drop Smash files onto the 3D Viewport or Outliner to import them: model files, animations (.nuanmb/.rawanim), swing.prc, stage lighting and .shpcanim. A single drop can mix types, and animations and swing.prc go onto the model that was just imported. Also under File > Import > Smash Ultimate

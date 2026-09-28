@@ -181,6 +181,12 @@ def _ensure_stage_ambient_world(scene):
 
 
 def find_stage_light_collection(context):
+    ssp = getattr(context.scene, "sub_scene_properties", None)
+    name = getattr(ssp, "stage_light_active_set", "") if ssp is not None else ""
+    if name:
+        collection = bpy.data.collections.get(name)
+        if is_light_set_collection(collection):
+            return collection
     active = context.view_layer.objects.active
     if active is not None:
         for collection in active.users_collection:
@@ -541,6 +547,8 @@ def import_stage_light(context, filepath: str, start_frame: int = 1):
         objects[node.name] = _create_empty(node.name, collection, kind)
 
     frame_count = int(getattr(anim, "final_frame_index", 0)) + 1
+    # The new set takes over the scene range; keep the outgoing set's first.
+    _remember_active_set_range(context)
     scene = context.scene
     scene.frame_start = start_frame
     scene.frame_end = start_frame + max(frame_count, 1) - 1
@@ -560,10 +568,15 @@ def import_stage_light(context, filepath: str, start_frame: int = 1):
             _parent_keep_world(obj, root)
         context.view_layer.update()
 
+    collection[SET_NAME_KEY] = stem
+    collection[SET_START_KEY] = int(start_frame)
+    collection[SET_FRAMES_KEY] = int(max(frame_count, 1))
+
     active = objects.get("LightChr") or objects.get("LightStg0") or next(iter(objects.values()), None)
     if active is not None:
         context.view_layer.objects.active = active
-    apply_stage_light_preview(context)
+    set_active_light_set(context, collection, push=False)
+    collection[SET_BASELINE_KEY] = light_set_digest(context, collection)
     _link_imported_lights_to_smash_viewport(context, filepath)
     return collection, len(objects), frame_count
 
@@ -779,12 +792,15 @@ from ...export_progress import export_progress
 
 
 @export_progress
-def export_stage_light(context, filepath: str, preview_frame=None):
-    objects = {obj.get("sub_stage_light_node"): obj for obj in find_stage_light_objects(context)}
+def export_stage_light(context, filepath: str, preview_frame=None, collection=None):
+    if collection is None:
+        objects = {obj.get("sub_stage_light_node"): obj for obj in find_stage_light_objects(context)}
+        collection = find_stage_light_collection(context)
+    else:
+        objects = _set_objects(collection)
     if not objects:
         raise ValueError("No imported stage lights found. Import a light.nuanmb first.")
 
-    collection = find_stage_light_collection(context)
     cache_text = _load_cache(collection)
     if not cache_text:
         cache = {
@@ -805,9 +821,7 @@ def export_stage_light(context, filepath: str, preview_frame=None):
         start_frame = int(preview_frame)
         frame_count = 1
     else:
-        start_frame = context.scene.frame_start
-        end_frame = context.scene.frame_end
-        frame_count = max(1, end_frame - start_frame + 1)
+        start_frame, frame_count = light_set_frame_range(context, collection)
 
     sampled = _sample_all_nodes(objects, cache, frame_count, start_frame)
 
@@ -844,6 +858,242 @@ def export_stage_light(context, filepath: str, preview_frame=None):
     if collection is not None and preview_frame is None:
         collection["sub_stage_light_source"] = filepath
     return frame_count, len(objects)
+
+
+# -- light sets -----------------------------------------------------------------
+# Each imported lightNN.nuanmb is one set (one collection). One set is active:
+# visible, previewed, and pushed to Smash Viewport.
+
+SET_NAME_KEY = "sub_stage_light_set"
+SET_START_KEY = "sub_stage_light_start"
+SET_FRAMES_KEY = "sub_stage_light_frames"
+SET_BASELINE_KEY = "sub_stage_light_baseline"
+
+
+def is_light_set_collection(collection) -> bool:
+    return collection is not None and bool(collection.get("sub_stage_light_collection"))
+
+
+def light_set_collections():
+    return [collection for collection in bpy.data.collections if is_light_set_collection(collection)]
+
+
+def light_set_name(collection) -> str:
+    name = collection.get(SET_NAME_KEY)
+    if name:
+        return str(name)
+    source = collection.get("sub_stage_light_source") or ""
+    return Path(source).stem if source else collection.name
+
+
+def _set_objects(collection):
+    return {
+        obj.get("sub_stage_light_node"): obj
+        for obj in collection.all_objects
+        if is_stage_light_object(obj)
+    }
+
+
+def _active_set_name(context):
+    ssp = getattr(context.scene, "sub_scene_properties", None)
+    return getattr(ssp, "stage_light_active_set", "") if ssp is not None else ""
+
+
+def light_set_frame_range(context, collection):
+    """(start, count). The active set follows the scene range the user sees; others keep their own."""
+    stored = collection.get(SET_FRAMES_KEY) if collection is not None else None
+    if stored is None or collection.name == _active_set_name(context):
+        start = context.scene.frame_start
+        return start, max(1, context.scene.frame_end - start + 1)
+    return int(collection.get(SET_START_KEY, 1)), max(1, int(stored))
+
+
+def _plain(value):
+    if hasattr(value, "translation"):
+        return [_plain(value.translation), _plain(value.rotation), _plain(value.scale)]
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if isinstance(value, float):
+        return round(value, 5)
+    return value
+
+
+def light_set_digest(context, collection) -> str:
+    """Hash of every value the export would write, so unchanged sets can be copied through."""
+    import hashlib
+    objects = _set_objects(collection)
+    cache_text = _load_cache(collection)
+    if not objects or not cache_text:
+        return ""
+    start, count = light_set_frame_range(context, collection)
+    sampled = _sample_all_nodes(objects, json.loads(cache_text), count, start)
+    text = json.dumps(
+        {node: {track: _plain(values) for track, values in tracks.items()} for node, tracks in sampled.items()},
+        sort_keys=True,
+    )
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()
+
+
+def light_set_changed(context, collection) -> bool:
+    baseline = collection.get(SET_BASELINE_KEY)
+    return not baseline or light_set_digest(context, collection) != baseline
+
+
+def _remember_active_set_range(context):
+    """Store the scene range on the active set (the user may have changed it) and release it."""
+    previous = bpy.data.collections.get(_active_set_name(context))
+    if not is_light_set_collection(previous):
+        return
+    previous[SET_START_KEY] = int(context.scene.frame_start)
+    previous[SET_FRAMES_KEY] = int(max(1, context.scene.frame_end - context.scene.frame_start + 1))
+    ssp = getattr(context.scene, "sub_scene_properties", None)
+    if ssp is not None:
+        ssp.stage_light_active_set = ""
+
+
+def set_active_light_set(context, collection, push=True):
+    """Show only ``collection``, give the scene its frame range and preview it."""
+    ssp = getattr(context.scene, "sub_scene_properties", None)
+    if _active_set_name(context) != collection.name:
+        _remember_active_set_range(context)
+    for other in light_set_collections():
+        hidden = other != collection
+        other.hide_viewport = hidden
+        other.hide_render = hidden
+    if ssp is not None:
+        ssp.stage_light_active_set = collection.name
+        index = bpy.data.collections.find(collection.name)
+        if ssp.stage_light_set_index != index:
+            ssp.stage_light_set_index = index
+    if collection.get(SET_FRAMES_KEY) is not None:
+        start = int(collection.get(SET_START_KEY, 1))
+        context.scene.frame_start = start
+        context.scene.frame_end = start + int(collection[SET_FRAMES_KEY]) - 1
+    apply_stage_light_preview(context)
+    if push:
+        source = collection.get("sub_stage_light_source") or ""
+        if source and os.path.isfile(source) and not light_set_changed(context, collection):
+            _link_imported_lights_to_smash_viewport(context, source)
+        else:
+            push_stage_lights_to_smash_viewport(context)
+
+
+def _next_set_name():
+    used = {light_set_name(collection) for collection in light_set_collections()}
+    index = 0
+    while f"light{index:02d}" in used:
+        index += 1
+    return f"light{index:02d}"
+
+
+def duplicate_light_set(context, collection):
+    """Copy a set (objects, light data, actions, cache) under the next free lightNN name."""
+    name = _next_set_name()
+    copy = bpy.data.collections.new(f"{COLLECTION_NAME} ({name})")
+    context.scene.collection.children.link(copy)
+    for key in ("sub_stage_light_collection", SET_START_KEY, SET_FRAMES_KEY):
+        if key in collection:
+            copy[key] = collection[key]
+    copy[SET_NAME_KEY] = name
+    # No source file: a new set is always written on export.
+    copy["sub_stage_light_source"] = ""
+    cache_text = _load_cache(collection)
+    if cache_text:
+        _store_cache(copy, cache_text)
+
+    mapping = {}
+    for obj in collection.objects:
+        new = obj.copy()
+        if obj.data is not None:
+            new.data = obj.data.copy()
+        for owner, source in ((new, obj), (new.data, obj.data)):
+            anim = getattr(source, "animation_data", None) if source is not None else None
+            if anim is not None and anim.action is not None:
+                assign_action(owner.animation_data, anim.action.copy())
+        copy.objects.link(new)
+        mapping[obj] = new
+    for old, new in mapping.items():
+        if old.parent in mapping:
+            new.parent = mapping[old.parent]
+    set_active_light_set(context, copy)
+    return copy
+
+
+def remove_light_set(context, collection):
+    was_active = collection.name == _active_set_name(context)
+    for obj in list(collection.objects):
+        data = obj.data
+        for owner in (obj, data):
+            anim = getattr(owner, "animation_data", None) if owner is not None else None
+            if anim is not None and anim.action is not None and anim.action.users <= 1:
+                bpy.data.actions.remove(anim.action)
+        bpy.data.objects.remove(obj, do_unlink=True)
+        if isinstance(data, bpy.types.Light) and data.users == 0:
+            bpy.data.lights.remove(data)
+    text_name = collection.get("sub_stage_light_cache_text")
+    if text_name and bpy.data.texts.get(text_name) is not None:
+        bpy.data.texts.remove(bpy.data.texts[text_name])
+    bpy.data.collections.remove(collection)
+    ssp = getattr(context.scene, "sub_scene_properties", None)
+    if was_active and ssp is not None:
+        ssp.stage_light_active_set = ""
+        remaining = light_set_collections()
+        if remaining:
+            set_active_light_set(context, remaining[0])
+
+
+class SUB_UL_stage_light_sets(bpy.types.UIList):
+    """Lists light-set collections straight from bpy.data.collections."""
+
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        row = layout.row(align=True)
+        active = item.name == _active_set_name(context)
+        row.label(text=light_set_name(item), icon="LIGHT_SUN" if active else "OUTLINER_COLLECTION")
+        count = sum(1 for obj in item.objects if is_stage_light_object(obj))
+        row.label(text=f"{count} nodes")
+
+    def filter_items(self, context, data, propname):
+        items = getattr(data, propname)
+        flags = [self.bitflag_filter_item if is_light_set_collection(c) else 0 for c in items]
+        ranked = sorted(range(len(items)), key=lambda i: (not flags[i], light_set_name(items[i]) if flags[i] else ""))
+        order = [0] * len(items)
+        for position, index in enumerate(ranked):
+            order[index] = position
+        return flags, order
+
+
+class SUB_OP_stage_light_set_add(Operator):
+    bl_idname = "sub.stage_light_set_add"
+    bl_label = "Add Light Set"
+    bl_description = "Duplicate the active light set as the next free lightNN"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return is_light_set_collection(find_stage_light_collection(context))
+
+    def execute(self, context):
+        copy = duplicate_light_set(context, find_stage_light_collection(context))
+        self.report({"INFO"}, f"Added light set {light_set_name(copy)}")
+        return {"FINISHED"}
+
+
+class SUB_OP_stage_light_set_remove(Operator):
+    bl_idname = "sub.stage_light_set_remove"
+    bl_label = "Remove Light Set"
+    bl_description = "Delete the active light set and its lights"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return is_light_set_collection(find_stage_light_collection(context))
+
+    def execute(self, context):
+        collection = find_stage_light_collection(context)
+        name = light_set_name(collection)
+        remove_light_set(context, collection)
+        self.report({"INFO"}, f"Removed light set {name}")
+        return {"FINISHED"}
 
 
 _PREVIEW_LIGHT_NAME = "smash_stage_lights_preview.nuanmb"
@@ -1065,4 +1315,7 @@ class SUB_OP_export_stage_light(Operator, ExportHelper):
 classes = (
     SUB_OP_import_stage_light,
     SUB_OP_export_stage_light,
+    SUB_UL_stage_light_sets,
+    SUB_OP_stage_light_set_add,
+    SUB_OP_stage_light_set_remove,
 )

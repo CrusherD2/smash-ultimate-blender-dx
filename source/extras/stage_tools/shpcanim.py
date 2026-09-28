@@ -23,6 +23,7 @@ BYTES_MARKER = "sub_shpc_bytes_text"
 DATA_MARKER = "sub_shpc_data_text"
 GAIN_MARKER = "sub_shpc_display_gain"
 FRAME_MARKER = "sub_shpc_last_key"
+BASELINE_MARKER = "sub_shpc_baseline"
 
 
 def find_shpc_root(context):
@@ -96,6 +97,26 @@ def _store_shan(root, shan: shpc_format.Shan):
             root.get(BYTES_MARKER) or f"{prefix}_bin",
             base64.b64encode(shan.original_bytes).decode("ascii"),
         )
+
+
+def _data_digest(root) -> str:
+    import hashlib
+    return hashlib.sha1(_read_text(root.get(DATA_MARKER, "")).encode("utf-8")).hexdigest()
+
+
+def shpc_changed(root) -> bool:
+    """False while export would reproduce the imported file exactly."""
+    settings = getattr(root, "sub_shpc", None)
+    if settings is not None:
+        if abs(settings.intensity - 1.0) > 1e-6 or any(abs(c - 1.0) > 1e-6 for c in settings.tint):
+            return True
+        if settings.use_vertex_colors:
+            return True
+    return root.get(BASELINE_MARKER) != _data_digest(root)
+
+
+def original_shpc_bytes(root) -> bytes:
+    return _original_bytes(root)
 
 
 def _display_gain(shan: shpc_format.Shan) -> float:
@@ -267,6 +288,7 @@ def import_shpcanim(context, filepath: str):
     root[ROOT_MARKER] = True
     root["sub_shpc_source"] = filepath
     _store_shan(root, shan)
+    root[BASELINE_MARKER] = _data_digest(root)
     gain = _display_gain(shan)
     root[GAIN_MARKER] = gain
     root[FRAME_MARKER] = 0
@@ -302,8 +324,8 @@ from ...export_progress import export_progress
 
 
 @export_progress
-def export_shpcanim(context, filepath: str):
-    root = find_shpc_root(context)
+def export_shpcanim(context, filepath: str, root=None):
+    root = root or find_shpc_root(context)
     if root is None:
         raise ValueError("No imported SHPC grid found. Import a .shpcanim first.")
     shan = _load_shan(root)

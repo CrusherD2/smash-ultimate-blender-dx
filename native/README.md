@@ -36,7 +36,7 @@ and replace the matching file when the crate changes.
    - Copy the SSBH Editor `vendor/ssbh_wgpu` folder, or
    - Clone [ScanMountGoat/ssbh_editor](https://github.com/ScanMountGoat/ssbh_editor)
      at the commit in `native/ssbh_editor.rev` and copy `vendor/ssbh_wgpu`.
-2. Nightly or recent stable Rust (wgpu 29).
+2. Nightly or stable Rust 1.90+ (wgpu 29; `ordered-float` needs 1.90). With an older default toolchain, build with `cargo +nightly build --release`.
 3. From `native/ssbh_blender_preview/`:
 
 ```

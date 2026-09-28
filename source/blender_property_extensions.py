@@ -183,6 +183,21 @@ def _update_stage_light_preview(self, context):
     apply_stage_light_preview(context)
 
 
+def _update_stage_light_set_index(self, context):
+    import bpy
+    from .extras.stage_tools.light_nuanmb import is_light_set_collection, set_active_light_set
+    collections = bpy.data.collections
+    if 0 <= self.stage_light_set_index < len(collections):
+        collection = collections[self.stage_light_set_index]
+        if is_light_set_collection(collection) and collection.name != self.stage_light_active_set:
+            set_active_light_set(context, collection)
+
+
+def _update_stage_cubemap_world(self, context):
+    from .extras.stage_tools.cubemap import apply_cubemap_world
+    apply_cubemap_world(context)
+
+
 class SUB_PG_shpc_settings(PropertyGroup):
     intensity: FloatProperty(
         name="Intensity",
@@ -818,6 +833,56 @@ class SubSceneProperties(PropertyGroup):
         description="Last folder used for shpcanim import or export",
         default="",
         subtype="DIR_PATH",
+    )
+    stage_folder_expanded: BoolProperty(
+        name="Stage Render Folder Expanded",
+        description="Whether the Stage Render Folder section is expanded",
+        default=True,
+    )
+    stage_reflection_expanded: BoolProperty(
+        name="Reflection Expanded",
+        description="Whether the Reflection & Color Grading section is expanded",
+        default=True,
+    )
+    stage_params_expanded: BoolProperty(
+        name="Render Params Expanded",
+        description="Whether the Render Params section is expanded",
+        default=False,
+    )
+    stage_render_folder: StringProperty(
+        name="Stage Render Folder",
+        description="The stage render/ folder that was imported",
+        default="",
+        subtype="DIR_PATH",
+    )
+    stage_light_active_set: StringProperty(
+        name="Active Light Set",
+        description="Collection of the light set shown in the viewport and Smash Viewport",
+        default="",
+    )
+    stage_light_set_index: IntProperty(
+        name="Light Set",
+        description="Light set shown in the viewport and Smash Viewport",
+        default=-1,
+        update=_update_stage_light_set_index,
+    )
+    stage_cubemap_path: StringProperty(
+        name="Reflection Cubemap",
+        description="reflection_cubemap.nutexb used for the preview and written on folder export",
+        default="",
+        subtype="FILE_PATH",
+    )
+    stage_cubemap_use_world: BoolProperty(
+        name="Use as World Reflection",
+        description="Show the reflection cubemap as the world in EEVEE / Material Preview",
+        default=True,
+        update=_update_stage_cubemap_world,
+    )
+    stage_lut_path: StringProperty(
+        name="Color Grading LUT",
+        description="color_grading_lut.nutexb used by Smash Viewport (preview only, never exported)",
+        default="",
+        subtype="FILE_PATH",
     )
 
 

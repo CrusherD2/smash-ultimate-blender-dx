@@ -334,7 +334,11 @@ Expy Kit lives in the Ultimate tab (always listed; most operators want Pose Mode
 
 ### Stage Tools
 
-- Import/export stage `light.nuanmb`, viewport preview, edit intensity/color on selected lights
+- **Import / Export Render Folder** loads a stage's whole `render/` folder: every `light/lightNN.nuanmb` light set, `reflection_cubemap.nutexb`, `chara.shpcanim` and `stage.shpcanim`, `render_param.prc`, and `../lut/color_grading_lut.nutexb` for the preview. Export writes files you didn't change byte-for-byte and rewrites only the ones you edited; the LUT is never written
+- **Light Sets** — each `lightNN.nuanmb` is a set; pick one in the list to show it, preview it and send it to Smash Viewport. Add duplicates the active set as the next free `lightNN`
+- Import/export a single stage `light.nuanmb`, viewport preview, edit intensity/color on selected lights
+- **Reflection & Color Grading** — the reflection cube map becomes the world in EEVEE / Material Preview, and Smash Viewport uses it for `#replace_cubemap` materials. The color grading LUT is applied in Smash Viewport, as in SSBH Editor. Swap the cube map with **Replace with .nutexb**
+- **Render Params** — every `render_param.prc` value (fog, shadows, SSAO, sun shafts...) in an editable, searchable list with ParamLabels names. Values are written back into the original file's structure; they don't change the preview
 - **Drive Smash Viewport** (on by default) — Import Light Nuanmb also loads that file in Smash Viewport. Rotate `LightStg0` / change intensity or color and Smash Viewport updates after a short delay. **Training Lights** or **Load Stage Lights** in Render Properties pause live sync until you edit a Stage Tools light again
 - Ambient SH `.shpcanim` import/export, intensity/tint, vertex-paint local ambient, bake multipliers
 - **Import Battlefield Reference** adds stage geometry for judging fighter size and movement. Enter the fighter's in-game scale; the stage uses its reciprocal (a 0.5-scale fighter gets a 2× reference) and faces -X. The scale stays editable on a root empty in a separate reference collection; repeated imports add another reference. Reference geometry is not part of model export
