@@ -36,6 +36,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - The add-on can be disabled and enabled again without restarting Blender
 - Model export puts your scene back as it was: hidden meshes stay hidden, Pose Position and the selection are restored, even if the export fails partway
 - Model export never leaves a mix of new and old .numshb / .numdlb / .numatb files: if one can't be made or saved, the previous set is kept and the error says why
+- Updates install the exact version the update check found, and an update that fails partway (a locked file, a full disk) leaves the add-on as it was instead of half-replaced
 
 ## 4.8.0 - 2026-09-23
 - Drag and drop Smash files onto the 3D Viewport or Outliner to import them: model files, animations (.nuanmb/.rawanim), swing.prc, stage lighting and .shpcanim. A single drop can mix types, and animations and swing.prc go onto the model that was just imported. Also under File > Import > Smash Ultimate
