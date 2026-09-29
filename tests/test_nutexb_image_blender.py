@@ -7,12 +7,15 @@ from pathlib import Path
 fixture = Path(__file__).with_name('test_addon_registration_blender.py')
 exec(compile(fixture.read_text(encoding='utf-8').split('addon_utils.disable(MODULE')[0], str(fixture), 'exec'))
 
+import shutil
 import subprocess
 import tempfile
 from types import SimpleNamespace
 
 nutexb_image = importlib.import_module(MODULE + '.source.model.material.texture.nutexb_image')
 export_nutexb = importlib.import_module(MODULE + '.source.model.material.texture.export_nutexb')
+create_matl = importlib.import_module(MODULE + '.source.model.material.create_blender_materials_from_matl')
+matl_data = importlib.import_module(MODULE + '.dependencies').ssbh_data_py.matl_data
 encoder = importlib.import_module(
     MODULE + '.source.model.material.texture.convert_nutexb_to_png').get_ultimate_tex_path()
 
@@ -80,6 +83,46 @@ reporter = SimpleNamespace(report=lambda level, message: reports.append((level, 
 export_nutexb.export_nutexb_from_blender_materials(reporter, {material}, out)
 assert (out / 'red_col.nutexb').read_bytes() == red.read_bytes(), reports
 assert any('copied' in message.lower() for _level, message in reports), reports
+
+# Changing the color space means the source file no longer matches what the user wants.
+fresh = nutexb_image.load_nutexb_image(red)
+fresh.colorspace_settings.name = 'Non-Color'
+assert nutexb_image.unchanged_source_nutexb(fresh) is None
+fresh.colorspace_settings.name = 'sRGB'
+assert nutexb_image.unchanged_source_nutexb(fresh) == red
+
+# A source file rewritten on disk since loading is no longer what Blender shows.
+stat = red.stat()
+os.utime(red, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+assert nutexb_image.unchanged_source_nutexb(fresh) is None
+os.utime(red, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+assert nutexb_image.unchanged_source_nutexb(fresh) == red
+
+# Textures imported with a model copy through too, including the normal map
+# the importer switches to Non-Color after loading it.
+model_dir = work / 'model'
+model_dir.mkdir()
+shutil.copyfile(red, model_dir / 'red_col.nutexb')
+shutil.copyfile(blue, model_dir / 'blue_nor.nutexb')
+matl = matl_data.MatlData()
+matl.entries = [matl_data.MatlEntryData('imported', 'SFX_PBS_0100000008008269_opaque', textures=[
+    matl_data.TextureParam(matl_data.ParamId.Texture0, 'red_col'),
+    matl_data.TextureParam(matl_data.ParamId.Texture4, 'blue_nor'),
+], samplers=[
+    matl_data.SamplerParam(matl_data.ParamId.Sampler0, matl_data.SamplerData()),
+    matl_data.SamplerParam(matl_data.ParamId.Sampler4, matl_data.SamplerData()),
+])]
+imported = create_matl.create_blender_materials_from_matl(reporter, matl, str(model_dir))['imported']
+slots = {texture.param_id_name: texture.image for texture in imported.sub_matl_data.textures}
+assert slots['Texture4'].colorspace_settings.name == 'Non-Color'
+assert nutexb_image.unchanged_source_nutexb(slots['Texture0']) == model_dir / 'red_col.nutexb'
+assert nutexb_image.unchanged_source_nutexb(slots['Texture4']) == model_dir / 'blue_nor.nutexb'
+imported_out = work / 'export_imported'
+imported_out.mkdir()
+reports.clear()
+export_nutexb.export_nutexb_from_blender_materials(reporter, {imported}, imported_out)
+for name in ('red_col', 'blue_nor'):
+    assert (imported_out / f'{name}.nutexb').read_bytes() == (model_dir / f'{name}.nutexb').read_bytes(), (name, reports)
 
 # Operators: open into the file, replace a named image.
 before = set(bpy.data.images)

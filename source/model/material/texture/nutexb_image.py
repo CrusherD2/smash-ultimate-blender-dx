@@ -2,8 +2,9 @@
 
 Blender's own file browser only loads formats it knows, so these operators
 decode the .nutexb, pack the pixels into the image, and remember the file they
-came from. Export copies that file through untouched (keeping its compression,
-mipmaps and layout) for as long as the pixels still match what was loaded.
+came from. Model import remembers its textures the same way. Export copies that
+file through untouched (keeping its compression, mipmaps and layout) for as
+long as the image, its color space and the file on disk are all as they were.
 """
 import hashlib
 from pathlib import Path
@@ -18,16 +19,39 @@ from .convert_nutexb_to_png import convert_nutexb_to_png
 
 SOURCE_KEY = 'sub_source_nutexb'
 HASH_KEY = 'sub_source_nutexb_hash'
+COLORSPACE_KEY = 'sub_source_nutexb_colorspace'
+STAT_KEY = 'sub_source_nutexb_stat'
 
 # Name suffixes whose textures hold data rather than color.
 NON_COLOR_SUFFIXES = ('_nor', '_prm')
 
 
-def _pixel_hash(image) -> str:
-    import numpy
-    pixels = numpy.empty(len(image.pixels), dtype=numpy.float32)
-    image.pixels.foreach_get(pixels)
-    return hashlib.sha1(pixels.tobytes()).hexdigest()
+def _packed_hash(image) -> str:
+    """Hash of the packed file. Hashing ``image.pixels`` costs ~200 ms per 2K image;
+    this is about four times cheaper, and edits show up as ``is_dirty`` or new bytes."""
+    return hashlib.sha1(image.packed_file.data).hexdigest()
+
+
+def _file_stamp(path: Path) -> str:
+    stat = path.stat()
+    return f'{stat.st_size}:{stat.st_mtime_ns}'
+
+
+def remember_source_nutexb(image, nutexb_path):
+    """Mark a packed ``image`` as decoded from ``nutexb_path``, as it is right now."""
+    nutexb_path = Path(nutexb_path)
+    image[SOURCE_KEY] = str(nutexb_path)
+    image[HASH_KEY] = _packed_hash(image)
+    image[STAT_KEY] = _file_stamp(nutexb_path)
+    remember_colorspace(image)
+
+
+def remember_colorspace(image):
+    """Accept the image's current color space as matching its source .nutexb.
+
+    For code that sets the color space right after loading, like model import."""
+    if image.get(SOURCE_KEY):
+        image[COLORSPACE_KEY] = image.colorspace_settings.name
 
 
 def _guess_colorspace(stem: str) -> str:
@@ -57,18 +81,23 @@ def load_nutexb_image(nutexb_path, image=None):
             image.reload()
             image.colorspace_settings.name = colorspace
         image.pack()
-    image[SOURCE_KEY] = str(nutexb_path)
-    image[HASH_KEY] = _pixel_hash(image)
+    remember_source_nutexb(image, nutexb_path)
     return image
 
 
 def unchanged_source_nutexb(image):
     """The .nutexb to copy through on export, or None if it must be re-encoded."""
     source = image.get(SOURCE_KEY)
-    if not source:
+    if not source or image.is_dirty or image.packed_file is None:
         return None
     path = Path(source)
-    if not path.is_file() or image.get(HASH_KEY) != _pixel_hash(image):
+    try:
+        stamp = _file_stamp(path)
+    except OSError:
+        return None
+    if (stamp != image.get(STAT_KEY)
+            or image.colorspace_settings.name != image.get(COLORSPACE_KEY)
+            or _packed_hash(image) != image.get(HASH_KEY)):
         return None
     return path
 
