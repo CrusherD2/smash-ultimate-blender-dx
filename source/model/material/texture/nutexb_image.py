@@ -7,6 +7,7 @@ file through untouched (keeping its compression, mipmaps and layout) for as
 long as the image, its color space and the file on disk are all as they were.
 """
 import hashlib
+import struct
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -21,9 +22,82 @@ SOURCE_KEY = 'sub_source_nutexb'
 HASH_KEY = 'sub_source_nutexb_hash'
 COLORSPACE_KEY = 'sub_source_nutexb_colorspace'
 STAT_KEY = 'sub_source_nutexb_stat'
+FORMAT_KEY = 'sub_source_nutexb_format'
+MIPMAPS_KEY = 'sub_source_nutexb_mipmaps'
+LAYERS_KEY = 'sub_source_nutexb_layers'
 
-# Name suffixes whose textures hold data rather than color.
+# Name suffixes whose textures hold data rather than color, for files whose format is unknown.
 NON_COLOR_SUFFIXES = ('_nor', '_prm')
+
+# Footer format ids (the nutexb crate's NutexbFormat), named as ultimate_tex_cli --format takes them.
+NUTEXB_FORMATS = {
+    0x0100: 'R8Unorm', 0x0400: 'R8G8B8A8Unorm', 0x0405: 'R8G8B8A8Srgb', 0x0434: 'R32G32B32A32Float',
+    0x0450: 'B8G8R8A8Unorm', 0x0455: 'B8G8R8A8Srgb', 0x0480: 'BC1Unorm', 0x0485: 'BC1Srgb',
+    0x0490: 'BC2Unorm', 0x0495: 'BC2Srgb', 0x04a0: 'BC3Unorm', 0x04a5: 'BC3Srgb',
+    0x0180: 'BC4Unorm', 0x0185: 'BC4Snorm', 0x0280: 'BC5Unorm', 0x0285: 'BC5Snorm',
+    0x04d7: 'BC6Ufloat', 0x04d8: 'BC6Sfloat', 0x04e0: 'BC7Unorm', 0x04e5: 'BC7Srgb',
+}
+# Formats that come in an sRGB and a linear variant.
+PAIRED_FORMAT_FAMILIES = ('R8G8B8A8', 'B8G8R8A8', 'BC1', 'BC3', 'BC7')
+FOOTER_SIZE = 112
+
+
+def read_nutexb_footer(path):
+    """(format name or None, mipmap count, layer count), or None if the file has no footer."""
+    try:
+        with open(path, 'rb') as handle:
+            handle.seek(-FOOTER_SIZE, 2)
+            footer = handle.read(FOOTER_SIZE)
+    except OSError:
+        return None
+    if footer[:4] != b' XNT':
+        return None
+    format_id, _flags, mipmaps, _swizzle, layers = struct.unpack_from('<5I', footer, 80)
+    return NUTEXB_FORMATS.get(format_id), mipmaps, layers
+
+
+def colorspace_for_format(format_name) -> str | None:
+    """The color space the game reads a format in: sRGB for *Srgb formats, data otherwise."""
+    if not format_name:
+        return None
+    return 'sRGB' if format_name.endswith('Srgb') else 'Non-Color'
+
+
+def source_colorspace(nutexb_path) -> str | None:
+    footer = read_nutexb_footer(nutexb_path)
+    return colorspace_for_format(footer[0]) if footer else None
+
+
+def encode_format(image) -> tuple[str, bool]:
+    """(ultimate_tex --format, mipmaps) for re-encoding ``image``.
+
+    Images from a .nutexb keep its format family and mipmapping, with the sRGB or
+    linear variant their color space asks for. Everything else is BC7 with mipmaps."""
+    srgb = image.colorspace_settings.name == 'sRGB'
+    source = image.get(FORMAT_KEY) or ''
+    family = source.removesuffix('Srgb').removesuffix('Unorm')
+    if family == 'BC2':
+        family = 'BC3'  # the encoder has no BC2 compressor; BC3 is the same size
+    if family in PAIRED_FORMAT_FAMILIES:
+        name = family + ('Srgb' if srgb else 'Unorm')
+    elif source in NUTEXB_FORMATS.values():
+        name = source
+    else:
+        return ('BC7Srgb' if srgb else 'BC7Unorm'), True
+    return name, image.get(MIPMAPS_KEY, 0) != 1
+
+
+def _remember_footer(image, nutexb_path):
+    footer = read_nutexb_footer(nutexb_path)
+    for key in (FORMAT_KEY, MIPMAPS_KEY, LAYERS_KEY):
+        image.pop(key, None)
+    if footer is None:
+        return
+    format_name, mipmaps, layers = footer
+    if format_name:
+        image[FORMAT_KEY] = format_name
+    image[MIPMAPS_KEY] = mipmaps
+    image[LAYERS_KEY] = layers
 
 
 def _packed_hash(image) -> str:
@@ -43,6 +117,7 @@ def remember_source_nutexb(image, nutexb_path):
     image[SOURCE_KEY] = str(nutexb_path)
     image[HASH_KEY] = _packed_hash(image)
     image[STAT_KEY] = _file_stamp(nutexb_path)
+    _remember_footer(image, nutexb_path)
     remember_colorspace(image)
 
 
@@ -55,6 +130,7 @@ def remember_undecoded_nutexb(image, nutexb_path):
     image[SOURCE_KEY] = str(nutexb_path)
     image[HASH_KEY] = ''
     image[STAT_KEY] = _file_stamp(nutexb_path)
+    _remember_footer(image, nutexb_path)
     remember_colorspace(image)
 
 
@@ -83,7 +159,7 @@ def load_nutexb_image(nutexb_path, image=None):
         if image is None:
             image = bpy.data.images.load(str(png_path))
             image.name = nutexb_path.stem
-            image.colorspace_settings.name = _guess_colorspace(nutexb_path.stem)
+            image.colorspace_settings.name = source_colorspace(nutexb_path) or _guess_colorspace(nutexb_path.stem)
         else:
             colorspace = image.colorspace_settings.name
             if image.packed_file is not None:

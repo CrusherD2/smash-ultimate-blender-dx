@@ -9,7 +9,7 @@ from subprocess import run, CalledProcessError
 import shutil
 
 from .convert_nutexb_to_png import get_ultimate_tex_path
-from .nutexb_image import unchanged_source_nutexb
+from .nutexb_image import encode_format, unchanged_source_nutexb
 from ..create_matl_from_blender_materials import has_sub_matl_data, get_linked_materials
 from .default_textures import generated_default_texture_name_value
 from ...export_model import would_trimmed_names_be_unique, trim_name
@@ -109,17 +109,14 @@ def export_nutexb_from_blender_materials(operator: bpy.types.Operator, materials
                 finally:
                     image.file_format = original_format
 
-                format: str
-                if image.colorspace_settings.name == 'sRGB':
-                    format = "BC7Srgb"
-                elif image.colorspace_settings.name == 'Non-Color':
-                    format = "BC7Unorm"
-                else:
-                    operator.report({'WARNING'}, f"Image `{image.name}` has unsupported color space of `{image.colorspace_settings.name}`, defaulting to BC7Unorm")
-                    format = "BC7Unorm"
-
-                future = pool.submit(run, [encoder, str(temp_image_path), str(nutexb_filepath),
-                                           "--format", format], capture_output=True, check=True)
+                if image.colorspace_settings.name not in ('sRGB', 'Non-Color'):
+                    operator.report({'WARNING'}, f"Image `{image.name}` has unsupported color space of `{image.colorspace_settings.name}`, exporting it as linear (Unorm)")
+                # Images from a .nutexb keep its format family and mipmapping; the rest are BC7.
+                format, mipmaps = encode_format(image)
+                command = [encoder, str(temp_image_path), str(nutexb_filepath), "--format", format]
+                if not mipmaps:
+                    command.append("--no-mipmaps")
+                future = pool.submit(run, command, capture_output=True, check=True)
                 pending.append((future, image.name, temp_image_path))
             for job in pending:
                 finish(job)

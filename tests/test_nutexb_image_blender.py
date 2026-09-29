@@ -22,7 +22,7 @@ encoder = importlib.import_module(
 work = Path(tempfile.mkdtemp(prefix='sub_nutexb_test_'))
 
 
-def make_nutexb(name, rgba):
+def make_nutexb(name, rgba, format='R8G8B8A8Srgb', *extra):
     image = bpy.data.images.new(name + '_src', 4, 4, alpha=True)
     image.pixels[:] = list(rgba) * 16
     png = work / (name + '.png')
@@ -31,13 +31,21 @@ def make_nutexb(name, rgba):
     image.save()
     bpy.data.images.remove(image)
     path = work / (name + '.nutexb')
-    subprocess.run([str(encoder), str(png), str(path), '--format', 'R8G8B8A8Srgb'],
+    subprocess.run([str(encoder), str(png), str(path), '--format', format, *extra],
                    check=True, capture_output=True)
     return path
 
 
+def footer(path):
+    """(format id, mipmap count) from a .nutexb footer."""
+    data = Path(path).read_bytes()[-112:]
+    return int.from_bytes(data[80:84], 'little'), int.from_bytes(data[88:92], 'little')
+
+
 red = make_nutexb('red_col', (1.0, 0.0, 0.0, 1.0))
-blue = make_nutexb('blue_nor', (0.0, 0.0, 1.0, 1.0))
+blue = make_nutexb('blue_nor', (0.0, 0.0, 1.0, 1.0), 'R8G8B8A8Unorm')
+# Some shipped normal maps are stored as sRGB, and the game reads them that way.
+srgb_normal = make_nutexb('srgb_nor', (0.5, 0.5, 1.0, 1.0), 'R8G8B8A8Srgb')
 
 # Open: a packed, decoded image that remembers its source file.
 image = nutexb_image.load_nutexb_image(red)
@@ -49,8 +57,9 @@ assert Path(image[nutexb_image.SOURCE_KEY]) == red
 assert nutexb_image.unchanged_source_nutexb(image) == red
 assert image.colorspace_settings.name == 'sRGB'
 
-# Normal / PRM style names open as non-color data.
+# The file's own format decides the color space, not its name.
 assert nutexb_image.load_nutexb_image(blue).colorspace_settings.name == 'Non-Color'
+assert nutexb_image.load_nutexb_image(srgb_normal).colorspace_settings.name == 'sRGB'
 
 # Replace keeps the image datablock (and so every user of it) and its name.
 target = bpy.data.images.new('slot_texture', 8, 8)
@@ -104,6 +113,7 @@ model_dir = work / 'model'
 model_dir.mkdir()
 shutil.copyfile(red, model_dir / 'red_col.nutexb')
 shutil.copyfile(blue, model_dir / 'blue_nor.nutexb')
+shutil.copyfile(srgb_normal, model_dir / 'srgb_nor.nutexb')
 # Some shipped mods have footers the decoder rejects (Amy's c120 claims 11 mipmaps
 # on a 512x512 texture). The game loads them, so they must survive a round trip.
 bad = bytearray(red.read_bytes())
@@ -114,14 +124,19 @@ matl.entries = [matl_data.MatlEntryData('imported', 'SFX_PBS_0100000008008269_op
     matl_data.TextureParam(matl_data.ParamId.Texture0, 'red_col'),
     matl_data.TextureParam(matl_data.ParamId.Texture4, 'blue_nor'),
     matl_data.TextureParam(matl_data.ParamId.Texture5, 'bad_emi'),
+    matl_data.TextureParam(matl_data.ParamId.Texture6, 'srgb_nor'),
 ], samplers=[
     matl_data.SamplerParam(matl_data.ParamId.Sampler0, matl_data.SamplerData()),
     matl_data.SamplerParam(matl_data.ParamId.Sampler4, matl_data.SamplerData()),
     matl_data.SamplerParam(matl_data.ParamId.Sampler5, matl_data.SamplerData()),
+    matl_data.SamplerParam(matl_data.ParamId.Sampler6, matl_data.SamplerData()),
 ])]
 imported = create_matl.create_blender_materials_from_matl(reporter, matl, str(model_dir))['imported']
 slots = {texture.param_id_name: texture.image for texture in imported.sub_matl_data.textures}
 assert slots['Texture4'].colorspace_settings.name == 'Non-Color'
+# A data slot whose file is sRGB shows as the game reads it, and still copies through.
+assert slots['Texture6'].colorspace_settings.name == 'sRGB'
+assert nutexb_image.unchanged_source_nutexb(slots['Texture6']) == model_dir / 'srgb_nor.nutexb'
 assert nutexb_image.unchanged_source_nutexb(slots['Texture0']) == model_dir / 'red_col.nutexb'
 assert nutexb_image.unchanged_source_nutexb(slots['Texture4']) == model_dir / 'blue_nor.nutexb'
 assert slots['Texture5'].packed_file is None
@@ -130,8 +145,35 @@ imported_out = work / 'export_imported'
 imported_out.mkdir()
 reports.clear()
 export_nutexb.export_nutexb_from_blender_materials(reporter, {imported}, imported_out)
-for name in ('red_col', 'blue_nor', 'bad_emi'):
+for name in ('red_col', 'blue_nor', 'bad_emi', 'srgb_nor'):
     assert (imported_out / f'{name}.nutexb').read_bytes() == (model_dir / f'{name}.nutexb').read_bytes(), (name, reports)
+
+# A painted texture is re-encoded in its source's format, not always BC7, with the
+# same mipmapping; the color space picks the sRGB or linear variant.
+BC1_UNORM, BC1_SRGB, BC7_SRGB = 0x0480, 0x0485, 0x04e5
+painted_sources = {
+    'bc1_col': make_nutexb('bc1_col', (0.2, 0.6, 0.9, 1.0), 'BC1Srgb'),
+    'bc1lin_col': make_nutexb('bc1lin_col', (0.2, 0.6, 0.9, 1.0), 'BC1Srgb'),
+    'flat_col': make_nutexb('flat_col', (0.2, 0.6, 0.9, 1.0), 'BC7Srgb', '--no-mipmaps'),
+}
+painted_material = bpy.data.materials.new('Painted')
+painted_material.sub_matl_data.shader_label = 'SFX_PBS_0100000008008269_opaque'
+for name, path in painted_sources.items():
+    painted = nutexb_image.load_nutexb_image(path)
+    painted.pixels[0] = 0.0
+    if name == 'bc1lin_col':
+        painted.colorspace_settings.name = 'Non-Color'
+    slot = painted_material.sub_matl_data.textures.add()
+    slot.param_id_name = slot.node_name = 'Texture0'
+    slot.image = painted
+painted_out = work / 'export_painted'
+painted_out.mkdir()
+reports.clear()
+export_nutexb.export_nutexb_from_blender_materials(reporter, {painted_material}, painted_out)
+assert footer(painted_out / 'bc1_col.nutexb') == footer(painted_sources['bc1_col']), reports
+assert footer(painted_out / 'bc1_col.nutexb')[0] == BC1_SRGB
+assert footer(painted_out / 'bc1lin_col.nutexb')[0] == BC1_UNORM, reports
+assert footer(painted_out / 'flat_col.nutexb') == (BC7_SRGB, 1), footer(painted_out / 'flat_col.nutexb')
 
 # Operators: open into the file, replace a named image.
 before = set(bpy.data.images)
