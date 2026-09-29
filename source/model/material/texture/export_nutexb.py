@@ -18,19 +18,30 @@ from ....export_progress import export_progress
 from ....progress import update_current as update_progress
 
 
+def texture_slots(materials: set[bpy.types.Material]):
+    """The images the export writes, each with the (material, texture node name) slots using it,
+    plus the names of the default textures it leaves out."""
+    slots: dict[bpy.types.Image, list[tuple[bpy.types.Material, str]]] = {}
+    defaults: list[str] = []
+    for material in materials | get_linked_materials(materials):
+        if not has_sub_matl_data(material):
+            continue
+        for texture in material.sub_matl_data.textures:
+            if texture.image is None:
+                continue
+            if texture.image.name in generated_default_texture_name_value:
+                defaults.append(texture.image.name)
+                continue
+            slots.setdefault(texture.image, []).append((material, texture.node_name))
+    return slots, defaults
+
+
 @export_progress
 def export_nutexb_from_blender_materials(operator: bpy.types.Operator, materials: set[bpy.types.Material], export_dir: Path):
-    images: set[bpy.types.Image] = set()
-    
-    linked_materials = get_linked_materials(materials)
-
-    for material in materials | linked_materials:
-        if has_sub_matl_data(material):
-            for texture in material.sub_matl_data.textures:
-                if texture.image.name in generated_default_texture_name_value:
-                    operator.report({'INFO'}, f'Not exporting {texture.image.name}, as it is a default texture.')
-                    continue
-                images.add(texture.image)
+    slots, defaults = texture_slots(materials)
+    for name in defaults:
+        operator.report({'INFO'}, f'Not exporting {name}, as it is a default texture.')
+    images: set[bpy.types.Image] = set(slots)
 
     texture_names = {image.name for image in images}
 

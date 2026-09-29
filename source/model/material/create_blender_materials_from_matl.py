@@ -16,8 +16,11 @@ from ....dependencies import ssbh_data_py
 from .matl_params import texture_param_name_to_socket_params, vec4_param_name_to_socket_params
 from .sub_matl_data import *
 from .texture.convert_nutexb_to_png import convert_nutexb_to_png
-from .texture.nutexb_image import remember_colorspace, remember_source_nutexb
+from .texture.nutexb_image import remember_colorspace, remember_source_nutexb, remember_undecoded_nutexb
 from .texture.default_textures import generated_default_texture_name_value
+
+# Texture slots holding data rather than color: the normal map and the PRM map.
+NON_COLOR_TEXTURE_SLOTS = frozenset({'Texture4', 'Texture6'})
 
 """generated_default_texture_name_value: dict[str, tuple[float, float, float, float]] = {
      "/common/shader/sfxpbs/default_black": (0, 0, 0, 0),
@@ -184,7 +187,9 @@ def import_texture_to_blender(operator: bpy.types.Operator, texture_name: str, m
         case (True, False):
             if not use_converted_png():
                 error = conversion_errors.get(texture_name)
-                operator.report({"WARNING"}, f"Failed to convert .nutexb `{matching_nutexb_path.name}` to PNG, please manually convert the .nutexb to a .png and place it in the folder. Error=`{error}`")
+                # Nothing to show or edit, but export can still copy the file through.
+                remember_undecoded_nutexb(image, matching_nutexb_path)
+                operator.report({"WARNING"}, f"Failed to convert .nutexb `{matching_nutexb_path.name}` to PNG, so it won't show in Blender. Export copies the original file through unchanged; to edit it, convert it to a .png and place it in the folder. Error=`{error}`")
         case (False, True):
             image.filepath = str(matching_png_path)
         case (False, False):
@@ -409,9 +414,7 @@ def setup_blender_material_node_tree(material: bpy.types.Material):
         texture_node.image = texture.image
         texture_node.show_options = False
 
-        # For now, manually set the colorspace types....
-        linear_textures_names = {ParamId.Texture4.name, ParamId.Texture6.name}
-        if texture.node_name in linear_textures_names and texture_node.image:
+        if texture.node_name in NON_COLOR_TEXTURE_SLOTS and texture_node.image:
             texture_node.image.colorspace_settings.name = 'Non-Color'
             texture_node.image.alpha_mode = 'CHANNEL_PACKED'
             remember_colorspace(texture_node.image)

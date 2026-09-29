@@ -104,24 +104,33 @@ model_dir = work / 'model'
 model_dir.mkdir()
 shutil.copyfile(red, model_dir / 'red_col.nutexb')
 shutil.copyfile(blue, model_dir / 'blue_nor.nutexb')
+# Some shipped mods have footers the decoder rejects (Amy's c120 claims 11 mipmaps
+# on a 512x512 texture). The game loads them, so they must survive a round trip.
+bad = bytearray(red.read_bytes())
+bad[len(bad) - 112 + 88:len(bad) - 112 + 92] = (5).to_bytes(4, 'little')
+(model_dir / 'bad_emi.nutexb').write_bytes(bad)
 matl = matl_data.MatlData()
 matl.entries = [matl_data.MatlEntryData('imported', 'SFX_PBS_0100000008008269_opaque', textures=[
     matl_data.TextureParam(matl_data.ParamId.Texture0, 'red_col'),
     matl_data.TextureParam(matl_data.ParamId.Texture4, 'blue_nor'),
+    matl_data.TextureParam(matl_data.ParamId.Texture5, 'bad_emi'),
 ], samplers=[
     matl_data.SamplerParam(matl_data.ParamId.Sampler0, matl_data.SamplerData()),
     matl_data.SamplerParam(matl_data.ParamId.Sampler4, matl_data.SamplerData()),
+    matl_data.SamplerParam(matl_data.ParamId.Sampler5, matl_data.SamplerData()),
 ])]
 imported = create_matl.create_blender_materials_from_matl(reporter, matl, str(model_dir))['imported']
 slots = {texture.param_id_name: texture.image for texture in imported.sub_matl_data.textures}
 assert slots['Texture4'].colorspace_settings.name == 'Non-Color'
 assert nutexb_image.unchanged_source_nutexb(slots['Texture0']) == model_dir / 'red_col.nutexb'
 assert nutexb_image.unchanged_source_nutexb(slots['Texture4']) == model_dir / 'blue_nor.nutexb'
+assert slots['Texture5'].packed_file is None
+assert nutexb_image.unchanged_source_nutexb(slots['Texture5']) == model_dir / 'bad_emi.nutexb'
 imported_out = work / 'export_imported'
 imported_out.mkdir()
 reports.clear()
 export_nutexb.export_nutexb_from_blender_materials(reporter, {imported}, imported_out)
-for name in ('red_col', 'blue_nor'):
+for name in ('red_col', 'blue_nor', 'bad_emi'):
     assert (imported_out / f'{name}.nutexb').read_bytes() == (model_dir / f'{name}.nutexb').read_bytes(), (name, reports)
 
 # Operators: open into the file, replace a named image.

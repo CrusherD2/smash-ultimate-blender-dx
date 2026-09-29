@@ -643,7 +643,10 @@ def preflight(context, operator, scope='ALL', actions=None) -> bool:
     if state is None or not state.run_before_export:
         return True
 
-    results = run_checks(context, _scopes_for(scope), actions=actions)
+    # Textures are only written with the material file and the texture option both on.
+    writes_textures = getattr(operator, 'include_numatb', True) and getattr(operator, 'include_nutexb', True)
+    skip = () if writes_textures else ('textures',)
+    results = run_checks(context, _scopes_for(scope), actions=actions, skip_check_ids=skip)
     store_results(state, results, scope)
 
     if not results:
