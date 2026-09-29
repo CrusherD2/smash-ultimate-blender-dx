@@ -19,20 +19,45 @@ def get_armature_actions(armature):
     """Return this armature's playable actions in stable name order."""
     if armature is None or armature.type != 'ARMATURE':
         return []
+    from . import anim_layers_compat as layers
+    # Actions playing on upper Animation Layers are edits, not motions.
+    upper = set()
+    if layers.anim_layers_enabled(armature):
+        for index in range(1, len(armature.animation_data.nla_tracks)):
+            strip = layers.layer_strip(armature, index)
+            if strip is not None and strip.action is not None:
+                upper.add(strip.action)
     actions = [
         action for action in bpy.data.actions
         if "SAP" not in action.name
         and "_old" not in action.name
+        and action not in upper
         and action_matches_armature(action, armature)
     ]
     return sorted(actions, key=lambda action: action.name.casefold())
 
 
+def current_armature_action(armature):
+    from . import anim_layers_compat as layers
+    if layers.anim_layers_enabled(armature):
+        return layers.base_action(armature)
+    return armature.animation_data.action if armature.animation_data else None
+
+
 def apply_armature_action(context, armature, action, *, jump_to_start=True, autoplay=True):
-    if armature.animation_data is None:
-        armature.animation_data_create()
-    armature.animation_data.use_nla = False
-    assign_action(armature.animation_data, action)
+    from . import anim_layers_compat as layers
+    if layers.anim_layers_enabled(armature):
+        # Swap the base layer; NLA and the other layers stay on.
+        layers.set_layer_action(armature, 0, action)
+        sap = bpy.data.actions.get(f"{armature.name} {action.name} SAP Data")
+        if sap is not None:
+            from . import data_layers
+            data_layers.set_layer_data_action(armature, 0, sap)
+    else:
+        if armature.animation_data is None:
+            armature.animation_data_create()
+        armature.animation_data.use_nla = False
+        assign_action(armature.animation_data, action)
 
     global _last_action
     _last_action = action
@@ -55,7 +80,7 @@ def cycle_armature_action(context, direction):
     actions = get_armature_actions(armature)
     if not actions:
         return None
-    current = armature.animation_data.action if armature.animation_data else None
+    current = current_armature_action(armature)
     if current in actions:
         index = actions.index(current)
         next_index = (index + direction) % len(actions)
@@ -146,9 +171,13 @@ def handle_action_change(context):
     
     try:
         # Check if we have an active object with animation data
+        from . import anim_layers_compat as layers
         if (context.active_object and 
             context.active_object.type == 'ARMATURE' and 
-            context.active_object.animation_data):
+            context.active_object.animation_data and
+            # With Animation Layers the NLA poses every layer's bones; the
+            # tweaked layer's action is not the whole motion.
+            not layers.anim_layers_enabled(context.active_object)):
             
             current_action = context.active_object.animation_data.action
             
@@ -370,7 +399,7 @@ class SUB_OT_animation_sequence(Operator):
             self.report({'WARNING'}, "No compatible armature actions found")
             return {'CANCELLED'}
 
-        current = armature.animation_data.action if armature.animation_data else None
+        current = current_armature_action(armature)
         start_index = actions.index(current) if current in actions else 0
         self._actions = actions[start_index:] + actions[:start_index]
         self._index = 0

@@ -73,4 +73,11 @@ scene.collection.objects.link(empty)
 with compat.snapshot(empty):
     empty.animation_data_create()
 assert empty.animation_data is None
+# 5.4 with Animation Layers absent the panels draw without a layers section.
+for other in bpy.context.view_layer.objects:
+    other.select_set(other == arma)
+bpy.context.view_layer.objects.active = arma
+for panel in ('SUB_PT_import_anim', 'SUB_PT_export_anim', 'SUB_PT_animation_tools'):
+    log = F.draw_panel(panel)
+    assert not any(c[0] == 'popover' for c in log), panel
 print('anim layers snapshot: OK')

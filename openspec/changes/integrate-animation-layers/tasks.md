@@ -32,10 +32,10 @@
 
 ## 5. Import, switcher, batch export, cameras
 
-- [ ] 5.1 Add `layer_target` (`BASE`/`NEW`) to armature and camera import, used when AL is on, with SAP and lens actions going to the companion layer. Verify: AL tests for base import (other layers kept, AL still on) and new-layer import (named after the motion, placed on top)
-- [ ] 5.2 Make `animation_scroll.apply_armature_action` layer-aware. Verify: an AL test scrolls to the next animation and AL is still on, layer 0 holds the new action and layer 1 is unchanged
-- [ ] 5.3 Batch export: add the `anim_batch_apply_layers` option (off by default), mute the other layers per item, restore afterwards. Verify: default output equals single-action exports of each item, the opt-in output includes the extra layer, and the scene is restored
-- [ ] 5.4 UI: add the AL popover and data-layer status to the armature and camera animation panels, and remove the old embedded block from `misc_panel.py`. Verify: the panels draw without errors with AL present and absent (headless draw test through `bpy.types.Panel` `draw` with a stub layout)
+- [x] 5.1 Add `layer_target` (`BASE`/`NEW`) to armature and camera import, used when AL is on, with SAP and lens actions going to the companion layer. Verify: AL tests for base import (other layers kept, AL still on) and new-layer import (named after the motion, placed on top)
+- [x] 5.2 Make `animation_scroll.apply_armature_action` layer-aware. Verify: an AL test scrolls to the next animation and AL is still on, layer 0 holds the new action and layer 1 is unchanged
+- [x] 5.3 Batch export: add the `anim_batch_apply_layers` option (off by default), mute the other layers per item, restore afterwards. Verify: default output equals single-action exports of each item, the opt-in output includes the extra layer, and the scene is restored
+- [x] 5.4 UI: add the AL popover and data-layer status to the armature and camera animation panels, and remove the old embedded block from `misc_panel.py`. Verify: the panels draw without errors with AL present and absent (headless draw test through `bpy.types.Panel` `draw` with a stub layout)
 
 ## 6. Layer-aware pose tools
 

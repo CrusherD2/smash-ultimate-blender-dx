@@ -229,6 +229,18 @@ def import_animation_file(
         except Exception:
             pass
 
+    from ..extras import data_layers
+    ssp = getattr(context.scene, 'sub_scene_properties', None)
+    target = getattr(ssp, 'anim_import_layer_target', 'BASE')
+    with data_layers.layered_import(context, obj, target):
+        return _import_animation_file(context, operator, obj, filepath, include_transform,
+                                      include_material, include_visibility, first_frame,
+                                      refresh_smash_viewport)
+
+
+def _import_animation_file(context, operator, obj, filepath, include_transform,
+                           include_material, include_visibility, first_frame,
+                           refresh_smash_viewport):
     is_raw = filepath.lower().endswith(RAW_ANIM_EXTENSION)
     if obj.type != 'ARMATURE':
         if is_raw:
@@ -941,6 +953,9 @@ class SUB_PT_import_anim(Panel):
             row.operator(SUB_OP_import_anim.bl_idname, icon='IMPORT', text='Browse .NUANMB Files')
         else:
             row.label(text=f'The selected {obj.type.lower()} is not an armature or a camera.')
+        if obj is not None and obj.select_get() and obj.type in {'ARMATURE', 'CAMERA'}:
+            from ..extras import data_layers
+            data_layers.draw_layers_section(layout, context, obj, import_target=True)
             
         # Show animations from imported model
         if obj and obj.select_get() and (obj.type == 'ARMATURE' or obj.type == 'CAMERA'):

@@ -532,6 +532,21 @@ class SubSceneProperties(PropertyGroup):
         description="Whether the Animation Layers section in Ultimate Anim Tools is expanded",
         default=True
     )
+    anim_import_layer_target: EnumProperty(
+        name="Import Into",
+        description="Where imported animations go when Animation Layers is on for the target",
+        items=(
+            ('BASE', "Base Layer", "Replace the base layer's animation; other layers are kept"),
+            ('NEW', "New Layer", "Add the animation as a new Replace layer above the others"),
+        ),
+        default='BASE',
+    )
+    anim_batch_apply_layers: BoolProperty(
+        name="Apply Other Layers",
+        description=("Batch export with Animation Layers on: combine each exported action (as the "
+                     "base layer) with the other unmuted layers. Off exports each action alone"),
+        default=False,
+    )
     misc_anim_stuff_expanded: BoolProperty(
         name="Misc Anim Stuff Expanded",
         description="Whether the Misc Anim Stuff section is expanded",

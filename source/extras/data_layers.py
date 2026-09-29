@@ -157,13 +157,14 @@ def _guard():
 # Sync
 # --------------------------------------------------------------------------
 
-def sync(obj, force=False):
+def sync(obj, force=False, place=None):
     """Bring obj.data's companion layers in line with obj's AL layers.
 
     Returns True when anything was changed. Safe to call often: an unchanged
-    layer state is detected from a signature and skipped.
+    layer state is detected from a signature and skipped. ``place`` maps AL
+    layer indices to data actions to put in those layers' companion tracks.
     """
-    if _busy or compat.is_paused():
+    if _busy:
         return False
     data = data_block(obj)
     if data is None:
@@ -175,13 +176,13 @@ def sync(obj, force=False):
             _signatures.pop(obj.name, None)
             return True
         return False
-    if not managed(obj) and not _has_data_animation(data):
+    if not place and not managed(obj) and not _has_data_animation(data):
         return False
     signature = _signature(obj, data)
-    if not force and _signatures.get(obj.name) == signature:
+    if not force and not place and _signatures.get(obj.name) == signature:
         return False
     with _guard(), compat.paused():
-        _sync(obj, data)
+        _sync(obj, data, place or {})
     _signatures[obj.name] = _signature(obj, data)
     return True
 
@@ -242,7 +243,7 @@ def _new_action(obj, data, name):
     return action
 
 
-def _sync(obj, data):
+def _sync(obj, data, place):
     anim = data.animation_data or data.animation_data_create()
     id_type = id_type_for_id_data(data)
     items = list(obj.Anim_Layers)
@@ -267,6 +268,10 @@ def _sync(obj, data):
             main_actions[uids[target]] = first
     elif anim.action is not None:
         anim.action = None
+    for index, action in place.items():
+        if 0 <= index < len(uids) and action is not None:
+            ensure_action_slot(action, data)
+            main_actions[uids[index]] = action
 
     for index, (item, uid) in enumerate(zip(items, uids)):
         if main_actions.get(uid) is None:
@@ -312,6 +317,13 @@ def _sync(obj, data):
                 strip.action_slot = slot
 
     by_key = {(track_uid(t), is_vis_track(t)): t for t in tagged_tracks(data)}
+    for (uid, vis), track in by_key.items():
+        action = vis_actions.get(uid) if vis else main_actions.get(uid)
+        if action is not None and len(track.strips) and track.strips[0].action != action:
+            track.strips[0].action = action
+            slot = ensure_action_slot(action, data)
+            if slot is not None and hasattr(track.strips[0], 'action_slot'):
+                track.strips[0].action_slot = slot
     obj_tracks = obj.animation_data.nla_tracks
     for index, uid in enumerate(uids):
         source_track = obj_tracks[index] if index < len(obj_tracks) else None
@@ -469,6 +481,60 @@ def _disable(data):
         ensure_action_slot(anim.action, data)
 
 
+def set_layer_data_action(obj, index, action):
+    """Put ``action`` in the data companion of AL layer ``index``."""
+    return sync(obj, force=True, place={index: action})
+
+
+def set_base_muted(obj, muted):
+    """Mute the base data layer (e.g. a batch-exported clip with no SAP action)."""
+    data = data_block(obj)
+    base = next((t for t in tagged_tracks(data) if not is_vis_track(t)), None) if data else None
+    if base is not None:
+        base.mute = muted
+
+
+@contextmanager
+def layered_import(context, obj, target='BASE'):
+    """Import into an AL layer instead of turning AL off.
+
+    The importer runs in plain single-action mode (AL paused, NLA off) and
+    assigns/keys its actions as usual; afterwards the object and data are
+    restored and the new actions go into the base layer (``'BASE'``) or a new
+    Replace layer on top (``'NEW'``).
+    """
+    if not compat.anim_layers_enabled(obj):
+        yield
+        return
+    data = data_block(obj)
+    captured = {}
+    with compat.snapshot(obj, context):
+        for id_data in (obj, data):
+            anim = getattr(id_data, 'animation_data', None) if id_data is not None else None
+            if anim is None:
+                continue
+            if anim.use_tweak_mode:
+                anim.use_tweak_mode = False
+            anim.action = None
+            anim.use_nla = False
+        yield
+        captured['obj'] = obj.animation_data.action if obj.animation_data else None
+        anim = getattr(data, 'animation_data', None) if data is not None else None
+        captured['data'] = anim.action if anim is not None else None
+    action = captured.get('obj')
+    if action is None:
+        return
+    if target == 'NEW':
+        index = compat.add_layer(obj, action.name, context)
+        strip = compat.set_layer_action(obj, index, action, rename=False)
+        strip.blend_type = 'REPLACE'
+    else:
+        index = 0
+        compat.set_layer_action(obj, 0, action)
+    if captured.get('data') is not None:
+        set_layer_data_action(obj, index, captured['data'])
+
+
 def remove_layers(obj):
     """Delete the companion tracks; the base layer's data action becomes the
     data block's action again. Untagged tracks are left alone."""
@@ -507,6 +573,34 @@ def status(obj):
         return 'Data layers: out of sync'
     kind = 'material/visibility' if obj.type == 'ARMATURE' else 'lens'
     return f'Data layers: {layers} ({kind}; visibility layers override)'
+
+
+def draw_layers_section(layout, context, obj, *, import_target=False, batch=False):
+    """Smash-panel section: AL popover, data-layer status and actions.
+
+    Drawn for armatures and cameras; nothing when AL is not enabled."""
+    box = compat.draw_layers_entry(layout, obj)
+    if box is None or obj is None or data_block(obj) is None:
+        return
+    if not compat.anim_layers_enabled(obj):
+        box.label(text='Turn Animation Layers on for this object to use layers here.', icon='INFO')
+        return
+    text = status(obj)
+    if text:
+        row = box.row(align=True)
+        row.label(text=text, icon='MATERIAL' if obj.type == 'ARMATURE' else 'CAMERA_DATA')
+        row.operator(SUB_OP_sync_data_layers.bl_idname, text='', icon='FILE_REFRESH')
+        if managed(obj):
+            row.operator(SUB_OP_remove_data_layers.bl_idname, text='', icon='X')
+    ssp = getattr(context.scene, 'sub_scene_properties', None)
+    if ssp is None:
+        return
+    if import_target:
+        row = box.row(align=True)
+        row.label(text='Import Into:')
+        row.prop(ssp, 'anim_import_layer_target', expand=True)
+    if batch:
+        box.prop(ssp, 'anim_batch_apply_layers')
 
 
 def in_sync(obj):

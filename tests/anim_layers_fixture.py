@@ -90,6 +90,8 @@ def key_sap(arma, visible, vector_x, frames=FRAMES):
 
 def build_camera(name='LayerCam'):
     """Camera x = frame/10, lens = 30 + frame."""
+    if bpy.context.object is not None and bpy.context.object.mode != 'OBJECT':
+        bpy.ops.object.mode_set(mode='OBJECT')
     bpy.ops.object.camera_add()
     cam = bpy.context.object
     cam.name = name
@@ -164,3 +166,32 @@ def enable_layers(obj, count=1):
         with bpy.context.temp_override(object=obj, active_object=obj):
             bpy.ops.anim.add_anim_layer()
     return obj.Anim_Layers
+
+
+class StubLayout:
+    """Records UI calls so panels can be drawn headless."""
+
+    def __init__(self, log=None):
+        self.log = [] if log is None else log
+
+    def __getattr__(self, name):
+        def call(*args, **kwargs):
+            self.log.append((name, args, kwargs))
+            return StubLayout(self.log)
+        return call
+
+    def __setattr__(self, name, value):
+        if name == 'log':
+            object.__setattr__(self, name, value)
+
+
+def draw_panel(idname, context=None):
+    """Draw a registered panel into a StubLayout; returns the call log."""
+    cls = bpy.types.Panel.bl_rna_get_subclass_py(idname)
+    assert cls is not None, idname
+    members = {k: v for k, v in vars(cls).items() if not k.startswith('__')}
+    panel = type(cls.__name__, (), members)()
+    layout = StubLayout()
+    panel.layout = layout
+    cls.draw(panel, context or bpy.context)
+    return layout.log

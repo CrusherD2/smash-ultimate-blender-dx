@@ -302,8 +302,9 @@ class SUB_PT_animation_tools(Panel):
         # Animation Layers (only when that addon is available)
         from . import anim_layers_compat
         if anim_layers_compat.available():
+            from . import data_layers
             layout.separator()
-            anim_layers_compat.draw_layers_entry(layout, context.object)
+            data_layers.draw_layers_section(layout, context, context.object)
 
         # Misc Anim Stuff
         layout.separator()
