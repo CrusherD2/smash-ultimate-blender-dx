@@ -36,6 +36,7 @@ class SUB_OP_LinearColorSet(bpy.types.Operator):
     bl_description = 'Set vertex colors using linear color values for Smash materials'
     bl_idname = "paint.sub_vertex_color_set_linear"
     bl_label = "Set Vertex Colors (Linear)"
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):

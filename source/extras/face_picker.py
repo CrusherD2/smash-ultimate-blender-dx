@@ -2086,6 +2086,7 @@ class SUB_OP_face_picker_match_enabled(Operator):
     bl_idname = "sub.face_picker_match_enabled"
     bl_label = "Match Currently Enabled"
     bl_description = "Assign whatever visibility tracks are currently checked on"
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -2134,6 +2135,7 @@ class SUB_OP_face_picker_clear_tracks(Operator):
     bl_description = 'Clear the visibility and material tracks assigned to this expression'
     bl_idname = "sub.face_picker_clear_tracks"
     bl_label = "Clear Assigned Tracks"
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -2189,6 +2191,7 @@ class SUB_OP_face_picker_match_selected_bones(Operator):
     bl_idname = "sub.face_picker_match_selected_bones"
     bl_label = "Match Selected Pose Bones"
     bl_description = "Assign the bones currently selected in Pose Mode"
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -2213,6 +2216,7 @@ class SUB_OP_face_picker_clear_bones(Operator):
     bl_description = 'Clear the pose bones assigned to this expression'
     bl_idname = "sub.face_picker_clear_bones"
     bl_label = "Clear Assigned Bones"
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -2367,6 +2371,7 @@ class SUB_OP_face_picker_load_selected(Operator):
     bl_idname = "sub.face_picker_load_selected"
     bl_label = "Load Expression Into Setup"
     bl_description = "Copy the selected expression's tracks back into the setup checklist"
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):

@@ -216,6 +216,7 @@ class ULTIMATE_OT_execute_preset_retarget(bpy.types.Operator):
     bl_description = 'Apply a Bone Retarget Preset with Custom Bone Support'
     bl_idname = "object.ultimate_armature_preset_apply"
     bl_label = "Apply Bone Retarget Preset"
+    bl_options = {'REGISTER', 'UNDO'}
 
     filepath: bpy.props.StringProperty(
         subtype='FILE_PATH',

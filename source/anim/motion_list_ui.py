@@ -133,6 +133,7 @@ class SUB_OP_set_cancel_frame_marker(bpy.types.Operator):
     bl_idname = 'sub.set_cancel_frame_marker'
     bl_label = 'Set Cancel Marker'
     bl_description = 'Place the cancel frame marker on the active action at the current frame'
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -152,6 +153,7 @@ class SUB_OP_clear_cancel_frame_marker(bpy.types.Operator):
     bl_idname = 'sub.clear_cancel_frame_marker'
     bl_label = 'Clear Cancel Marker'
     bl_description = 'Remove the cancel frame marker so export keeps the existing cancel frame'
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -238,6 +240,7 @@ class SUB_OP_load_motion_list(bpy.types.Operator):
     bl_idname = 'sub.load_motion_list'
     bl_label = 'Sync From Motion List'
     bl_description = 'Load the matching entry blend frames and flags onto the active action'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         try:

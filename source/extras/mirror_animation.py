@@ -1162,7 +1162,7 @@ class SUB_OT_find_custom_mirror_bones(Operator):
     bl_description = 'List bones that are not part of a normal Smash Ultimate armature'
     bl_idname = "sub.find_custom_mirror_bones"
     bl_label = "Find Custom Bones"
-    bl_options = {'REGISTER'}
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         armature = context.active_object
@@ -1192,7 +1192,7 @@ class SUB_OT_mirror_custom_bones_set_all(Operator):
     bl_description = 'Check or uncheck every custom bone in the list'
     bl_idname = "sub.mirror_custom_bones_set_all"
     bl_label = "Set All Custom Bones"
-    bl_options = {'REGISTER'}
+    bl_options = {'REGISTER', 'UNDO'}
 
     include: BoolProperty(default=True)
 
