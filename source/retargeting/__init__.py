@@ -12,6 +12,7 @@ from bpy.app.handlers import persistent
 # Import expy_kit modules using relative imports
 # expy_kit is at the plugin root level, so we go up two levels from source/retargeting/
 from ...expy_kit import operators, properties, preferences, ui, preset_handler
+from ...expy_kit.registration import unregister_class
 from ..blender_compat import assign_action, set_pose_bone_select
 from . import guided
 
@@ -2087,13 +2088,13 @@ def unregister():
     # Unregister our custom panels
     for panel in reversed(custom_panels):
         try:
-            bpy.utils.unregister_class(panel)
+            unregister_class(panel)
         except:
             pass
     old_dup = getattr(bpy.types, "ULTIMATE_PT_BindSettings", None)
     if old_dup is not None:
         try:
-            bpy.utils.unregister_class(old_dup)
+            unregister_class(old_dup)
         except Exception:
             pass
     
@@ -2102,7 +2103,7 @@ def unregister():
     if _original_constrain_class:
         try:
             # Unregister our replacement
-            bpy.utils.unregister_class(ULTIMATE_OT_constrain_to_armature)
+            unregister_class(ULTIMATE_OT_constrain_to_armature)
             # Re-register the original
             bpy.utils.register_class(_original_constrain_class)
             print("  Restored original ConstrainToArmature operator")
@@ -2112,14 +2113,14 @@ def unregister():
     # Unregister our custom operators and menu
     try:
         for cls in reversed(guided.classes):
-            bpy.utils.unregister_class(cls)
-        bpy.utils.unregister_class(ULTIMATE_OT_bake_actions)
-        bpy.utils.unregister_class(ULTIMATE_OT_retargeting_help)
-        bpy.utils.unregister_class(ULTIMATE_OT_bind_armatures)
-        bpy.utils.unregister_class(ULTIMATE_MT_retarget_presets)
-        bpy.utils.unregister_class(ULTIMATE_OT_map_bones_by_proximity)
-        bpy.utils.unregister_class(ULTIMATE_OT_add_preset_retarget)
-        bpy.utils.unregister_class(ULTIMATE_OT_execute_preset_retarget)
+            unregister_class(cls)
+        unregister_class(ULTIMATE_OT_bake_actions)
+        unregister_class(ULTIMATE_OT_retargeting_help)
+        unregister_class(ULTIMATE_OT_bind_armatures)
+        unregister_class(ULTIMATE_MT_retarget_presets)
+        unregister_class(ULTIMATE_OT_map_bones_by_proximity)
+        unregister_class(ULTIMATE_OT_add_preset_retarget)
+        unregister_class(ULTIMATE_OT_execute_preset_retarget)
     except:
         pass
     

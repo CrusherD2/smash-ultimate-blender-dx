@@ -8,6 +8,9 @@ hook the python import system to automatically register new classes, unfortunate
 using an automatic process would cause the UI panels to become randomly ordered.
 """
 
+import sys
+import traceback
+
 import bpy
 
 from .. import source
@@ -73,7 +76,6 @@ classes = [
     source.anim.export_anim.SUB_OP_apply_override_preset_thrown,
     source.anim.export_anim.SUB_OP_batch_export_anim,
     source.anim.export_anim.SUB_OP_raw_anim_export,
-    source.extras.misc_panel.SUB_PT_animation_tools,
     source.extras.create_animation_rig.SUB_OP_create_animation_rig,
     source.extras.create_animation_rig.SUB_OP_remove_animation_rig,
     source.extras.create_animation_rig.SUB_OP_bake_and_remove_rig,
@@ -91,7 +93,6 @@ classes = [
     source.extras.finger_sliders.SUB_OP_bake_finger_sliders,
     source.extras.finger_sliders.SUB_OP_toggle_finger_sliders,
     source.extras.viewport_capture.SUB_OP_gif_or_photo,
-    source.extras.misc_panel.SUB_PT_model_tools,
     source.extras.face_picker.SUB_PG_face_picker_track,
     source.extras.face_picker.SUB_PG_face_picker_track_choice,
     source.extras.face_picker.SUB_PG_face_picker_bone_choice,
@@ -123,17 +124,8 @@ classes = [
     source.extras.face_picker.SUB_OP_face_picker_load,
     source.extras.face_picker.SUB_PT_face_picker,
     source.extras.face_picker.SUB_PT_face_picker_window,
-    source.extras.misc_panel.SUB_PT_misc_utilities,
-    source.extras.stage_tools.panel.SUB_PT_stage_tools,
-    source.extras.stage_tools.light_nuanmb.SUB_OP_import_stage_light,
-    source.extras.stage_tools.light_nuanmb.SUB_OP_export_stage_light,
-    source.extras.stage_tools.shpcanim.SUB_OP_import_shpcanim,
-    source.extras.stage_tools.shpcanim.SUB_OP_export_shpcanim,
-    source.extras.stage_tools.shpcanim.SUB_OP_refresh_shpc_preview,
-    source.extras.stage_tools.shpcanim.SUB_OP_bake_shpc_multipliers,
     source.extras.apply_ik_animation.SUB_OP_apply_ik_animation_operator,
     source.extras.ik_influence_toggle.SUB_OP_toggle_ik_influence,
-    source.extras.ik_pole_alignment.SUB_OP_align_ik_pole_angle,
     source.extras.hip_animation_transfer.SUB_OP_transfer_hip_animation,
     source.extras.idle_pose_library.SUB_OP_store_idle_pose,
     source.extras.idle_pose_library.SUB_OP_apply_idle_pose,
@@ -143,7 +135,6 @@ classes = [
     source.extras.user_poses.SUB_OP_user_pose_apply_selected,
     source.extras.limit_weights.SUB_OP_limit_weights,
     source.extras.unstack_uvs.SUB_OP_unstack_uv_islands,
-    source.extras.roll_copy.SUB_OT_copy_bone_rolls,
     source.anim.anim_data.SUB_PT_sub_smush_anim_data_main,
     source.extras.face_picker.SUB_PT_face_picker_anim_data,
     source.anim.anim_data.SUB_PT_sub_smush_anim_data_vis_tracks,
@@ -341,10 +332,6 @@ classes = [
     source.extras.bone_removal.SUB_OT_remove_selected_bones,
     source.extras.bone_removal.SUB_OT_delete_unweighted_bones,
     source.extras.bone_chain.SUB_OT_connect_bone_chain,
-    source.extras.create_ik_arms.SUB_OP_create_arm_ik_operator,
-    source.extras.create_ik_armsandlegs.SUB_OP_create_ik_bones_operator,
-    source.extras.create_ik_legs.SUB_OP_create_foot_ik_operator,
-    source.extras.ik_fk_switch.SUB_OP_simple_ik_control,
     source.extras.set_linear_vertex_color.SUB_OP_LinearColorSet,
     blender_property_extensions.IdlePoseItem,
     blender_property_extensions.UserPoseItem,
@@ -361,20 +348,57 @@ def _draw_panel_help_header(self, context):
     from .ui_help import draw_panel_help
     draw_panel_help(self.layout, self)
 
+def _with_current_node_base(cls):
+    """Return a copy of a custom node class built on Blender's current base type.
+
+    Once a ShaderNodeCustomGroup subclass has been registered, bpy.types hands
+    out a new ShaderNodeCustomGroup object, and registering the old subclass
+    again fails with "expected ShaderNodeCustomGroup subclass". Re-enabling the
+    add-on in the same session hit that, so each registration rebuilds the node
+    classes on the base Blender has now. The same happens between sibling
+    classes: after one registers, the next must be built on the new base too.
+    """
+    base = cls.__bases__[0]
+    # Even the same-looking base can be stale, so always rebuild on it afresh.
+    current = getattr(bpy.types, base.__name__, None)
+    if current is None:
+        return cls
+    namespace = {key: value for key, value in cls.__dict__.items()
+                 if key not in ('__dict__', '__weakref__', 'bl_rna')}
+    rebuilt = type(cls.__name__, (current,) + cls.__bases__[1:], namespace)
+    # Callers look the class up on its module (e.g. for bl_idname), so keep that current.
+    module = sys.modules.get(cls.__module__)
+    if module is not None and getattr(module, cls.__name__, None) is cls:
+        setattr(module, cls.__name__, rebuilt)
+    return rebuilt
+
+
 def register():
-    for cls in classes:
+    for index, cls in enumerate(classes):
+        # By name: issubclass() against bpy.types would itself see a new base
+        # object once the first node class is registered.
+        if cls.__bases__[0].__name__ == 'ShaderNodeCustomGroup':
+            cls = classes[index] = _with_current_node_base(cls)
         if issubclass(cls, bpy.types.Panel) and not hasattr(cls, 'draw_header_preset'):
             cls.draw_header_preset = _draw_panel_help_header
+        if cls.is_registered:
+            print(f"Class {cls.__name__} is already registered by another module")
+            continue
         try:
             bpy.utils.register_class(cls)
-        except (ValueError, RuntimeError):
-            print(f"Class {cls.__name__} is already registered")
+        except Exception:
+            # Keep registering the rest, but say which class is missing and why.
+            print(f"Failed to register {cls.__name__}:")
+            traceback.print_exc()
     source.model.import_model.register_handlers()
 
 def unregister():
     source.model.import_model.unregister_handlers()
     for cls in reversed(classes):
+        if not cls.is_registered:
+            continue
         try:
             bpy.utils.unregister_class(cls)
-        except (ValueError, RuntimeError):
-            print(f"Class {cls.__name__} is not registered")
+        except Exception:
+            print(f"Failed to unregister {cls.__name__}:")
+            traceback.print_exc()

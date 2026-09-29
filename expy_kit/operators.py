@@ -4,6 +4,7 @@ import typing
 import re
 
 import bpy
+from .registration import unregister_class
 from bpy.props import BoolProperty
 from bpy.props import EnumProperty
 from bpy.props import FloatProperty
@@ -3764,22 +3765,22 @@ def unregister_classes():
 
     del bpy.types.Action.expykit_name_candidates
 
-    bpy.utils.unregister_class(ActionRangeToScene)
-    bpy.utils.unregister_class(ActionEndToLastKeyframe)
-    bpy.utils.unregister_class(ConstraintStatus)
-    bpy.utils.unregister_class(SelectConstrainedControls)
-    bpy.utils.unregister_class(ConvertBoneNaming)
-    bpy.utils.unregister_class(ConvertGameFriendly)
-    bpy.utils.unregister_class(ExtractMetarig)
-    bpy.utils.unregister_class(MergeHeadTails)
-    bpy.utils.unregister_class(RevertDotBoneNames)
-    bpy.utils.unregister_class(ConstrainToArmature)
-    bpy.utils.unregister_class(BakeConstrainedActions)
-    bpy.utils.unregister_class(ClearSAPSync)
-    bpy.utils.unregister_class(RenameActionsFromFbxFiles)
-    bpy.utils.unregister_class(CreateTransformOffset)
-    bpy.utils.unregister_class(AddRootMotion)
-    bpy.utils.unregister_class(ActionNameCandidates)
+    unregister_class(ActionRangeToScene)
+    unregister_class(ActionEndToLastKeyframe)
+    unregister_class(ConstraintStatus)
+    unregister_class(SelectConstrainedControls)
+    unregister_class(ConvertBoneNaming)
+    unregister_class(ConvertGameFriendly)
+    unregister_class(ExtractMetarig)
+    unregister_class(MergeHeadTails)
+    unregister_class(RevertDotBoneNames)
+    unregister_class(ConstrainToArmature)
+    unregister_class(BakeConstrainedActions)
+    unregister_class(ClearSAPSync)
+    unregister_class(RenameActionsFromFbxFiles)
+    unregister_class(CreateTransformOffset)
+    unregister_class(AddRootMotion)
+    unregister_class(ActionNameCandidates)
 
 # --- Utility: Sync vis/material track entries from source to target armature data ---
 def sync_vis_and_mat_tracks(source_data, target_data):

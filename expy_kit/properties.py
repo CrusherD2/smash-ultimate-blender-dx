@@ -1,4 +1,5 @@
 import bpy
+from .registration import unregister_class
 from bpy.types import PropertyGroup
 from bpy.props import StringProperty
 from bpy.props import PointerProperty
@@ -304,14 +305,14 @@ def unregister_classes():
     del bpy.types.Armature.expykit_retarget
     del bpy.types.Armature.expykit_twist_on
 
-    bpy.utils.unregister_class(RetargetSettings)
+    unregister_class(RetargetSettings)
 
-    bpy.utils.unregister_class(RetargetFaceSimple)
-    bpy.utils.unregister_class(RetargetFingers)
-    bpy.utils.unregister_class(RetargetFinger)
-    bpy.utils.unregister_class(RetargetSpine)
-    bpy.utils.unregister_class(RetargetCustomBone)
-    bpy.utils.unregister_class(RetargetCustom)
+    unregister_class(RetargetFaceSimple)
+    unregister_class(RetargetFingers)
+    unregister_class(RetargetFinger)
+    unregister_class(RetargetSpine)
+    unregister_class(RetargetCustomBone)
+    unregister_class(RetargetCustom)
 
-    bpy.utils.unregister_class(RetargetArm)
-    bpy.utils.unregister_class(RetargetLeg)
+    unregister_class(RetargetArm)
+    unregister_class(RetargetLeg)

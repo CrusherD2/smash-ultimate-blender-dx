@@ -1,6 +1,7 @@
 import os
 
 import bpy
+from .registration import unregister_class
 from bpy.props import StringProperty
 
 from . import preset_handler
@@ -66,5 +67,5 @@ def register_classes():
 
 
 def unregister_classes():
-    bpy.utils.unregister_class(ExpyPrefs)
-    bpy.utils.unregister_class(ExpyToClipboard)
+    unregister_class(ExpyPrefs)
+    unregister_class(ExpyToClipboard)
