@@ -1376,7 +1376,7 @@ def _expected_colorspace(slot_names) -> str | None:
 )
 def check_textures(scene):
     from ..model.material.texture.export_nutexb import texture_slots
-    from ..model.material.texture.nutexb_image import (LAYERS_KEY, SOURCE_KEY, encode_format,
+    from ..model.material.texture.nutexb_image import (LAYERS_KEY, encode_format, source_path,
                                                        unchanged_source_nutexb)
 
     materials = {material for _mesh, _index, material in scene.materials if material is not None}
@@ -1413,6 +1413,7 @@ def check_textures(scene):
         encoded += 1
 
         if image.get(LAYERS_KEY, 1) != 1:
+            source = source_path(image)
             results.append(DoctorResult(
                 check_id='textures',
                 severity=ERROR,
@@ -1420,7 +1421,7 @@ def check_textures(scene):
                 detail='Blender only sees a cubemap as a strip of its six faces, so re-encoding '
                        'writes a single 2D image the game cannot use as a cubemap. Reloading the '
                        'original .nutexb discards the edits and copies it through again.',
-                fix_id='reload_source_nutexb' if os.path.isfile(image.get(SOURCE_KEY, '')) else '',
+                fix_id='reload_source_nutexb' if source is not None and source.is_file() else '',
                 fix_label='Reload original .nutexb',
                 payload={'image': image.name},
                 **target,
@@ -1803,14 +1804,14 @@ def fix_resize_texture(context, result):
 
 @fixer('reload_source_nutexb')
 def fix_reload_source_nutexb(context, result):
-    from ..model.material.texture.nutexb_image import SOURCE_KEY, load_nutexb_image
+    from ..model.material.texture.nutexb_image import load_nutexb_image, source_path
 
     image = _image_from(result)
-    source = image.get(SOURCE_KEY, '')
-    if not os.path.isfile(source):
+    source = source_path(image)
+    if source is None or not source.is_file():
         return False, f'The original .nutexb for "{image.name}" is gone.'
     load_nutexb_image(source, image)
-    return True, f'Reloaded "{image.name}" from {os.path.basename(source)}.'
+    return True, f'Reloaded "{image.name}" from {source.name}.'
 
 
 @fixer('set_texture_colorspace')
