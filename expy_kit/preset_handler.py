@@ -1,7 +1,6 @@
 import ast
 import importlib.util
 import os
-import shutil
 
 import bpy
 from bpy.props import StringProperty
@@ -19,12 +18,11 @@ def get_retarget_dir():
 
 
 def install_presets():
-    retarget_dir = get_retarget_dir()
-    bundled_dir = os.path.join(os.path.dirname(os.path.realpath(__file__)), "rig_mapping", "presets")
+    from pathlib import Path
+    from ..source.preset_sync import sync_presets
 
-    os.makedirs(retarget_dir, exist_ok=True)
-    for f in os.listdir(bundled_dir):
-        shutil.copy2(os.path.join(bundled_dir, f), retarget_dir)
+    bundled_dir = Path(__file__).resolve().parent / "rig_mapping" / "presets"
+    sync_presets(sorted(bundled_dir.glob("*.py")), Path(get_retarget_dir()))
 
 
 def iterate_presets_with_current(scene, context):

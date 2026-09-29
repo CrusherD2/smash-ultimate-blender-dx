@@ -1201,6 +1201,13 @@ class SUB_PT_retargeting_main(Panel):
         layout = self.layout
         scene = context.scene
 
+        if _separate_expy_kit_enabled:
+            warning = layout.box().column(align=True)
+            warning.alert = True
+            warning.label(text="The Expy Kit add-on is also enabled", icon='ERROR')
+            warning.label(text="It shares names with the copy built in here,")
+            warning.label(text="so disable one of them and restart Blender.")
+
         box = layout.box()
         col = box.column(align=True)
         col.label(text="Expy Kit Retargeting Tools", icon='ARMATURE_DATA')
@@ -1692,9 +1699,20 @@ custom_panels = [
 ]
 
 
+# True when a separately installed Expy Kit add-on registered first. The copy
+# bundled here uses the same operator and property names, so the two replace
+# each other's classes, and disabling either removes the other's properties.
+_separate_expy_kit_enabled = False
+
+
 def register():
     """Register the retargeting module and all expy_kit components"""
+    global _separate_expy_kit_enabled
     print("  Registering Retargeting module (expy_kit integration)...")
+    _separate_expy_kit_enabled = 'expykit_retarget' in bpy.types.Armature.bl_rna.properties
+    if _separate_expy_kit_enabled:
+        print("  Warning: the Expy Kit add-on is also enabled and shares names with the bundled copy;"
+              " disable one of them")
     
     # Install expy_kit presets if not already installed
     try:
