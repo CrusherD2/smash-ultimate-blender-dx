@@ -24,11 +24,11 @@
 
 ## 4. Companion data layers
 
-- [ ] 4.1 Create and tag companion tracks (`sub_layer_uid` on both the AL layer item and the NLA track) for armature SAP data and camera lens data, created lazily. Verify: an AL test turning AL on for an armature with material tracks finds one tagged companion track per layer
-- [ ] 4.2 Sync order, mute, solo, lock, influence, blend type and frame range, plus active-layer tweak routing. Trigger it from msgbus, the throttled depsgraph handler, export/import and `save_pre`. Only touch tagged tracks. Verify: an AL test adds, removes, reorders, renames and mutes layers and checks the companion tracks match after each step, with untagged tracks left alone
-- [ ] 4.3 Route keys on data properties to the active layer. Verify: an AL test keys a CustomVector with layer 2 active and finds the key only in layer 2's data action
-- [ ] 4.4 Visibility override, following the 1.1 outcome. Verify: a mesh keyed hidden on an Add layer at full influence is hidden in both the viewport and the export
-- [ ] 4.5 Add a "Remove data layers" operator. Verify: running it deletes only tagged tracks, and a re-export matches an export with no data layers
+- [x] 4.1 Create and tag companion tracks (`sub_layer_uid` on both the AL layer item and the NLA track) for armature SAP data and camera lens data, created lazily. Verify: an AL test turning AL on for an armature with material tracks finds one tagged companion track per layer
+- [x] 4.2 Sync order, mute, solo, lock, influence, blend type and frame range, plus active-layer tweak routing. Trigger it from msgbus, the throttled depsgraph handler, export/import and `save_pre`. Only touch tagged tracks. Verify: an AL test adds, removes, reorders, renames and mutes layers and checks the companion tracks match after each step, with untagged tracks left alone
+- [x] 4.3 Route keys on data properties to the active layer. Verify: an AL test keys a CustomVector with layer 2 active and finds the key only in layer 2's data action
+- [x] 4.4 Visibility override, following the 1.1 outcome. Verify: a mesh keyed hidden on an Add layer at full influence is hidden in both the viewport and the export
+- [x] 4.5 Add a "Remove data layers" operator. Verify: running it deletes only tagged tracks, and a re-export matches an export with no data layers
 
 ## 5. Import, switcher, batch export, cameras
 

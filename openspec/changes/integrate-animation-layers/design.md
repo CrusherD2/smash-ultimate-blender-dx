@@ -70,10 +70,14 @@ For each AL layer *i*, Smash keeps companion NLA track *i* on `obj.data.animatio
 
 Companion tracks are named `SUB <layer name>` and tagged with a custom property (`sub_layer_uid`) that is also stored on the AL layer item. That way matching survives renames and reorders.
 
-**Sync (object → data):** order, mute, solo, influence, blend type and frame range are mirrored. The active AL layer's companion strip is put into tweak mode, so keys inserted on data properties land in that layer's data action. Sync is triggered by:
-- a msgbus subscription on AL's `layer_index` and on `Anim_Layers` item properties, via AL's registered PropertyGroup types;
-- a throttled `depsgraph_update_post` handler that diffs layer uids, order and flags;
+**Sync (object → data):** order, mute, solo, influence (static and animated), blend type and frame range are mirrored. The active AL layer's companion strip is put into tweak mode, so keys inserted on data properties land in that layer's data action. Sync is triggered by:
+- a `depsgraph_update_post` handler that compares a signature of the layer state and skips unchanged objects;
 - explicit calls before export, before import, and in `save_pre`.
+
+*(Implementation notes:)*
+- No msgbus subscription was needed; the signature check makes the handler cheap.
+- AL rebuilds its layer items when it moves a layer, which drops the stored uid. Companions are therefore re-matched by stored uid, then by layer name (AL keeps names unique), then by order.
+- AL keeps all of its NLA tracks locked and expresses a locked layer by leaving tweak mode, so companion tracks stay unlocked and routing follows AL's tweak state.
 
 - **Why:** the user chose this over patching AL. It survives AL updates, it's code we own and can test, and the same mechanism covers armature material/visibility data and camera lens data.
 - **Alternative:** patch AL to add a third data type. Rejected: AL assumes "not object means shape keys" in many places, and every update would wipe the patch.
@@ -88,7 +92,7 @@ Visibility entries are `BoolProperty`.
 
 So the fallback is used:
 - **Base layer:** visibility stays in the layer's SAP action.
-- **Every non-base layer** also gets a `SUB <layer> [vis]` companion track. It always uses Replace, and its strip influence is driven by the simple expression `1.0 if x >= 0.5 else 0.0`, where `x` is the mirrored layer influence. Simple expressions evaluate even with script auto-execution off.
+- **Every non-base layer** also gets a `SUB <layer> [vis]` companion track. It always uses Replace. Its strip influence is the layer's influence sampled per integer frame and snapped to 0 or 1 at 0.5, stored as CONSTANT keys. *(Implementation note: a driver was planned, but a driver on NLA strip influence is evaluated after the NLA stack has already used the value.)*
 - **Keying routing:** Blender can only tweak one strip per animation-data block. Keys are inserted into the layer's SAP action as usual, and sync then moves any `vis_track_entries` F-curves on a non-base layer into that layer's `[vis]` action.
 
 ### D5. Import, switcher and batch export go through layer targets

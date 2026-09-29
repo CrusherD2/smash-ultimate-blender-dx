@@ -7,7 +7,7 @@ Makes every `.nuanmb` export contain the animation Blender actually shows: the c
 ## ADDED Requirements
 
 ### Requirement: Bone transforms export from the evaluated stack
-When an armature has more than one unmuted NLA track, or Animation Layers is on for it, the exporter SHALL export bone transforms as evaluated by Blender at each exported frame. That includes every unmuted track with its blend mode, influence (including animated influence), strip timing and repeat. The exporter SHALL NOT export only the F-curves of the currently assigned action.
+When an armature has NLA enabled with at least one unmuted NLA track, or Animation Layers is on for it, the exporter SHALL export bone transforms as evaluated by Blender at each exported frame. That includes every unmuted track with its blend mode, influence (including animated influence), strip timing and repeat. The exporter SHALL NOT export only the F-curves of the currently assigned action.
 
 #### Scenario: Additive layer on top of a base
 - **WHEN** an armature has a Replace base layer and an unmuted Add layer offsetting one bone, and the user exports

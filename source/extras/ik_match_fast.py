@@ -50,6 +50,7 @@ SUSPENDED_HANDLERS = (
     ('source.anim.motion_list_ui', 'motion_list_auto_sync_handler'),
     ('source.extras.stage_tools.light_nuanmb', '_stage_light_depsgraph_update'),
     ('source.retargeting', 'auto_detect_smash_armature'),
+    ('source.extras.data_layers', '_depsgraph_post'),
 )
 
 

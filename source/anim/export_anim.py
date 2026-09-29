@@ -1323,6 +1323,8 @@ def export_model_anim_fast(*args, **kwargs):
 def export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: bpy.types.Object, filepath, include_transform_track, include_material_track, include_visibility_track, first_blender_frame, last_blender_frame, transform_compensate_scale: bool = False, transform_override_translation: bool = False, transform_override_rotation: bool = False, transform_override_scale: bool = False, transform_override_compensate_scale: bool = False, override_bone_names: list[str] | None = None, use_exclude_list: bool = True):
     from contextlib import nullcontext
     from ..extras.apply_ik_animation import temporary_export_bake
+    from ..extras import data_layers
+    data_layers.sync(arma)
     include_sap = include_material_track or include_visibility_track
     bake = temporary_export_bake(context, arma, first_blender_frame, last_blender_frame, include_transform_track, include_material_track, include_sap) if include_transform_track or include_sap else nullcontext()
     with bake:
@@ -1751,7 +1753,8 @@ def export_camera_anim(*args, **kwargs):
 
 def export_camera_anim_steps(context, operator, camera: bpy.types.Object, filepath, first_blender_frame, last_blender_frame, *args, **kwargs):
     """Camera export; layered cameras are sampled with every unmuted layer live."""
-    from ..extras import anim_layers_compat as layers
+    from ..extras import anim_layers_compat as layers, data_layers
+    data_layers.sync(camera)
     if not (layers.needs_stack_eval(camera) or layers.needs_stack_eval(camera.data)):
         yield from _export_camera_anim_steps(context, operator, camera, filepath, first_blender_frame, last_blender_frame, *args, **kwargs)
         return

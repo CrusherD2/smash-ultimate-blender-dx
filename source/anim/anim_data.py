@@ -116,6 +116,10 @@ def sync_sap_action_handler(scene):
         # Skip if no armature data animation data
         if not obj.data.animation_data:
             continue
+        # Companion data layers (Animation Layers) own the data action.
+        from ..extras import data_layers
+        if data_layers.managed(obj):
+            continue
         current_sap_action = obj.data.animation_data.action
         
         # Check if the action has changed since last time
