@@ -65,6 +65,12 @@ CAMERA_SHAPE_NODE_NAME = 'gya_cameraShape'
 
 BL_CONTROL_PREFIX = 'BL_'
 
+# The color spaces the texture exporter has a BC7 format for; anything else
+# falls back to BC7Unorm, the same as Non-Color.
+EXPORT_COLORSPACES = ('sRGB', 'Non-Color')
+# The base color map. Data slots come from the importer's NON_COLOR_TEXTURE_SLOTS.
+COLOR_TEXTURE_SLOTS = frozenset({'Texture0'})
+
 
 @check(
     'armature.ik_bones', 'IK bones remain',
@@ -1342,6 +1348,134 @@ def check_action_frame_range(scene):
     return results
 
 
+def _image_has_no_data(image) -> bool:
+    """True for images the texture exporter skips or fails to save: not packed, and no file behind them."""
+    if image.packed_file is not None or image.source != 'FILE':
+        return False
+    return not image.filepath or not os.path.isfile(bpy.path.abspath(image.filepath, library=image.library))
+
+
+def _expected_colorspace(slot_names) -> str | None:
+    """sRGB for color maps, Non-Color for data maps, None when unknown or used both ways."""
+    from ..model.material.create_blender_materials_from_matl import NON_COLOR_TEXTURE_SLOTS
+
+    data = bool(slot_names & NON_COLOR_TEXTURE_SLOTS)
+    color = bool(slot_names & COLOR_TEXTURE_SLOTS)
+    if data and not color:
+        return 'Non-Color'
+    if color and not data:
+        return 'sRGB'
+    return None
+
+
+@check(
+    'textures',
+    'Textures',
+    'Images the model export writes as .nutexb files.',
+    scopes=(SCOPE_MODEL,),
+)
+def check_textures(scene):
+    from ..model.material.texture.export_nutexb import texture_slots
+    from ..model.material.texture.nutexb_image import unchanged_source_nutexb
+
+    materials = {material for _mesh, _index, material in scene.materials if material is not None}
+    if not materials:
+        return []
+    mesh_for_material = {}
+    for mesh, _index, material in scene.materials:
+        if material is not None:
+            mesh_for_material.setdefault(material.name, mesh.name)
+
+    slots, _defaults = texture_slots(materials)
+    results = []
+    copied = encoded = 0
+    for image in sorted(slots, key=lambda image: image.name):
+        material = slots[image][0][0]
+        target = dict(target_type=TARGET_MATERIAL, target_name=mesh_for_material.get(material.name, ''),
+                      sub_target=material.name)
+        # A copied .nutexb keeps its own size and format, so none of this applies to it.
+        if unchanged_source_nutexb(image) is not None:
+            copied += 1
+            continue
+
+        if _image_has_no_data(image):
+            results.append(DoctorResult(
+                check_id='textures',
+                severity=ERROR,
+                message=f'"{image.name}" has no pixel data.',
+                detail='It is not packed and has no file on disk, so the export skips it and '
+                       f'"{material.name}" points at a texture that is never written. '
+                       'Reload or replace the image.',
+                **target,
+            ))
+            continue
+        encoded += 1
+
+        width, height = image.size
+        if width % 4 or height % 4:
+            new_width, new_height = -(-width // 4) * 4, -(-height // 4) * 4
+            results.append(DoctorResult(
+                check_id='textures',
+                severity=ERROR,
+                message=f'"{image.name}" is {width}x{height}, which the texture encoder cannot compress.',
+                detail='BC7 compresses 4x4 blocks, so both sides must be multiples of 4. The export '
+                       'skips this texture. Resizing resamples the image.',
+                fix_id='resize_texture',
+                fix_label=f'Resize to {new_width}x{new_height}',
+                payload={'image': image.name, 'width': new_width, 'height': new_height},
+                **target,
+            ))
+
+        expected = _expected_colorspace({name for _material, name in slots[image]})
+        current = image.colorspace_settings.name
+        if current not in EXPORT_COLORSPACES:
+            wanted = expected or 'Non-Color'
+            results.append(DoctorResult(
+                check_id='textures',
+                severity=WARNING,
+                message=f'"{image.name}" uses the color space "{current}", which exports as linear BC7.',
+                detail='Only sRGB and Non-Color have their own formats. Setting the color space '
+                       'says which one you mean.',
+                fix_id='set_texture_colorspace',
+                fix_label=f'Set to {wanted}',
+                # Non-Color is what the export writes anyway, so only the display changes.
+                fix_is_safe=wanted == 'Non-Color',
+                payload={'image': image.name, 'colorspace': wanted},
+                **target,
+            ))
+        elif expected is not None and current != expected:
+            if expected == 'Non-Color':
+                message = f'"{image.name}" is a normal or PRM map set to sRGB.'
+                detail = ('These maps hold data, not color. As sRGB they are encoded as BC7Srgb, '
+                          'which shifts every value in game.')
+            else:
+                message = f'"{image.name}" is a color map set to Non-Color.'
+                detail = 'It would be encoded as linear BC7Unorm and look washed out in game.'
+            results.append(DoctorResult(
+                check_id='textures',
+                severity=WARNING,
+                message=message,
+                detail=detail,
+                fix_id='set_texture_colorspace',
+                fix_label=f'Set to {expected}',
+                # Data maps are always Non-Color; a color map might be deliberate.
+                fix_is_safe=expected == 'Non-Color',
+                payload={'image': image.name, 'colorspace': expected},
+                **target,
+            ))
+
+    if copied or encoded:
+        results.append(DoctorResult(
+            check_id='textures',
+            severity=INFO,
+            message=f'Textures: {copied} copied through unchanged, {encoded} re-encoded.',
+            detail='Images opened or imported from a .nutexb are copied as-is while untouched, '
+                   'keeping their compression and mipmaps. The rest are compressed again as '
+                   'BC7, which is slower and loses a little quality each time.',
+        ))
+    return results
+
+
 # ---------------------------------------------------------------------------
 # Fixes
 # ---------------------------------------------------------------------------
@@ -1631,6 +1765,29 @@ def fix_fit_scene_frame_range(context, result):
     context.scene.frame_start = min(first, last)
     context.scene.frame_end = max(first, last)
     return True, f'Scene range set to {context.scene.frame_start}-{context.scene.frame_end}.'
+
+
+def _image_from(result):
+    name = result.payload['image']
+    image = bpy.data.images.get(name)
+    if image is None:
+        raise LookupError(f'"{name}" is no longer in the file.')
+    return image
+
+
+@fixer('resize_texture')
+def fix_resize_texture(context, result):
+    image = _image_from(result)
+    width, height = result.payload['width'], result.payload['height']
+    image.scale(width, height)
+    return True, f'Resized "{image.name}" to {width}x{height}.'
+
+
+@fixer('set_texture_colorspace')
+def fix_set_texture_colorspace(context, result):
+    image = _image_from(result)
+    image.colorspace_settings.name = result.payload['colorspace']
+    return True, f'Set "{image.name}" to {image.colorspace_settings.name}.'
 
 
 @fixer('clear_path')

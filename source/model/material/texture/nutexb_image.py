@@ -46,6 +46,18 @@ def remember_source_nutexb(image, nutexb_path):
     remember_colorspace(image)
 
 
+def remember_undecoded_nutexb(image, nutexb_path):
+    """Mark an empty placeholder as standing in for a .nutexb Blender could not decode.
+
+    Some shipped files have footers the decoder rejects but the game loads fine.
+    With no pixels to edit, export copies the file through while it is unchanged on disk."""
+    nutexb_path = Path(nutexb_path)
+    image[SOURCE_KEY] = str(nutexb_path)
+    image[HASH_KEY] = ''
+    image[STAT_KEY] = _file_stamp(nutexb_path)
+    remember_colorspace(image)
+
+
 def remember_colorspace(image):
     """Accept the image's current color space as matching its source .nutexb.
 
@@ -88,7 +100,13 @@ def load_nutexb_image(nutexb_path, image=None):
 def unchanged_source_nutexb(image):
     """The .nutexb to copy through on export, or None if it must be re-encoded."""
     source = image.get(SOURCE_KEY)
-    if not source or image.is_dirty or image.packed_file is None:
+    if not source or image.is_dirty:
+        return None
+    if image.packed_file is not None:
+        pixels = _packed_hash(image)
+    elif image.source == 'FILE' and not image.filepath:
+        pixels = ''  # still the empty placeholder for an undecodable file
+    else:
         return None
     path = Path(source)
     try:
@@ -97,7 +115,7 @@ def unchanged_source_nutexb(image):
         return None
     if (stamp != image.get(STAT_KEY)
             or image.colorspace_settings.name != image.get(COLORSPACE_KEY)
-            or _packed_hash(image) != image.get(HASH_KEY)):
+            or pixels != image.get(HASH_KEY)):
         return None
     return path
 

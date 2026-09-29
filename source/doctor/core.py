@@ -241,11 +241,13 @@ def severity_rank(severity: str) -> int:
         return len(SEVERITY_ORDER)
 
 
-def run_checks(context, scopes=(SCOPE_MODEL, SCOPE_ANIM), only_check_ids=None, actions=None):
+def run_checks(context, scopes=(SCOPE_MODEL, SCOPE_ANIM), only_check_ids=None, actions=None,
+               skip_check_ids=()):
     """Run every check in scope. Returns results sorted worst-first.
 
     ``actions`` narrows the animation checks to an explicit export set; pass it
     from an exporter so only the animations being written are inspected.
+    ``skip_check_ids`` leaves out checks for files the export won't write.
 
     A check that raises is reported as its own WARNING rather than aborting the
     run, so one broken check can never hide the other fourteen.
@@ -255,6 +257,8 @@ def run_checks(context, scopes=(SCOPE_MODEL, SCOPE_ANIM), only_check_ids=None, a
 
     for spec in CHECKS:
         if only_check_ids is not None and spec.check_id not in only_check_ids:
+            continue
+        if spec.check_id in skip_check_ids:
             continue
         if not set(spec.scopes) & set(scopes):
             continue
