@@ -33,7 +33,6 @@ def register():
     from .source import blender_property_extensions, new_classes_to_register
     from .source.extras import set_linear_vertex_color
     from .source.model.material import shader_nodes
-    from .source.blender_property_extensions import SubSceneProperties
     from .source import swing
 
     # Register extras first to ensure the reset_animation operator is available
@@ -74,10 +73,6 @@ def register():
     # available update opens a popup unless the user turned it off.
     from .source.updater.prompt import schedule_startup
     schedule_startup()
-
-    # Add sub_scene_properties to the Scene object
-    if not hasattr(bpy.types.Scene, "sub_scene_properties"):
-        bpy.types.Scene.sub_scene_properties = bpy.props.PointerProperty(type=SubSceneProperties)
 
     # Register anim_data module (includes handlers and timers)
     from .source.anim import anim_data
@@ -165,6 +160,10 @@ def unregister():
     from .source import extras
     extras.unregister()
 
+    # Remove the add-on's pointer properties before the types they point at go.
+    from .source import blender_property_extensions
+    blender_property_extensions.unregister()
+
     new_classes_to_register.unregister()
 
     # Unregister swing module
@@ -172,9 +171,6 @@ def unregister():
 
     from .source import addon_preferences
     addon_preferences.unregister()
-
-    if hasattr(bpy.types.Scene, "sub_scene_properties"):
-        del bpy.types.Scene.sub_scene_properties
 
     print('Unloaded Smash Ultimate Blender Tools!')
             

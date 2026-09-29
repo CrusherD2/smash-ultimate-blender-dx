@@ -1,6 +1,7 @@
 from email.policy import default
 import typing
 import bpy
+from .registration import unregister_class
 from bpy.props import StringProperty
 from bpy.props import FloatProperty
 from bpy.props import PointerProperty
@@ -1145,40 +1146,40 @@ def unregister_classes():
     bpy.types.VIEW3D_MT_pose_context_menu.remove(pose_context_options)
     bpy.types.VIEW3D_MT_object_context_menu.remove(object_context_options)
 
-    bpy.utils.unregister_class(VIEW3D_PT_expy_retarget_root)
-    bpy.utils.unregister_class(VIEW3D_PT_expy_retarget_leg)
-    bpy.utils.unregister_class(VIEW3D_PT_expy_retarget_leg_IK)
-    bpy.utils.unregister_class(VIEW3D_PT_expy_retarget_spine)
-    bpy.utils.unregister_class(VIEW3D_PT_expy_retarget_arms)
-    bpy.utils.unregister_class(VIEW3D_PT_expy_retarget_arms_IK)
-    bpy.utils.unregister_class(VIEW3D_PT_expy_retarget_fingers)
-    bpy.utils.unregister_class(VIEW3D_PT_expy_retarget_custom)
-    bpy.utils.unregister_class(VIEW3D_PT_expy_retarget_face)
-    bpy.utils.unregister_class(VIEW3D_PT_expy_retarget)
+    unregister_class(VIEW3D_PT_expy_retarget_root)
+    unregister_class(VIEW3D_PT_expy_retarget_leg)
+    unregister_class(VIEW3D_PT_expy_retarget_leg_IK)
+    unregister_class(VIEW3D_PT_expy_retarget_spine)
+    unregister_class(VIEW3D_PT_expy_retarget_arms)
+    unregister_class(VIEW3D_PT_expy_retarget_arms_IK)
+    unregister_class(VIEW3D_PT_expy_retarget_fingers)
+    unregister_class(VIEW3D_PT_expy_retarget_custom)
+    unregister_class(VIEW3D_PT_expy_retarget_face)
+    unregister_class(VIEW3D_PT_expy_retarget)
 
-    bpy.utils.unregister_class(BindFromPanelSelection)
-    bpy.utils.unregister_class(VIEW3D_PT_BindPanel)
+    unregister_class(BindFromPanelSelection)
+    unregister_class(VIEW3D_PT_BindPanel)
 
-    bpy.utils.unregister_class(AnimMenu)
-    bpy.utils.unregister_class(ConvertMenu)
-    bpy.utils.unregister_class(BindingsMenu)
+    unregister_class(AnimMenu)
+    unregister_class(ConvertMenu)
+    unregister_class(BindingsMenu)
 
-    bpy.utils.unregister_class(VIEW3D_PT_expy_rename_advanced)
-    bpy.utils.unregister_class(VIEW3D_PT_expy_rename_candidates)
-    bpy.utils.unregister_class(ActionRemoveRenameData)
-    bpy.utils.unregister_class(ActionMakeActive)
-    bpy.utils.unregister_class(ActionRenameSimple)
+    unregister_class(VIEW3D_PT_expy_rename_advanced)
+    unregister_class(VIEW3D_PT_expy_rename_candidates)
+    unregister_class(ActionRemoveRenameData)
+    unregister_class(ActionMakeActive)
+    unregister_class(ActionRenameSimple)
 
-    bpy.utils.unregister_class(RemoveCustomBone)
-    bpy.utils.unregister_class(AddCustomBone)
+    unregister_class(RemoveCustomBone)
+    unregister_class(AddCustomBone)
 
-    bpy.utils.unregister_class(MirrorSettings)
-    bpy.utils.unregister_class(SetToActiveBone)
-    bpy.utils.unregister_class(SetToActiveBoneHelpText)
-    bpy.utils.unregister_class(ClearArmatureRetarget)
-    bpy.utils.unregister_class(ExecutePresetArmatureRetarget)
-    bpy.utils.unregister_class(AddPresetArmatureRetarget)
-    bpy.utils.unregister_class(VIEW3D_MT_retarget_presets)
+    unregister_class(MirrorSettings)
+    unregister_class(SetToActiveBone)
+    unregister_class(SetToActiveBoneHelpText)
+    unregister_class(ClearArmatureRetarget)
+    unregister_class(ExecutePresetArmatureRetarget)
+    unregister_class(AddPresetArmatureRetarget)
+    unregister_class(VIEW3D_MT_retarget_presets)
 
     del bpy.types.Scene.expykit_bind_to
 

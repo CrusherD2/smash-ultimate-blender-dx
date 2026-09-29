@@ -111,6 +111,28 @@ def register():
     )
 
 
+# (owner type, attribute) for every pointer register() adds, so unregister()
+# removes exactly those. Left behind, they keep pointing at unregistered types.
+_POINTERS = (
+    (Armature, 'sub_anim_properties'),
+    (Armature, 'sub_face_picker'),
+    (Scene, 'sub_scene_properties'),
+    (Armature, 'sub_helper_bone_data'),
+    (Material, 'sub_matl_data'),
+    (Armature, 'sub_swing_data'),
+    (Bone, 'sub_swing_blender_bone_data'),
+    (Mesh, 'sub_swing_data_linked_mesh'),
+    (Collection, 'sub_swing_collection_props'),
+    (Object, 'sub_shpc'),
+)
+
+
+def unregister():
+    for owner, attribute in _POINTERS:
+        if hasattr(owner, attribute):
+            delattr(owner, attribute)
+
+
 class ModelImportFile(PropertyGroup):
     name: StringProperty()
 
