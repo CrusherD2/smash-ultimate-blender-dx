@@ -16,6 +16,7 @@ from ....dependencies import ssbh_data_py
 from .matl_params import texture_param_name_to_socket_params, vec4_param_name_to_socket_params
 from .sub_matl_data import *
 from .texture.convert_nutexb_to_png import convert_nutexb_to_png
+from .texture.nutexb_image import remember_colorspace, remember_source_nutexb
 from .texture.default_textures import generated_default_texture_name_value
 
 """generated_default_texture_name_value: dict[str, tuple[float, float, float, float]] = {
@@ -165,6 +166,8 @@ def import_texture_to_blender(operator: bpy.types.Operator, texture_name: str, m
             return False
         image.filepath = str(temp_png_file_path)
         image.pack()
+        # Lets export copy the original .nutexb through while the image is untouched.
+        remember_source_nutexb(image, matching_nutexb_path)
         try:
             temp_png_file_path.unlink()
         except Exception as e:
@@ -411,6 +414,7 @@ def setup_blender_material_node_tree(material: bpy.types.Material):
         if texture.node_name in linear_textures_names and texture_node.image:
             texture_node.image.colorspace_settings.name = 'Non-Color'
             texture_node.image.alpha_mode = 'CHANNEL_PACKED'
+            remember_colorspace(texture_node.image)
         
         # Create UV Map Node
         uv_map_node: ShaderNodeUVMap = nodes.new("ShaderNodeUVMap")
