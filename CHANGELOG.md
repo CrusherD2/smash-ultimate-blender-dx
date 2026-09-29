@@ -31,6 +31,8 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Stage Tools: Import / Export Render Folder loads a stage's whole render/ folder (light sets, reflection cube map, both SH grids, render_param.prc, color grading LUT). Export copies files you didn't change byte-for-byte
 - Stage Tools: switch between light sets (light00, light01...), add or remove sets, and edit render_param.prc values in a searchable list
 - Smash Viewport shows the stage's reflection cube map and color grading LUT, as SSBH Editor does
+- Model export is about 15% faster: it no longer profiles itself unless "Print debug timing stats" is on
+- Creating swing chains and collision shapes no longer freezes Blender for seconds while it saves their names to ParamLabels.csv
 
 ## 4.8.0 - 2026-09-23
 - Drag and drop Smash files onto the 3D Viewport or Outliner to import them: model files, animations (.nuanmb/.rawanim), swing.prc, stage lighting and .shpcanim. A single drop can mix types, and animations and swing.prc go onto the model that was just imported. Also under File > Import > Smash Ultimate

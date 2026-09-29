@@ -1,3 +1,4 @@
+import contextlib
 import os
 import time
 import bpy
@@ -408,7 +409,9 @@ class SUB_OP_model_exporter(Operator):
             return {'CANCELLED'}
 
         start = time.perf_counter()
-        with cProfile.Profile() as pr:
+        # Profiling slows the export by about a sixth, so only when asked for.
+        profiler = cProfile.Profile() if self.use_debug_timer else contextlib.nullcontext()
+        with profiler as pr:
             export_model(self, context, self.directory, self.include_numdlb, self.include_numshb, self.include_numshexb,
                     self.include_nusktb, self.include_numatb, self.include_nuhlpb, self.include_nutexb, self.linked_nusktb_settings,
                     self.optimize_mesh_weights_to_parent_bone, self.armature_position, self.apply_modifiers,

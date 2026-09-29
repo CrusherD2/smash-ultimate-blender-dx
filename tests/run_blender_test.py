@@ -32,6 +32,10 @@ def run(blender, test):
 
 
 def main():
+    # Blender's output can hold characters (the add-on prints emoji) that a
+    # Windows cp1252 console can't encode.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(errors='replace')
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--blender', default=os.environ.get('BLENDER'),
                         help='Blender executable (default: $BLENDER)')
