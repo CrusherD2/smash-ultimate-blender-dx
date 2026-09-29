@@ -121,7 +121,8 @@ Setup details: [Model workflow folders](docs/model-workflow-folders.md).
 
 **Export Doctor** in the Ultimate tab checks model and animation export data before files are written. Use **Run Checks**, **Model Only**, or **Animation Only** to inspect a scene at any time.
 
-- Sixteen checks cover materials and shader attributes, weights, modifiers, transforms, naming collisions, skeletons, IK/unbaked controls, action slots, camera names, frame ranges, scale inheritance, non-finite values, and missing paths
+- Seventeen checks cover materials and shader attributes, textures, weights, modifiers, transforms, naming collisions, skeletons, IK/unbaked controls, action slots, camera names, frame ranges, scale inheritance, non-finite values, and missing paths
+- The texture check finds images with no pixel data, sizes that aren't multiples of 4 (the encoder can't compress them), and normal, PRM or color maps in the wrong color space, and reports how many textures will be copied through untouched and how many re-encoded. It is skipped when the export isn't writing textures
 - Click a result to select its object, material, bone, or action; severity counts filter the list
 - **Fix Safe Issues** applies safe fixes and reruns checks. Individual fixes are also available; rig baking requires a separate decision
 - Materials with no Smash shader label are converted to a Smash material (the diffuse-only conversion, which also renames the mesh's UV and color attributes) instead of stopping the export. **Convert Non-Smash Materials** in Preflight Settings is on by default; turn it off to have the export stop on them again
@@ -449,6 +450,12 @@ Disable the addon, restart Blender, then Remove.
 1. Export issues: run **Export Doctor** in the Ultimate tab, then consult [wiki: export issues](https://github.com/ssbucarlos/smash-ultimate-blender/wiki/Read-this-if-you-have-export-issues.-Or-want-to-avoid-Export-Issues)
 2. [Known issues](https://github.com/ssbucarlos/smash-ultimate-blender/wiki/Known-Blender-Issues)
 3. Fork-specific bugs: [CrusherD2/smash-ultimate-blender issues](https://github.com/CrusherD2/smash-ultimate-blender/issues)
+
+## Running the tests
+
+Plain Python tests run with `python -m pytest tests`. Tests named `*_blender.py` need Blender:
+`python tests/run_blender_test.py --blender <blender executable>` runs them all (or name one or more
+test files). Tests that need assets you don't have print a SKIP line and pass.
 
 ## Useful tools
 
