@@ -38,7 +38,6 @@ import re
 import requests
 import os
 import sys
-import zipfile
 import shutil
 import tempfile
 import subprocess
@@ -47,7 +46,10 @@ import bpy
 from bpy.types import Operator
 from bpy.props import StringProperty
 import threading
+from pathlib import Path
 import time
+
+from .install import InstallError, install_archive, remove_leftovers
 
 UPDATE_AVAILABLE: bool = None
 LATEST_COMMIT_SHA: str = None
@@ -56,7 +58,6 @@ LATEST_COMMIT_DATE: str = None
 CURRENT_COMMIT_SHA: str = None
 CURRENT_COMMIT_MESSAGE: str = None
 PENDING_UPDATE_COMMITS: list = []
-BRANCH_DOWNLOAD_URL: str = "https://github.com/CrusherD2/smash-ultimate-blender/archive/refs/heads/animation-workflow.zip"
 UPDATE_DOWNLOAD_PROGRESS: float = 0.0
 UPDATE_STATUS: str = "idle"  # idle, checking, downloading, installing, ready_to_restart
 LOCAL_VERSION_AHEAD: bool = False
@@ -451,120 +452,36 @@ def get_addon_path():
     """Get the path to the current addon directory"""
     return os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
 
-def should_skip_file_or_dir(name):
-    """Check if a file or directory should be skipped during installation"""
-    skip_patterns = [
-        '.venv',          # Virtual environments
-        '__pycache__',    # Python cache
-        '.git',           # Git directory
-        '.current_commit', # Our commit tracking file
-        '*.pyc',          # Compiled Python files
-        '.DS_Store',      # macOS system files
-        'Thumbs.db',      # Windows system files
-    ]
-    
-    for pattern in skip_patterns:
-        if pattern.startswith('*'):
-            if name.endswith(pattern[1:]):
-                return True
-        elif name == pattern:
-            return True
-    return False
-
-def is_binary_dependency(name):
-    """Check if file is a binary dependency that might be locked"""
-    binary_extensions = ['.pyd', '.so', '.dll', '.dylib']
-    return any(name.endswith(ext) for ext in binary_extensions)
-
-def safe_copy_binary(src_file, dst_file):
-    """Safely copy binary files, handling locked files"""
-    try:
-        # Try normal copy first
-        shutil.copy2(src_file, dst_file)
-        return True, None
-    except PermissionError as e:
-        # If locked, try renaming old file and copying new one
-        try:
-            backup_file = dst_file + '.old'
-            if os.path.exists(dst_file):
-                # Remove old backup if it exists
-                if os.path.exists(backup_file):
-                    try:
-                        os.remove(backup_file)
-                    except:
-                        pass
-                # Rename current file to .old
-                os.rename(dst_file, backup_file)
-            # Now try copying the new file
-            shutil.copy2(src_file, dst_file)
-            print(f"Smash_ultimate_blender: Updated locked binary {os.path.basename(dst_file)} (old version backed up)")
-            return True, None
-        except Exception as rename_error:
-            return False, f"Could not update binary dependency: {rename_error}"
-    except Exception as e:
-        return False, str(e)
-
-def safe_copy_tree(src, dst, skip_existing=True):
-    """Safely copy directory tree, skipping problematic files"""
-    copied_items = []
-    failed_items = []
-    
-    for root, dirs, files in os.walk(src):
-        # Filter out directories we should skip
-        dirs[:] = [d for d in dirs if not should_skip_file_or_dir(d)]
-        
-        # Calculate relative path
-        rel_path = os.path.relpath(root, src)
-        dst_dir = os.path.join(dst, rel_path) if rel_path != '.' else dst
-        
-        # Create destination directory
-        os.makedirs(dst_dir, exist_ok=True)
-        
-        # Copy files
-        for file in files:
-            if should_skip_file_or_dir(file):
-                continue
-                
-            src_file = os.path.join(root, file)
-            dst_file = os.path.join(dst_dir, file)
-            
-            try:
-                # Skip if file exists and skip_existing is True
-                if skip_existing and os.path.exists(dst_file):
-                    continue
-                
-                # Handle binary dependencies specially
-                if is_binary_dependency(file):
-                    success, error = safe_copy_binary(src_file, dst_file)
-                    if success:
-                        copied_items.append(dst_file)
-                    else:
-                        failed_items.append((src_file, error))
-                        print(f"Smash_ultimate_blender: Failed to copy binary {src_file}: {error}")
-                else:
-                    shutil.copy2(src_file, dst_file)
-                    copied_items.append(dst_file)
-            except Exception as e:
-                failed_items.append((src_file, str(e)))
-                print(f"Smash_ultimate_blender: Failed to copy {src_file}: {e}")
-    
-    return copied_items, failed_items
-
 def cleanup_old_binaries():
-    """Clean up .old binary files from previous updates"""
+    """Delete files an earlier update set aside (a DLL that was still loaded, for one)."""
     try:
-        addon_path = get_addon_path()
-        for root, dirs, files in os.walk(addon_path):
-            for file in files:
-                if file.endswith('.old') and is_binary_dependency(file[:-4]):  # Remove .old extension to check
-                    old_file = os.path.join(root, file)
-                    try:
-                        os.remove(old_file)
-                        print(f"Smash_ultimate_blender: Cleaned up old binary: {file}")
-                    except Exception as e:
-                        print(f"Smash_ultimate_blender: Could not clean up {file}: {e}")
+        remove_leftovers(Path(get_addon_path()))
     except Exception as e:
-        print(f"Smash_ultimate_blender: Error during binary cleanup: {e}")
+        print(f"Smash_ultimate_blender: Error during update cleanup: {e}")
+
+
+def update_download_url(sha):
+    """The archive of exactly the commit that was checked, not whatever the branch is at by now."""
+    return f"https://github.com/{REPO}/archive/{sha}.zip"
+
+
+def install_update(download_path):
+    """Install a downloaded update; returns an error message, or None when it worked.
+
+    Plain file I/O, so the download thread may call it.
+    """
+    try:
+        installed, removed = install_archive(Path(download_path), Path(get_addon_path()))
+    except InstallError as e:
+        return str(e)
+    print(f"Smash_ultimate_blender: Installed {installed} files, removed {removed}")
+    if LATEST_COMMIT_SHA:
+        save_current_commit_sha(LATEST_COMMIT_SHA)
+    try:
+        os.remove(download_path)
+    except OSError:
+        pass
+    return None
 
 def restart_blender_after_update():
     """Standalone function to restart Blender after update"""
@@ -656,9 +573,9 @@ class SUB_OP_download_update(Operator):
         layout.operator("wm.save_mainfile", text="Save File First", icon='FILE_TICK')
 
     def execute(self, context):
-        global UPDATE_STATUS, UPDATE_DOWNLOAD_PROGRESS, BRANCH_DOWNLOAD_URL
+        global UPDATE_STATUS, UPDATE_DOWNLOAD_PROGRESS
 
-        if not UPDATE_AVAILABLE:
+        if not UPDATE_AVAILABLE or not LATEST_COMMIT_SHA:
             self.report({'ERROR'}, "No update available")
             return {'CANCELLED'}
         if not UPDATE_BLENDER_COMPATIBLE:
@@ -692,23 +609,22 @@ class SUB_OP_download_update(Operator):
             except Exception as e:
                 print(f"Error in progress callback: {e}")
 
+        # Only plain file and network I/O on this thread: the modal timer below
+        # reads _stage and does everything that touches Blender.
+        url = update_download_url(LATEST_COMMIT_SHA)
         def thread_func():
             try:
-                if not download_update_with_progress(BRANCH_DOWNLOAD_URL, download_path, progress_callback):
+                if not download_update_with_progress(url, download_path, progress_callback):
                     self._error = "Failed to download update"
                     self._stage = "error"
                     return
                 self._stage = "installing"
-                UPDATE_STATUS = "installing"
-                # Store download path for installation
-                context.scene.sub_updater_download_path = download_path
-                # Install update
-                success = self._install_update(download_path, context)
-                if success:
+                error = install_update(download_path)
+                if error is None:
                     self._success = True
                     self._stage = "done"
                 else:
-                    self._error = "Failed to install update"
+                    self._error = error
                     self._stage = "error"
             except Exception as e:
                 self._error = str(e)
@@ -737,6 +653,7 @@ class SUB_OP_download_update(Operator):
                 UPDATE_STATUS = "idle"
                 wm.event_timer_remove(self._timer)
                 self.report({'INFO'}, "Update installed successfully. Restarting Blender...")
+                shutil.rmtree(os.path.dirname(self._download_path), ignore_errors=True)
                 bpy.app.timers.register(restart_blender_after_update, first_interval=1.0)
                 return {'FINISHED'}
             elif self._stage == "error":
@@ -758,54 +675,6 @@ class SUB_OP_download_update(Operator):
                 area.tag_redraw()
         return {'PASS_THROUGH'}
 
-    def _install_update(self, download_path, context):
-        """Internal method to install the downloaded update"""
-        global UPDATE_STATUS, LATEST_COMMIT_SHA
-        if not download_path or not os.path.exists(download_path):
-            self._error = "No downloaded update found"
-            return False
-        try:
-            # Get addon path
-            addon_path = get_addon_path()
-            # Extract update
-            temp_extract_dir = tempfile.mkdtemp()
-            with zipfile.ZipFile(download_path, 'r') as zip_ref:
-                zip_ref.extractall(temp_extract_dir)
-            # Find the extracted folder (should be smash-ultimate-blender-animation-workflow when downloading from branch)
-            extracted_contents = os.listdir(temp_extract_dir)
-            if len(extracted_contents) == 1:
-                extracted_folder = os.path.join(temp_extract_dir, extracted_contents[0])
-                # Remove current addon files (except protected files)
-                for item in os.listdir(addon_path):
-                    if not should_skip_file_or_dir(item):
-                        item_path = os.path.join(addon_path, item)
-                        try:
-                            if os.path.isdir(item_path):
-                                shutil.rmtree(item_path)
-                            else:
-                                os.remove(item_path)
-                        except Exception as e:
-                            print(f"Smash_ultimate_blender: Warning - couldn't remove {item}: {e}")
-                # Copy new files using safe copy method
-                copied_items, failed_items = safe_copy_tree(extracted_folder, addon_path, skip_existing=False)
-                if failed_items:
-                    print(f"Smash_ultimate_blender: Warning - {len(failed_items)} files failed to copy")
-                    for failed_file, error in failed_items:
-                        print(f"  {failed_file}: {error}")
-                # Save the new commit SHA since we successfully installed
-                if LATEST_COMMIT_SHA:
-                    save_current_commit_sha(LATEST_COMMIT_SHA)
-                # Clean up
-                shutil.rmtree(temp_extract_dir)
-                os.remove(download_path)
-                return True
-            else:
-                self._error = "Unexpected archive structure"
-                return False
-        except Exception as e:
-            self._error = f"Failed to install update: {str(e)}"
-            return False
-
 class SUB_OP_install_update(Operator):
     """Install an update that has already been downloaded."""
     bl_idname = "sub.install_update"
@@ -814,77 +683,20 @@ class SUB_OP_install_update(Operator):
     
     def execute(self, context):
         global UPDATE_STATUS
-        
+
         download_path = getattr(context.scene, 'sub_updater_download_path', None)
         if not download_path or not os.path.exists(download_path):
             self.report({'ERROR'}, "No downloaded update found")
             return {'CANCELLED'}
-        
+
         UPDATE_STATUS = "installing"
-        
-        try:
-            # Get addon path
-            addon_path = get_addon_path()
-            
-            # Extract update
-            temp_extract_dir = tempfile.mkdtemp()
-            with zipfile.ZipFile(download_path, 'r') as zip_ref:
-                zip_ref.extractall(temp_extract_dir)
-            
-            # Find the extracted folder (should be smash-ultimate-blender-animation-workflow when downloading from branch)
-            extracted_contents = os.listdir(temp_extract_dir)
-            if len(extracted_contents) == 1:
-                extracted_folder = os.path.join(temp_extract_dir, extracted_contents[0])
-                print(f"Smash_ultimate_blender: Found extracted folder: {extracted_contents[0]}")
-                
-                # Remove current addon files (except protected files)
-                for item in os.listdir(addon_path):
-                    if not should_skip_file_or_dir(item):
-                        item_path = os.path.join(addon_path, item)
-                        try:
-                            if os.path.isdir(item_path):
-                                shutil.rmtree(item_path)
-                            else:
-                                os.remove(item_path)
-                        except Exception as e:
-                            print(f"Smash_ultimate_blender: Warning - couldn't remove {item}: {e}")
-                
-                # Copy new files using safe copy method
-                copied_items, failed_items = safe_copy_tree(extracted_folder, addon_path, skip_existing=False)
-                
-                if failed_items:
-                    print(f"Smash_ultimate_blender: Warning - {len(failed_items)} files failed to copy")
-                    for failed_file, error in failed_items:
-                        print(f"  {failed_file}: {error}")
-                else:
-                    print(f"Smash_ultimate_blender: All files copied successfully!")
-                
-                print(f"Smash_ultimate_blender: Successfully copied {len(copied_items)} files")
-                
-                # Save the new commit SHA since we successfully installed
-                if LATEST_COMMIT_SHA:
-                    save_current_commit_sha(LATEST_COMMIT_SHA)
-                    print(f"Smash_ultimate_blender: Updated to commit {LATEST_COMMIT_SHA[:8]}")
-                
-                # Clean up
-                shutil.rmtree(temp_extract_dir)
-                os.remove(download_path)
-                
-                # Automatically restart Blender
-                self.report({'INFO'}, "Update installed successfully. Restarting Blender...")
-                
-                # Trigger restart using standalone function
-                bpy.app.timers.register(restart_blender_after_update, first_interval=1.0)
-                UPDATE_STATUS = "idle"  # Reset status since we're restarting
-                
-            else:
-                raise Exception("Unexpected archive structure")
-            
-        except Exception as e:
-            UPDATE_STATUS = "idle"
-            self.report({'ERROR'}, f"Failed to install update: {str(e)}")
+        error = install_update(download_path)
+        UPDATE_STATUS = "idle"
+        if error is not None:
+            self.report({'ERROR'}, f"Failed to install update: {error}")
             return {'CANCELLED'}
-        
+        self.report({'INFO'}, "Update installed successfully. Restarting Blender...")
+        bpy.app.timers.register(restart_blender_after_update, first_interval=1.0)
         return {'FINISHED'}
 
 class SUB_OP_restart_blender(Operator):
