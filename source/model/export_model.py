@@ -512,7 +512,7 @@ def weights_to_parent_bones(ssbh_mesh_data: ssbh_data_py.mesh_data.MeshData, ssb
             
 
 from ..export_progress import export_progress
-from ..progress import update_current as update_progress
+from ..progress import update_current as update_progress, within as progress_within
 
 
 @export_progress
@@ -605,7 +605,8 @@ def export_model(operator: bpy.types.Operator, context, directory, include_numdl
                     try:
                         materials = get_mesh_materials(operator, just_export_meshes)
                         from .material.texture.export_nutexb import export_nutexb_from_blender_materials
-                        export_nutexb_from_blender_materials(operator, materials, folder)
+                        with progress_within(0.45, 0.60):
+                            export_nutexb_from_blender_materials(operator, materials, folder)
                     except Exception as e:
                         operator.report({'ERROR'}, f'Texture exporting stopped early, error = {e} ; Traceback=\n{traceback.format_exc()}')
             if include_numshexb:

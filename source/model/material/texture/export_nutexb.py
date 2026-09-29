@@ -65,7 +65,7 @@ def export_nutexb_from_blender_materials(operator: bpy.types.Operator, materials
                 finally:
                     path.unlink(missing_ok=True)
                     completed += 1
-                    update_progress((45 + 15 * completed / max(1, len(images))) / 100, name)
+                    update_progress(completed / max(1, len(images)), name)
 
             for index, image in enumerate(sorted(images, key=lambda image: image.name)):
                 if len(pending) >= workers:
@@ -84,7 +84,7 @@ def export_nutexb_from_blender_materials(operator: bpy.types.Operator, materials
                         shutil.copyfile(source, nutexb_filepath)
                     operator.report({'INFO'}, f"Copied `{source.name}` through unchanged for `{image.name}`.")
                     completed += 1
-                    update_progress((45 + 15 * completed / max(1, len(images))) / 100, image.name)
+                    update_progress(completed / max(1, len(images)), image.name)
                     continue
 
                 temp_image_path = Path(staging) / f'{index}.png'
