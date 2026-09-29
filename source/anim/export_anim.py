@@ -288,7 +288,7 @@ class SUB_PT_export_anim(Panel):
         elif obj.type == 'ARMATURE' or obj.type == 'CAMERA':
             if obj.animation_data is None:
                 row.label(text=f'The selected {obj.type.lower()} has no animation data!', icon='ERROR')
-            elif obj.animation_data.action is None:
+            elif _export_action(obj) is None:
                 row.label(text=f'The selected {obj.type.lower()} has no action!', icon='ERROR')
             else:
                 ssp = context.scene.sub_scene_properties
@@ -296,6 +296,8 @@ class SUB_PT_export_anim(Panel):
                 
                 if obj.type == 'ARMATURE':
                     layout.prop(ssp, 'anim_include_raw_animation', text='Also Export Raw Animation')
+                from ..extras import data_layers
+                data_layers.draw_layers_section(layout, context, obj)
 
                 # Add collapsible batch export section
                 box = layout.box()
@@ -325,6 +327,9 @@ class SUB_PT_export_anim(Panel):
                     row = box.row(align=True)
                     row.operator(SUB_OP_select_all_actions.bl_idname, text="Select All")
                     row.operator(SUB_OP_deselect_all_actions.bl_idname, text="Deselect All")
+                    from ..extras import anim_layers_compat as layers
+                    if layers.anim_layers_enabled(obj):
+                        box.prop(ssp, 'anim_batch_apply_layers')
                     
                     # Batch export button
                     row = box.row()
@@ -633,7 +638,14 @@ class SUB_OP_batch_export_anim(AnimationExport, Operator):
         export_count = 0
         cancelled_at = None
         from ..progress import Progress
-        with Progress(context, total=total_count, label='Exporting animations', cancellable=True) as progress:
+        from contextlib import nullcontext
+        from ..extras import anim_layers_compat as layers, data_layers
+        layered = layers.anim_layers_enabled(obj)
+        apply_layers = bool(getattr(context.scene.sub_scene_properties, 'anim_batch_apply_layers', False))
+        nla = obj.animation_data is not None and layers.unmuted_track_count(obj.animation_data) > 0
+        # Layered objects get every NLA/AL field restored after the batch.
+        guard = layers.snapshot(obj, context) if (layered or nla) else nullcontext()
+        with Progress(context, total=total_count, label='Exporting animations', cancellable=True) as progress, guard:
             for index, item in enumerate(selected_actions):
                 if not item.export:
                     continue
@@ -644,13 +656,25 @@ class SUB_OP_batch_export_anim(AnimationExport, Operator):
                 progress.update(index, item.name)
 
                 action_name = item.name
-                # Set the action on the object
-                obj.animation_data.action = item.action
+                # Set the action on the object (the base layer with Animation Layers).
+                if layered:
+                    layers.set_layer_action(obj, 0, item.action)
+                    for track_index, track in enumerate(obj.animation_data.nla_tracks):
+                        if track_index > 0 and not apply_layers:
+                            track.mute = True
+                else:
+                    obj.animation_data.action = item.action
+                    if nla and not apply_layers:
+                        obj.animation_data.use_nla = False
 
                 # --- SAP Data Sync: Set the SAP action to match this animation ---
                 expected_sap_action_name = f"{obj.name} {action_name} SAP Data"
                 expected_sap_action = bpy.data.actions.get(expected_sap_action_name)
-                if expected_sap_action or obj.data.animation_data:
+                if layered and data_layers.managed(obj):
+                    data_layers.set_layer_data_action(obj, 0, expected_sap_action)
+                    if expected_sap_action is None:
+                        data_layers.set_base_muted(obj, True)
+                elif expected_sap_action or obj.data.animation_data:
                     # Clear a previous clip's SAP action when this clip has none.
                     # Ensure animation_data exists on the armature data
                     if obj.data.animation_data is None:
@@ -708,7 +732,9 @@ class SUB_OP_batch_export_anim(AnimationExport, Operator):
         ssp.anim_preset_force_override_translation = False
 
         # Restore original action and frame
-        if current_action:
+        if layered:
+            data_layers.sync(obj, force=True)
+        elif current_action and not nla:
             obj.animation_data.action = current_action
         context.scene.frame_set(current_frame)
         
@@ -945,13 +971,13 @@ class SUB_OP_anim_export(AnimationExport, Operator):
             return False
         if obj.animation_data is None:
             return False
-        if obj.animation_data.action is None:
+        if _export_action(obj) is None:
             return False
         return True
 
     def invoke(self, context: Context, _event):
         # Imported actions are already named *.nuanmb; do not add the suffix twice.
-        action_name = ensure_nuanmb_filename(context.active_object.animation_data.action.name)
+        action_name = ensure_nuanmb_filename(_export_action(context.active_object).name)
         safe_name = sanitize_filename(action_name)
         
         # Set filepath
@@ -1051,12 +1077,14 @@ class SUB_OP_anim_export(AnimationExport, Operator):
         # a second file on disk -- so a preflight that runs after it would
         # leave that file behind on a cancelled export.
         # Only the action being exported belongs in scope.
-        active_action = obj.animation_data.action if obj.animation_data is not None else None
+        from ..extras import anim_layers_compat as layers
+        if layers.needs_stack_eval(obj):
+            scope = layers.stack_actions(obj, contributing_only=True)
+        else:
+            active_action = obj.animation_data.action if obj.animation_data is not None else None
+            scope = [active_action] if active_action is not None else []
         from ..doctor import preflight
-        if not preflight(
-            context, self, 'ANIM',
-            actions=[active_action] if active_action is not None else [],
-        ):
+        if not preflight(context, self, 'ANIM', actions=scope):
             return {'CANCELLED'}
 
         # ...but only then capture the raw data, and still before the regular
@@ -1306,6 +1334,13 @@ def uv_transform_equality(a: ssbh_data_py.anim_data.UvTransform, b: ssbh_data_py
     if a.translate_v != b.translate_v:
         return False
     return True
+
+def _export_action(obj):
+    """The action an export is named after: the assigned one, or with NLA /
+    Animation Layers the base layer's."""
+    from ..extras.anim_layers_compat import base_action
+    return base_action(obj)
+
 
 def does_armature_data_have_fcurves(arma: bpy.types.Object) -> bool:
     if arma.data.animation_data is None:

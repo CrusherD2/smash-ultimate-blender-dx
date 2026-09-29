@@ -376,17 +376,26 @@ def _restore_anim(id_data, state):
         anim = id_data.animation_data_create()
     if anim.use_tweak_mode:
         anim.use_tweak_mode = False
-    by_name = {t['name']: t for t in state['tracks']}
-    for track in anim.nla_tracks:
-        saved = by_name.get(track.name)
-        if saved is None:
-            continue
+    # Match by position when the stack kept its shape (AL renames tracks after
+    # their actions), otherwise by name.
+    tracks = list(anim.nla_tracks)
+    if len(tracks) == len(state['tracks']):
+        pairs = list(zip(tracks, state['tracks']))
+    else:
+        by_name = {t['name']: t for t in state['tracks']}
+        pairs = [(t, by_name[t.name]) for t in tracks if t.name in by_name]
+    for track, saved in pairs:
+        if track.name != saved['name']:
+            track.name = saved['name']
         track.mute = saved['mute']
         track.lock = saved['lock']
         track.select = saved['select']
         for strip, s in zip(track.strips, saved['strips']):
+            if strip.name != s['name']:
+                strip.name = s['name']
             if strip.action != s['action']:
                 strip.action = s['action']
+                _set_timing(strip, s)
             _set_slot(strip, s['slot'])
             strip.blend_type = s['blend_type']
             strip.use_animated_influence = s['use_animated_influence']
@@ -394,9 +403,8 @@ def _restore_anim(id_data, state):
                 strip.influence = s['influence']
             strip.mute = s['mute']
             strip.select = s['select']
-    for track in anim.nla_tracks:
-        saved = by_name.get(track.name)
-        if saved is not None and saved['is_solo'] != track.is_solo:
+    for track, saved in pairs:
+        if saved['is_solo'] != track.is_solo:
             track.is_solo = saved['is_solo']
     anim.use_nla = state['use_nla']
     anim.action_blend_type = state['action_blend_type']
@@ -414,10 +422,23 @@ def _restore_anim(id_data, state):
         _set_slot(anim, state['slot'])
 
 
+def _set_timing(strip, timing):
+    """Reapply recorded strip timing (action range, scale, repeat, position)."""
+    strip.action_frame_start = timing['action_frame_start']
+    strip.action_frame_end = timing['action_frame_end']
+    strip.scale = timing['scale']
+    strip.repeat = timing['repeat']
+    if strip.frame_start != timing['frame_start']:
+        strip.frame_start_ui = timing['frame_start']
+    # AL writes frame_end directly (independent of the action range).
+    if 'frame_end' in timing and strip.frame_end != timing['frame_end']:
+        strip.frame_end = timing['frame_end']
+
+
 def _layer_state(obj):
     if getattr(obj, 'als', None) is None:
         return None
-    items = [{k: item.get(k) for k in ('mute', 'solo', 'lock')} | {'name': item.name}
+    items = [{k: item.get(k) for k in ('mute', 'solo', 'lock', 'action')} | {'name': item.get('name')}
              for item in obj.Anim_Layers]
     return {'turn_on': obj.als.get('turn_on'), 'layer_index': obj.als.get('layer_index'),
             'blend_type': obj.als.get('blend_type'), 'items': items}
@@ -433,7 +454,7 @@ def _restore_layer_state(obj, state):
         else:
             obj.als[key] = state[key]
     for item, saved in zip(obj.Anim_Layers, state['items']):
-        for key in ('mute', 'solo', 'lock'):
+        for key in ('mute', 'solo', 'lock', 'action', 'name'):
             if saved[key] is None:
                 if key in item:
                     del item[key]
@@ -502,15 +523,24 @@ def set_layer_action(obj, index, action, *, id_data=None, rename=None):
         if tweak:
             anim.use_tweak_mode = False
         track = anim.nla_tracks[index]
+        # AL fits layers without a custom range to the scene (frame N plays at
+        # frame N); keep that timing, or AL asks to switch to a custom range.
+        keep_timing = (owner is obj and anim_layers_enabled(obj) and index < len(obj.Anim_Layers)
+                       and not obj.Anim_Layers[index].get('custom_frame_range', False))
         if len(track.strips):
             strip = track.strips[0]
+            timing = {k: getattr(strip, k) for k in ('action_frame_start', 'action_frame_end',
+                                                     'scale', 'repeat', 'frame_start', 'frame_end')}
             offset = strip.frame_start - strip.action_frame_start
             strip.action = action
         else:
             strip = track.strips.new(action.name, int(action.frame_range[0]), action)
-            offset = 0.0
+            timing, offset, keep_timing = None, 0.0, False
         if action is not None:
-            _sync_strip_to_action(strip, action, offset)
+            if keep_timing:
+                _set_timing(strip, timing)
+            else:
+                _sync_strip_to_action(strip, action, offset)
             _set_slot(strip, ensure_action_slot(action, owner))
         if owner is obj and anim_layers_enabled(obj) and index < len(obj.Anim_Layers):
             item = obj.Anim_Layers[index]
@@ -557,7 +587,7 @@ def draw_layers_entry(layout, obj):
     """Smash-panel entry for AL: a popover with AL's own layer list."""
     info = detect()
     if info is None:
-        return False
+        return None
     box = layout.box()
     row = box.row(align=True)
     if panel_id():
@@ -569,7 +599,7 @@ def draw_layers_entry(layout, obj):
     message = untested_message(info)
     if message:
         box.label(text=message, icon='ERROR')
-    return True
+    return box
 
 
 # --------------------------------------------------------------------------

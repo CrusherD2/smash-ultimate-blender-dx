@@ -56,3 +56,10 @@ These fail identically on the original commit `8813339`, with the same benchmark
 - **AL strips use animated influence with an empty F-curve.** An empty curve falls back to the static `influence`, but sampling it with `evaluate()` returns 0. Both cases are handled, or keys can't be inserted ("Due to the NLA stack setup") and visibility never overrides.
 - **Data tweak mode is entered through RNA,** which does not set NLA upper-stack evaluation. While you edit a lower layer, the viewport doesn't show material/visibility from the data layers above it. Export always evaluates the full stack.
 - **The exporter writes a constant visibility track as a single value.** Tests expand it before comparing.
+
+## Import, switcher, batch export, UI (group 5)
+
+- **The import target is a scene setting.** `sub_scene_properties.anim_import_layer_target` is used by every import operator, rather than a property on each operator. `import_animation_file` is the single choke point, wrapped in `data_layers.layered_import`.
+- **AL's frame range.** AL fits non-custom layers to `0 … scene end + 10` and writes `strip.frame_end` directly. Changing a strip's range makes AL's handler open a "custom frame range" dialog (which errors headless). So `set_layer_action` keeps the layer's existing timing, including `frame_end`, and only fits to the action range for custom-range or non-AL strips.
+- **AL renames layers and tracks after their actions** (auto-rename), so `snapshot` restores tracks by position when the stack kept its shape, and restores AL item names and actions too.
+- **The switcher's rest-pose reset timer skips layered armatures.** With NLA on, bones animated only by other layers would otherwise snap to rest.
