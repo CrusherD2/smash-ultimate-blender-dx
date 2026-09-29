@@ -34,6 +34,8 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Model export is about 15% faster: it no longer profiles itself unless "Print debug timing stats" is on
 - Creating swing chains and collision shapes no longer freezes Blender for seconds while it saves their names to ParamLabels.csv
 - The add-on can be disabled and enabled again without restarting Blender
+- Model export puts your scene back as it was: hidden meshes stay hidden, Pose Position and the selection are restored, even if the export fails partway
+- Model export never leaves a mix of new and old .numshb / .numdlb / .numatb files: if one can't be made or saved, the previous set is kept and the error says why
 
 ## 4.8.0 - 2026-09-23
 - Drag and drop Smash files onto the 3D Viewport or Outliner to import them: model files, animations (.nuanmb/.rawanim), swing.prc, stage lighting and .shpcanim. A single drop can mix types, and animations and swing.prc go onto the model that was just imported. Also under File > Import > Smash Ultimate
