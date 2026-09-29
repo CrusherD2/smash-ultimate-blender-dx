@@ -464,7 +464,7 @@ def _route_tweak(obj, data, uids, active):
         for strip in track.strips:
             strip.select = track == target
     anim.nla_tracks.active = target
-    anim.use_tweak_mode = True
+    compat.enter_tweak(anim)
 
 
 def _disable(data):
@@ -601,6 +601,32 @@ def draw_layers_section(layout, context, obj, *, import_target=False, batch=Fals
         row.prop(ssp, 'anim_import_layer_target', expand=True)
     if batch:
         box.prop(ssp, 'anim_batch_apply_layers')
+
+
+def out_of_sync_reasons(obj):
+    """Why obj's data layers no longer mirror its AL layers ([] when they do)."""
+    data = data_block(obj)
+    if data is None or not compat.anim_layers_enabled(obj) or not managed(obj):
+        return []
+    mains = [t for t in tagged_tracks(data) if not is_vis_track(t)]
+    items = list(obj.Anim_Layers)
+    reasons = []
+    if len(mains) != len(items):
+        reasons.append(f'{len(items)} layers but {len(mains)} data layers')
+        return reasons
+    if [track_uid(t) for t in mains] != [item.get(UID_KEY) for item in items]:
+        reasons.append('layers were added, removed or reordered')
+    obj_tracks = obj.animation_data.nla_tracks
+    for index, (track, item) in enumerate(zip(mains, items)):
+        if _layer_name_of(track) != item.name:
+            reasons.append(f'layer {index} was renamed to "{item.name}"')
+        if index < len(obj_tracks):
+            source = obj_tracks[index]
+            if track.mute != source.mute:
+                reasons.append(f'layer "{item.name}" mute differs')
+            if len(track.strips) and len(source.strips) and                     track.strips[0].blend_type != source.strips[0].blend_type:
+                reasons.append(f'layer "{item.name}" blend type differs')
+    return reasons
 
 
 def in_sync(obj):

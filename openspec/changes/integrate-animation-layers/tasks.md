@@ -39,16 +39,16 @@
 
 ## 6. Layer-aware pose tools
 
-- [ ] 6.1 Implement `write_pose_to_active_layer` (absolute keys for base/Replace; Add, Subtract and Combine offsets computed against the stack below the active layer; a warning when layers above animate the same bones). Verify: plain-NLA tests for each blend type check that the combined pose equals the target within tolerance and that the blend type is unchanged
-- [ ] 6.2 Migrate `idle_pose_library`, `mirror_animation` and `reset_animation`. Verify: an idle pose on an Add layer yields the target combined pose with the layer still Add
-- [ ] 6.3 Migrate the IK paths: `apply_ik_animation`, `fk_to_ik`, `bulk_ik`, `ik_channels` bake and match, `component_matching`, `component_workflow`, `rig_export`. Verify: the existing IK tests pass, and a new three-layer IK bake reproduces the combined motion with the other layers' actions unchanged
-- [ ] 6.4 Remove `bind_driving_action_for_bake` once nothing calls it. Verify: `grep` finds no callers and the full `tests/run_blender_test.py` suite passes
+- [x] 6.1 Implement `write_pose_to_active_layer` (absolute keys for base/Replace; Add, Subtract and Combine offsets computed against the stack below the active layer; a warning when layers above animate the same bones). Verify: plain-NLA tests for each blend type check that the combined pose equals the target within tolerance and that the blend type is unchanged
+- [x] 6.2 Migrate `idle_pose_library`, `mirror_animation` and `reset_animation`. Verify: an idle pose on an Add layer yields the target combined pose with the layer still Add
+- [x] 6.3 Migrate the IK paths: `apply_ik_animation`, `fk_to_ik`, `bulk_ik`, `ik_channels` bake and match, `component_matching`, `component_workflow`, `rig_export`. Verify: the existing IK tests pass, and a new three-layer IK bake reproduces the combined motion with the other layers' actions unchanged
+- [x] 6.4 Remove `bind_driving_action_for_bake` once nothing calls it. Verify: `grep` finds no callers and the full `tests/run_blender_test.py` suite passes
 
 ## 7. Export Doctor
 
-- [ ] 7.1 Add the `anim_layers_combined` (Info), `anim_layer_range` (Warning) and `anim_data_layers_sync` (Warning, with a safe sync fixer) checks. Verify: doctor tests trigger each check on a fixture, and "Fix Safe Issues" clears the sync warning
+- [x] 7.1 Add the `anim_layers_combined` (Info), `anim_layer_range` (Warning) and `anim_data_layers_sync` (Warning, with a safe sync fixer) checks. Verify: doctor tests trigger each check on a fixture, and "Fix Safe Issues" clears the sync warning
 
 ## 8. Docs and release
 
-- [ ] 8.1 Update the README "Animation Layers" section (supported versions, data layers, override semantics, the batch option) and add CHANGELOG entries, including the behavior change for unmuted NLA tracks. Verify: `tests/test_changelog.py` passes
+- [x] 8.1 Update the README "Animation Layers" section (supported versions, data layers, override semantics, the batch option) and add CHANGELOG entries, including the behavior change for unmuted NLA tracks. Verify: `tests/test_changelog.py` passes
 - [ ] 8.2 Manual check in the interactive Blender (sync the install copy first): layer a vanilla motion plus a material tweak plus a camera shake, export, and load in-game or in ssbh_editor. Verify: the result matches the viewport and notes are added to `docs/dev/anim-layers-notes.md`

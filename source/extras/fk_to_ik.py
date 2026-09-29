@@ -896,7 +896,7 @@ class SUB_OP_fk_to_ik_transfer(bpy.types.Operator):
             badge.__enter__()
 
             try:
-                with anim_layers_compat.bind_driving_action_for_bake(armature_object, context):
+                with anim_layers_compat.layer_edit_session(armature_object, context):
                     for frame_num in range(start_frame, end_frame + 1):
                         badge.update(frame_num - start_frame, f'Frame {frame_num}')
 
@@ -940,7 +940,7 @@ class SUB_OP_fk_to_ik_transfer(bpy.types.Operator):
                 return {'CANCELLED'}
         else:
             self._collect_keys = False
-            with anim_layers_compat.bind_driving_action_for_bake(armature_object, context):
+            with anim_layers_compat.layer_edit_session(armature_object, context):
                 try:
                     context.scene.frame_set(context.scene.frame_current)
                 except Exception:

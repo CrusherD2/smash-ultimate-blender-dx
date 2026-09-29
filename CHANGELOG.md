@@ -11,6 +11,14 @@ the "What's New" popup shows them once after the update installs. Sections
 that aren't headed by a version number (like "Unreleased") are never shown.
 
 ## Unreleased
+- Works with the Animation Layers add-on (if you own it): exported animations combine every unmuted layer, so the file matches the viewport, including material, visibility and camera animation
+- Layered animation no longer exports just the layer you're editing, and IK/rig edits are protected from the Animation Layers crash again (the old integration relied on functions the released add-on doesn't have)
+- Material/visibility tracks and camera lens values get layers that follow Animation Layers; visibility on an upper layer overrides the layers below
+- Importing an animation with layers on replaces the base layer or adds a new layer, instead of switching Animation Layers off; scrolling through animations keeps your layers
+- Batch export with layers on exports each action on its own, or combined with your other layers when "Apply Other Layers" is ticked
+- Idle poses, IK bakes/matches, Bulk IK and component matching key the active layer so the result shows through Add/Combine layers; the layer's blend mode is no longer switched to Replace
+- Export Doctor lists the layers being combined, warns about layers that don't cover the exported frames, and can re-sync material/visibility layers
+- Behavior change: animation export now includes unmuted NLA tracks, since that's what the viewport shows. Mute reference tracks you don't want exported
 - Model export can now write a flip.prc: select the vanilla flip.prc (next to update.prc) and custom bones, FLIP meshes and left/right materials are added with the right flip axes, so the fighter mirrors properly when facing left. Swing bones are only included when "Include Swing Bones" is ticked
 - New Loop & Transition Lab panel: rates how well a loop joins up, colors the worst bones in the viewport, flags visibility and material jumps at the loop point, and can fix the ends and match tangents
 - Preview a loop repeated several times, or an A → B transition blended the way the game does it (or as a hard cut); exiting the preview restores your animation

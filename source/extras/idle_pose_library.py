@@ -63,6 +63,14 @@ def refresh_idle_poses(ssp):
 
 def apply_pose_with_options(context, pose_data_str, include_trans=True, mirrored=False, rotate_180=False, ik_enabled=False):
     """Apply pose data with the specified options"""
+    # Animation Layers' depsgraph handler re-syncs the NLA during the per-bone
+    # updates below, which re-evaluates the animation over the pose being set.
+    from . import anim_layers_compat
+    with anim_layers_compat.paused():
+        return _apply_pose_with_options(context, pose_data_str, include_trans, mirrored, rotate_180, ik_enabled)
+
+
+def _apply_pose_with_options(context, pose_data_str, include_trans=True, mirrored=False, rotate_180=False, ik_enabled=False):
     armature = context.active_object
     current_frame = context.scene.frame_current
     
@@ -112,20 +120,36 @@ def apply_pose_with_options(context, pose_data_str, include_trans=True, mirrored
             context.view_layer.update()
         
         bones_to_key = list(bone_to_node_data.keys())
+        additive_note = ""
 
         keyframed_count = 0
-        for bone in bones_to_key:
-            bone.keyframe_insert(data_path="location", frame=current_frame, group=bone.name)
-            
-            if bone.rotation_mode == 'QUATERNION':
-                bone.keyframe_insert(data_path="rotation_quaternion", frame=current_frame, group=bone.name)
-            else:
-                bone.keyframe_insert(data_path="rotation_euler", frame=current_frame, group=bone.name)
-            
-            bone.keyframe_insert(data_path="scale", frame=current_frame, group=bone.name)
-            keyframed_count += 1
+        from . import anim_layers_compat
+        if anim_layers_compat.anim_layers_enabled(armature):
+            # Key the active layer so the layers up to it combine to this pose
+            # (offsets on Add/Combine layers); the blend type is left alone.
+            values = {}
+            for bone in bones_to_key:
+                rotation = 'rotation_quaternion' if bone.rotation_mode == 'QUATERNION' else 'rotation_euler'
+                for prop in ('location', rotation, 'scale'):
+                    values[f'{bone.path_from_id()}.{prop}'] = dict(enumerate(getattr(bone, prop)))
+                keyframed_count += 1
+            conflicts = anim_layers_compat.write_pose_to_active_layer(
+                context, armature, {current_frame: values},
+                group_for=lambda path: path.split('"')[1])
+            if conflicts:
+                additive_note = f" (layers above override it: {', '.join(conflicts)})"
+        else:
+            for bone in bones_to_key:
+                bone.keyframe_insert(data_path="location", frame=current_frame, group=bone.name)
+
+                if bone.rotation_mode == 'QUATERNION':
+                    bone.keyframe_insert(data_path="rotation_quaternion", frame=current_frame, group=bone.name)
+                else:
+                    bone.keyframe_insert(data_path="rotation_euler", frame=current_frame, group=bone.name)
+
+                bone.keyframe_insert(data_path="scale", frame=current_frame, group=bone.name)
+                keyframed_count += 1
         
-        additive_note = ""
         
         # Update the view and ensure pose is fully applied before mirroring
         context.view_layer.update()

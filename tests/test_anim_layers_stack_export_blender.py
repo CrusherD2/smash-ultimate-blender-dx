@@ -217,6 +217,15 @@ with tempfile.TemporaryDirectory() as folder:
     close(list(fovs), expected, 'camera lens layered', 1e-3)
     assert cam.animation_data.action is None and cam.animation_data.use_nla
 
+# Object-level keys on an upper layer are reported, not silently dropped.
+arma.animation_data.use_tweak_mode = False
+obj_layer = add_layer(arma, 'object keys', 'ADD', lambda a: [a.keyframe_insert('location', frame=f) for f in (1, 10)])
+report = F.reporter()
+with tempfile.TemporaryDirectory() as folder:
+    export.export_model_anim_fast(bpy.context, report, arma, str(Path(folder) / 'o.nuanmb'), True, False, False, 1, 10)
+assert any('Object Mode' in message for _, message in report.messages), report.messages
+obj_layer.mute = True
+
 # 3.1: when the stack path is taken.
 compat = importlib.import_module(MODULE + '.source.extras.anim_layers_compat')
 plain = bpy.data.objects.new('plain', None)

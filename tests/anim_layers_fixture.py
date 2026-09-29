@@ -108,7 +108,9 @@ def build_camera(name='LayerCam'):
 def reporter():
     from types import SimpleNamespace
     messages = []
-    return SimpleNamespace(report=lambda kind, message: messages.append((kind, message)), messages=messages)
+    def report(type=None, message='', **_):
+        messages.append((type, message))
+    return SimpleNamespace(report=report, messages=messages)
 
 
 def read_anim(path):

@@ -183,6 +183,18 @@ def unmuted_track_count(anim_data):
     return sum(1 for t in tracks if not t.mute and len(t.strips))
 
 
+def upper_layer_actions(obj):
+    """Actions playing on AL layers above the base: edits, not motions."""
+    if not anim_layers_enabled(obj):
+        return set()
+    found = set()
+    for index in range(1, len(obj.animation_data.nla_tracks)):
+        strip = layer_strip(obj, index)
+        if strip is not None and strip.action is not None:
+            found.add(strip.action)
+    return found
+
+
 def needs_stack_eval(id_data):
     """True when what Blender shows for id_data is more than its assigned action.
 
@@ -415,7 +427,7 @@ def _restore_anim(id_data, state):
     if state['tweak']:
         if anim.action is not None:
             anim.action = None
-        anim.use_tweak_mode = True
+        enter_tweak(anim)
     else:
         if anim.action != state['action']:
             anim.action = state['action']
@@ -433,6 +445,25 @@ def _set_timing(strip, timing):
     # AL writes frame_end directly (independent of the action range).
     if 'frame_end' in timing and strip.frame_end != timing['frame_end']:
         strip.frame_end = timing['frame_end']
+
+
+def enter_tweak(anim):
+    """Enter NLA tweak mode through RNA and point the animation data's slot at
+    the tweaked strip's. RNA leaves the previous action's slot assigned, which
+    AL's handler then copies onto the strip (and Blender rejects)."""
+    anim.use_tweak_mode = True
+    if not anim.use_tweak_mode or not hasattr(anim, 'action_slot'):
+        return
+    track = anim.nla_tracks.active
+    strip = None
+    if track is not None:
+        strip = next((s for s in track.strips if s.select), None) or (track.strips[0] if len(track.strips) else None)
+    slot = getattr(strip, 'action_slot', None) if strip is not None else None
+    if slot is not None and anim.action_slot != slot:
+        try:
+            anim.action_slot = slot
+        except (AttributeError, TypeError, RuntimeError):
+            pass
 
 
 def _layer_state(obj):
@@ -553,7 +584,7 @@ def set_layer_action(obj, index, action, *, id_data=None, rename=None):
         if tweak:
             if anim.action is not None:
                 anim.action = None
-            anim.use_tweak_mode = True
+            enter_tweak(anim)
     return strip
 
 
@@ -603,7 +634,284 @@ def draw_layers_entry(layout, obj):
 
 
 # --------------------------------------------------------------------------
-# Legacy helpers, replaced by later groups of the change
+# Editing layered animation with single-action tools
+# --------------------------------------------------------------------------
+
+def _split_path(path):
+    """('pose.bones["A"]', 'location') or ('pose.bones["A"]', '["prop"]')."""
+    if path.endswith('"]'):
+        bracket = path.rfind('["')
+        if bracket > path.rfind('.'):
+            return path[:bracket], path[bracket:]
+    dot = path.rfind('.')
+    return (path[:dot], path[dot + 1:]) if dot >= 0 else ('', path)
+
+
+def _resolve(id_data, path):
+    try:
+        return id_data.path_resolve(path)
+    except ValueError:
+        return None
+
+
+def _set_path(id_data, path, values):
+    """Write ``values`` ({index: value}, index -1 for scalars) to an RNA path."""
+    owner_path, attr = _split_path(path)
+    owner = id_data.path_resolve(owner_path) if owner_path else id_data
+    if attr.startswith('["'):
+        key = attr[2:-2]
+        current = owner[key]
+        if hasattr(current, '__len__') and not isinstance(current, str):
+            array = list(current)
+            for index, value in values.items():
+                array[index] = value
+            owner[key] = array
+        else:
+            owner[key] = values.get(-1, values.get(0))
+        return
+    current = getattr(owner, attr)
+    if hasattr(current, '__len__') and not isinstance(current, str):
+        array = list(current)
+        for index, value in values.items():
+            array[index] = type(array[index])(value) if isinstance(array[index], bool) else value
+        setattr(owner, attr, array)
+    else:
+        value = values.get(-1, values.get(0))
+        setattr(owner, attr, type(current)(value) if isinstance(current, (bool, int)) else value)
+
+
+def _channel_keys(action, id_type):
+    from ..anim.fcurve_compat import get_all_action_fcurves
+    keys = {}
+    for fc in get_all_action_fcurves(action, id_type):
+        keys[(fc.data_path, fc.array_index)] = [tuple(k.co) for k in fc.keyframe_points]
+    return keys
+
+
+def upper_layer_conflicts(obj, data_paths):
+    """Names of unmuted layers above the active one animating any of data_paths."""
+    if not anim_layers_enabled(obj):
+        return []
+    from ..anim.fcurve_compat import get_all_action_fcurves
+    wanted = set(data_paths)
+    names = []
+    tracks = obj.animation_data.nla_tracks
+    for index in range(active_index(obj) + 1, len(tracks)):
+        track = tracks[index]
+        strip = track.strips[0] if len(track.strips) else None
+        if track.mute or strip is None or strip.mute or strip.action is None:
+            continue
+        if any(fc.data_path in wanted for fc in get_all_action_fcurves(strip.action, 'OBJECT')):
+            names.append(track.name)
+    return names
+
+
+@contextmanager
+def _active_layer_tweak(obj):
+    """Tweak mode on the active AL layer for the with-block (Blender then
+    remaps inserted keys through the NLA stack), restored afterwards."""
+    anim = obj.animation_data
+    was = anim.use_tweak_mode
+    index = active_index(obj)
+    target = anim.nla_tracks[index]
+    # AL ties an item's lock to tweak mode: its handler leaves tweak mode while
+    # the active item is locked. Unlock it for the block, as AL's UI does.
+    item = obj.Anim_Layers[index]
+    lock = item.get('lock')
+    item['lock'] = False
+    if not was or anim.nla_tracks.active != target:
+        if anim.use_tweak_mode:
+            anim.use_tweak_mode = False
+        for track in anim.nla_tracks:
+            track.select = track == target
+            for strip in track.strips:
+                strip.select = track == target
+        anim.nla_tracks.active = target
+        if anim.action is not None:
+            anim.action = None
+        anim.use_nla = True
+        enter_tweak(anim)
+    try:
+        yield
+    finally:
+        if not was and anim.use_tweak_mode:
+            anim.use_tweak_mode = False
+        if lock is None:
+            item.pop('lock', None)
+        elif not anim.use_tweak_mode:
+            item['lock'] = lock
+
+
+def write_pose_to_active_layer(context, obj, frame_values, group_for=None):
+    """Key absolute values into the active AL layer so the layers up to and
+    including it combine to exactly those values.
+
+    ``frame_values`` is {frame: {data_path: {index: value}}} (index -1 for
+    scalars). Replace layers receive the values as they are; Add, Subtract
+    and Combine layers receive offsets, solved by Blender's own NLA keyframe
+    remapping (keys inserted in tweak mode on that layer). The layer's blend
+    type is never changed. Returns the names of unmuted layers above the
+    active one that animate the same channels (their result will differ).
+    """
+    if not frame_values:
+        return []
+    scene = context.scene
+    frame = (scene.frame_current, scene.frame_subframe)
+    paths = {path for values in frame_values.values() for path in values}
+    with paused(scene), _active_layer_tweak(obj):
+        for number in sorted(frame_values):
+            scene.frame_set(int(number))
+            for path, values in frame_values[number].items():
+                _set_path(obj, path, values)
+            for path in frame_values[number]:
+                group = group_for(path) if group_for else ''
+                if group:
+                    obj.keyframe_insert(path, frame=number, group=group)
+                else:
+                    obj.keyframe_insert(path, frame=number)
+    scene.frame_set(frame[0], subframe=frame[1])
+    conflicts = upper_layer_conflicts(obj, paths)
+    if conflicts:
+        print(f'[Smash Ultimate] Layers above the active one also animate these channels, '
+              f'so the final pose will differ: {", ".join(conflicts)}')
+    return conflicts
+
+
+def _bone_group(path):
+    if path.startswith('pose.bones["'):
+        return path.split('"')[1]
+    return ''
+
+
+@contextmanager
+def layer_edit_session(obj, context=None, frame_range=None):
+    """Let a single-action tool edit a layered animation.
+
+    Without layers this binds the action that drives the viewport and turns
+    NLA off for keying (the tools' usual environment). With Animation Layers
+    on, the evaluated stack is flattened into a temporary action the tool
+    reads and keys as usual; afterwards every channel it changed is written
+    back into the active layer with ``write_pose_to_active_layer``, and the
+    temporary action is removed. Other layers are never modified.
+    """
+    context = context or bpy.context
+    if not anim_layers_enabled(obj):
+        with _bind_plain(obj, context) as action:
+            yield action
+        return
+    from ..anim.fcurve_compat import get_all_action_fcurves, new_fcurve
+    from ..blender_compat import assign_action, ensure_action_slot
+    scene = context.scene
+    start, end = frame_range or (scene.frame_start, scene.frame_end)
+    start, end = int(start), int(end)
+    base = base_action(obj)
+    flat = bpy.data.actions.new(f'{base.name if base else obj.name} Layer Edit')
+    ensure_action_slot(flat, obj)
+    changes = {}
+    try:
+        with snapshot(obj, context, include_data=False):
+            channels = {}
+            with stack_live((obj,)):
+                for action in stack_actions(obj, contributing_only=True):
+                    for fc in get_all_action_fcurves(action, 'OBJECT'):
+                        if _resolve(obj, fc.data_path) is not None:
+                            group = fc.group.name if fc.group else _bone_group(fc.data_path)
+                            channels.setdefault((fc.data_path, fc.array_index), group)
+                samples = {key: [] for key in channels}
+                for number in range(start, end + 1):
+                    scene.frame_set(number)
+                    for (path, index), values in samples.items():
+                        value = _resolve(obj, path)
+                        if hasattr(value, '__len__') and not isinstance(value, str):
+                            value = value[index] if index < len(value) else None
+                        if value is not None:
+                            values.append((float(number), float(value)))
+            for (path, index), values in samples.items():
+                fc = new_fcurve(flat, path, index, channels[(path, index)], id_type='OBJECT')
+                fc.keyframe_points.add(len(values))
+                for point, co in zip(fc.keyframe_points, values):
+                    point.co = co
+                    point.interpolation = 'LINEAR'
+                fc.update()
+            anim = obj.animation_data
+            anim.use_nla = False
+            assign_action(anim, flat)
+            before = _channel_keys(flat, 'OBJECT')
+            yield flat
+            after = _channel_keys(flat, 'OBJECT')
+            curves = {(fc.data_path, fc.array_index): fc for fc in get_all_action_fcurves(flat, 'OBJECT')}
+            # A changed channel is written back on every frame it is keyed: an
+            # offset layer keyed only where the tool changed values would
+            # extrapolate those offsets over the frames it left alone.
+            changed_paths = {}
+            for key, keys in after.items():
+                old = dict(before.get(key, ()))
+                if any(f not in old or abs(old[f] - v) > 1e-6 for f, v in keys):
+                    changed_paths.setdefault(key[0], set())
+            for key, keys in after.items():
+                if key[0] in changed_paths:
+                    changed_paths[key[0]].update(f for f, _ in keys)
+            for path, frames in changed_paths.items():
+                indices = [k[1] for k in curves if k[0] == path]
+                for number in frames:
+                    values = {index: curves[(path, index)].evaluate(number) for index in indices}
+                    value = _resolve(obj, path)
+                    if not (hasattr(value, '__len__') and not isinstance(value, str)):
+                        values = {-1: values.get(0, next(iter(values.values())))}
+                    changes.setdefault(number, {})[path] = values
+        # Snapshot restored: AL is back on the active layer; write the edits.
+        write_pose_to_active_layer(context, obj, changes, group_for=_bone_group)
+    finally:
+        try:
+            bpy.data.actions.remove(flat)
+        except ReferenceError:
+            pass
+
+
+@contextmanager
+def _bind_plain(obj, context=None):
+    """Bind the action that drives the viewport and turn NLA off for keying."""
+    from ..blender_compat import assign_action
+
+    anim = getattr(obj, "animation_data", None) if obj is not None else None
+    if anim is None:
+        yield None
+        return
+    target_action, target_slot = viewport_driving_action(obj)
+    prev_use_nla = anim.use_nla
+    if target_action is not None and anim.action != target_action:
+        assign_action(anim, target_action)
+        _set_slot(anim, target_slot)
+    anim.use_nla = False
+    try:
+        yield anim.action
+    finally:
+        anim.use_nla = prev_use_nla
+
+
+@contextmanager
+def plain_action_mode(obj, context=None):
+    """For tools that transform whole actions (mirror, reset): AL paused, NLA
+    off, no tweak mode and the active layer's action assigned for the
+    with-block; everything restored after."""
+    if not anim_layers_enabled(obj):
+        yield
+        return
+    from ..blender_compat import assign_action
+    active, slot = viewport_driving_action(obj)
+    with snapshot(obj, context, include_data=False):
+        anim = obj.animation_data
+        if anim.use_tweak_mode:
+            anim.use_tweak_mode = False
+        anim.use_nla = False
+        # The tool's "current action" is the active layer's.
+        assign_action(anim, active)
+        _set_slot(anim, slot)
+        yield
+
+
+# --------------------------------------------------------------------------
+# Viewport action lookup
 # --------------------------------------------------------------------------
 
 def viewport_driving_action(obj):
@@ -634,34 +942,3 @@ def viewport_driving_action(obj):
         if strip.action is not None:
             return strip.action, getattr(strip, "action_slot", None)
     return None, None
-
-
-@contextmanager
-def bind_driving_action_for_bake(obj, context=None):
-    """Bind the active layer's action for keying while NLA is off.
-
-    Keys go into the action the active layer plays. AL itself stays on: it is
-    paused and everything is restored by ``snapshot``.
-    """
-    from ..blender_compat import assign_action
-
-    if obj is None or getattr(obj, "animation_data", None) is None:
-        yield None
-        return
-    target_action, target_slot = viewport_driving_action(obj)
-    layered = anim_layers_enabled(obj)
-    guard = snapshot(obj, context, include_data=False) if layered else nullcontext()
-    with guard:
-        anim = obj.animation_data
-        if layered and anim.use_tweak_mode:
-            anim.use_tweak_mode = False
-        prev_use_nla = anim.use_nla
-        if target_action is not None and anim.action != target_action:
-            assign_action(anim, target_action)
-            _set_slot(anim, target_slot)
-        anim.use_nla = False
-        try:
-            yield anim.action
-        finally:
-            if not layered:
-                anim.use_nla = prev_use_nla

@@ -25,11 +25,17 @@ With Animation Layers on, the Smash animation switcher SHALL change the base lay
 - **THEN** the base layer shows the new animation, the other layers are kept, and Animation Layers is still on
 
 ### Requirement: Pose-computing tools respect the active layer
-Tools that compute absolute poses (IK bake, FK→IK, idle poses, mirror, reset) SHALL do one of the following:
+Tools that compute absolute poses (IK bake and match, FK→IK, Bulk IK, component matching, idle poses) SHALL do one of the following:
 - write absolute keys when the active layer is the base or a Replace layer, or
 - when the active layer is Add, Subtract or Combine, write offsets such that the layers up to and including the active one combine to the computed pose.
 
 They SHALL NOT change the active layer's blend type. If unmuted layers above the active one animate the same bones, the tool SHALL warn that the final viewport pose will differ.
+
+Tools that transform whole actions (Mirror All, Reset Bone Locations) SHALL transform each action in place and SHALL leave Animation Layers on, with the layer stack, blend types and tweak state as they were.
+
+#### Scenario: Mirror all with layers
+- **WHEN** the user runs Mirror All Loaded Animations on an armature with Animation Layers on
+- **THEN** afterwards Animation Layers is still on and every layer keeps its action, blend type and mute state
 
 #### Scenario: Idle pose on an Add layer
 - **WHEN** the user applies an idle pose while an Add layer is active and no layers above it animate the posed bones

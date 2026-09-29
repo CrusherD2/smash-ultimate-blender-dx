@@ -462,7 +462,7 @@ class SUB_OP_bulk_ik_bake_all(bpy.types.Operator):
         processed = 0
         removed_fcurves_total = 0
         try:
-            with anim_layers_compat.bind_driving_action_for_bake(armature_object, context):
+            with anim_layers_compat.layer_edit_session(armature_object, context):
                 for action_index, action in enumerate(actions):
                     if badge.cancel_requested:
                         cancelled_at = action_index
