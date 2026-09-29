@@ -152,7 +152,14 @@ Setup details: [Model workflow folders](docs/model-workflow-folders.md).
 - **Independent toe articulation** — multi-joint feet also get `ToeBendIKL/R`. Rotate this control to bend the foot relative to the first toe joint while the toe chain remains stationary; combine it with `FootRollIK` for heel lift. Zero bend preserves the existing roll. Single-toe feet need no extra control. Matching, keying, and Bake & Remove include the new control.
 - **Mirror Animation** — space, Smash Y Anim Flip, custom extra bones, **Mirror All Loaded Animations**. Newly imported actions rebuild their Smash pose cache from the source `.nuanmb` when first needed; if the source has moved, mirroring falls back to the armature-derived pose path
 - **Misc Anim Stuff** (collapsible) — Transfer Hip Animation to Trans, Reset Bone Locations, Ground Character, Invert Positive and Negative, Remove Animation from Swing Bones, **GIF or Photo** (also on the Action Editor header)
-- **Animation Layers** — when the Animation Layers addon is installed, its UI is embedded in a collapsible section here, and layer handlers are paused around rig edits that would otherwise crash Blender
+- **Animation Layers** — works with the Animation Layers add-on if you own it (tested with 2.2.10; it is never bundled or modified). Its layer list opens from the Animation Layers entry in this panel and in the animation import/export panels, for armatures and cameras. Everything else below also works with plain NLA tracks
+  - **Export combines the layers.** `.nuanmb` export (bones, material, visibility, camera) evaluates every unmuted layer with its blend mode, influence and timing, so the file matches the viewport. Export Doctor lists the layers being combined and warns about layers that don't cover the exported frames
+  - **Material, visibility and camera lens layers.** Animation Layers only layers object animation, so each of its layers gets a matching layer for the armature's material/visibility tracks (or the camera's field of view and clip planes). Keys land in the active layer. Visibility layers *override* rather than add: a hidden/shown key on an upper layer wins while that layer's influence is at least 0.5. **Sync Data Layers** / **Remove Data Layers** are next to the status line
+  - **Import into a layer.** With layers on, imports replace the base layer (other layers stay) or go on a new layer on top (**Import Into**)
+  - **Switching animations** swaps the base layer and keeps the other layers and Animation Layers on
+  - **Batch export** exports each action as the base layer on its own; tick **Apply Other Layers** to include the other unmuted layers in every file
+  - **Pose and IK tools key the active layer.** Idle poses, IK/FK bakes and matches, Bulk IK and component matching key the active layer so the layers up to it combine to the result (offsets on Add/Combine layers; the blend mode is left alone). You get a warning if a layer above also animates those bones. Mirror All and Reset Bone Locations transform each action directly
+  - Layer handlers are paused around rig edits that would otherwise crash Blender
 
 #### Independent IK and FK
 

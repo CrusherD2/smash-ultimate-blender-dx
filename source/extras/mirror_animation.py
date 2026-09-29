@@ -186,8 +186,11 @@ def _mirror_y_axis(action, use_smash_y, smash_y_kwargs, fcurve_kwargs):
 
 
 def get_armature_actions(armature_object):
-    """Return pose actions for this armature, excluding SAP/_old backups."""
-    return collect_actions_for_armatures([armature_object])
+    """Return pose actions for this armature, excluding SAP/_old backups and
+    actions that only play on upper Animation Layers (offsets, not poses)."""
+    from . import anim_layers_compat
+    upper = anim_layers_compat.upper_layer_actions(armature_object)
+    return [a for a in collect_actions_for_armatures([armature_object]) if a not in upper]
 
 
 def _apply_hip_180_for_mirror_axis(armature, axis, only_active_frame, current_frame):
@@ -1072,6 +1075,12 @@ class SUB_OT_mirror_all_actions(Operator):
                 layout.label(text="Select pose bones first", icon='ERROR')
 
     def execute(self, context):
+        # Mirrors each action in place; Animation Layers stays on (paused).
+        from . import anim_layers_compat
+        with anim_layers_compat.plain_action_mode(context.object, context):
+            return self._execute(context)
+
+    def _execute(self, context):
         armature = context.object
         ssp = context.scene.sub_scene_properties
         actions = get_armature_actions(armature)

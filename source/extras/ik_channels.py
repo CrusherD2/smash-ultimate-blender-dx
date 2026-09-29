@@ -1431,7 +1431,7 @@ def match(context, obj, limbs='BOTH', entire=True, key=True, clean=False, _batch
     native_factory = None
     try:
         from . import ik_match_fast
-        with rig.defer_pose_tool_updates(), rig._disable_autokey(context), anim_layers_compat.bind_driving_action_for_bake(obj, context), ik_match_fast.suspend_viewport_handlers():
+        with rig.defer_pose_tool_updates(), rig._disable_autokey(context), anim_layers_compat.layer_edit_session(obj, context), ik_match_fast.suspend_viewport_handlers():
             for con, _ in states:
                 con.mute = True
             self_contained = _is_self_contained(obj, jobs)
@@ -1552,7 +1552,7 @@ def bake(context, obj, names, start, end, clear_constraints=True):
     previous = {}
     sampled = _bake_reference_names(obj, names)
     try:
-        with rig._disable_autokey(context), anim_layers_compat.bind_driving_action_for_bake(obj, context):
+        with rig._disable_autokey(context), anim_layers_compat.layer_edit_session(obj, context):
             for frame in range(int(start), int(end) + 1):
                 context.scene.frame_set(frame)
                 context.view_layer.update()

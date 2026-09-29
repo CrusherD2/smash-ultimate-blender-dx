@@ -247,7 +247,7 @@ def bake_remove(context, obj, bake=True):
     try:
         with _disable_autokey(
             context
-        ), defer_pose_tool_updates(), anim_layers_compat.anim_layers_paused(), anim_layers_compat.bind_driving_action_for_bake(
+        ), defer_pose_tool_updates(), anim_layers_compat.anim_layers_paused(), anim_layers_compat.layer_edit_session(
             obj, context
         ):
             frames = []

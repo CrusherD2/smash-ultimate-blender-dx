@@ -48,6 +48,8 @@ These fail identically on the original commit `8813339`, with the same benchmark
 - `test_ik_single_chain_fast_blender.py`
 - `test_native_ik_backend_blender.py`
 - `test_native_ik_residual_blender.py`
+- `test_native_ik_residual_matrix_blender.py`
+- `test_native_ik_search_blender.py`
 
 ## Companion data layers (group 4)
 
@@ -63,3 +65,14 @@ These fail identically on the original commit `8813339`, with the same benchmark
 - **AL's frame range.** AL fits non-custom layers to `0 … scene end + 10` and writes `strip.frame_end` directly. Changing a strip's range makes AL's handler open a "custom frame range" dialog (which errors headless). So `set_layer_action` keeps the layer's existing timing, including `frame_end`, and only fits to the action range for custom-range or non-AL strips.
 - **AL renames layers and tracks after their actions** (auto-rename), so `snapshot` restores tracks by position when the stack kept its shape, and restores AL item names and actions too.
 - **The switcher's rest-pose reset timer skips layered armatures.** With NLA on, bones animated only by other layers would otherwise snap to rest.
+
+## Pose tools (group 6)
+
+- **Offsets come from Blender's NLA keyframe remapping,** not our own math. In tweak mode, `keyframe_insert` on an Add/Subtract/Combine strip is solved so that the combined value equals the property value. That requires tweak mode on the active layer.
+- **AL ties item `lock` to tweak mode.** Its handler exits tweak mode while the active item is locked, and locks items when not tweaking. Entering tweak mode ourselves means unlocking the active item for the duration.
+- **Entering tweak mode through RNA leaves `animation_data.action_slot` on the previous action's slot.** AL's handler copies it onto the strip, and Blender rejects it with "This slot does not belong to the assigned Action". `enter_tweak()` syncs the slot from the tweaked strip.
+- **`layer_edit_session` writes back every keyed frame of a changed channel.** Writing only the frames the tool changed leaves an Add layer with sparse keys, which extrapolates the offset over untouched frames.
+- **Three-layer IK→FK bake on the benchmark rig** (`test_anim_layers_ik_bake_blender.py`): worst FK drift is 5.7e-05 over 16 bones and 24 frames, on both 4.4 and 5.2.
+- **Upper-layer actions are excluded from Mirror All and the animation switcher** (`upper_layer_actions`). They hold offsets, not poses: an Add layer's scale offset is 0, which Mirror All cannot invert.
+- **Pre-existing, not layer-specific:** Mirror All walks every action in the file that matches the armature, so any stray action with zero-scale keys still makes it fail.
+- **Export warns about object-mode transform keys on upper layers,** the same way it already did for the assigned action.

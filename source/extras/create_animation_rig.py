@@ -2627,7 +2627,7 @@ def _match_ik_to_fk_for_blend(armature_obj, context, limbs='BOTH'):
             except Exception:
                 context.view_layer.update()
             # Animation Layers: key into the strip that actually drives the view.
-            with anim_layers_compat.bind_driving_action_for_bake(armature_obj, context):
+            with anim_layers_compat.layer_edit_session(armature_obj, context):
                 helper.process_frame(context)
     finally:
         if prev_active is not None:

@@ -1518,6 +1518,113 @@ class _FixReporter:
         self.messages.append(message)
 
 
+def _layered_owners(scene):
+    """(object, id_data) pairs whose exported animation comes from an NLA stack."""
+    from ..extras import anim_layers_compat as layers
+    owners = []
+    for obj in (scene.armature, scene.camera):
+        if obj is None:
+            continue
+        for id_data in (obj, getattr(obj, 'data', None)):
+            if id_data is not None and layers.needs_stack_eval(id_data):
+                owners.append((obj, id_data))
+    return owners
+
+
+def _contributing_tracks(id_data):
+    anim = id_data.animation_data
+    tracks = [t for t in anim.nla_tracks if len(t.strips)]
+    solo = any(t.is_solo for t in tracks)
+    return [t for t in tracks if (t.is_solo if solo else not t.mute) and not t.strips[0].mute]
+
+
+@check(
+    'anim_layers_combined',
+    'Layered animations are combined on export',
+    'Every unmuted NLA / Animation Layers layer is baked into the exported file.',
+    scopes=(SCOPE_ANIM,),
+)
+def check_anim_layers_combined(scene):
+    results = []
+    for obj, id_data in _layered_owners(scene):
+        names = [t.name for t in _contributing_tracks(id_data)]
+        what = 'material/visibility' if id_data is not obj and obj.type == 'ARMATURE' else (
+            'lens' if id_data is not obj else 'animation')
+        results.append(DoctorResult(
+            check_id='anim_layers_combined',
+            severity=INFO,
+            message=f'"{obj.name}" {what} layers will be combined: {", ".join(names) or "none"}.',
+            detail='Export evaluates the whole stack, so muted layers are left out and the rest are baked together.',
+            target_type=TARGET_OBJECT,
+            target_name=obj.name,
+        ))
+    return results
+
+
+@check(
+    'anim_layer_range',
+    'Layers that do not cover the export range',
+    'A layer shorter than the exported frames stops (or freezes) partway through.',
+    scopes=(SCOPE_ANIM,),
+)
+def check_anim_layer_range(scene):
+    results = []
+    first, last = scene.scene.frame_start, scene.scene.frame_end
+    for obj, id_data in _layered_owners(scene):
+        for track in _contributing_tracks(id_data):
+            strip = track.strips[0]
+            holds_before = strip.extrapolation == 'HOLD'
+            holds_after = strip.extrapolation in {'HOLD', 'HOLD_FORWARD'}
+            problems = []
+            if strip.frame_end < last:
+                end = round(strip.frame_end, 2)
+                problems.append(f'ends at frame {end:g}' + (' and holds its last pose after that'
+                                                            if holds_after else f' and stops contributing after frame {end:g}'))
+            if strip.frame_start > first:
+                start = round(strip.frame_start, 2)
+                problems.append(f'starts at frame {start:g}' + (' and holds its first pose before that'
+                                                               if holds_before else f' and does not contribute before frame {start:g}'))
+            if problems:
+                results.append(DoctorResult(
+                    check_id='anim_layer_range',
+                    severity=WARNING,
+                    message=f'Layer "{track.name}" on "{obj.name}" {"; ".join(problems)} '
+                            f'(export range {first}-{last}).',
+                    detail='Extend the layer or its frame range if it should cover the whole export.',
+                    target_type=TARGET_OBJECT,
+                    target_name=obj.name,
+                ))
+    return results
+
+
+@check(
+    'anim_data_layers_sync',
+    'Data layers out of sync with Animation Layers',
+    "Material/visibility (or camera lens) layers must mirror the object's Animation Layers.",
+    scopes=(SCOPE_ANIM,),
+)
+def check_anim_data_layers_sync(scene):
+    from ..extras import data_layers
+    results = []
+    for obj in (scene.armature, scene.camera):
+        if obj is None:
+            continue
+        reasons = data_layers.out_of_sync_reasons(obj)
+        if reasons:
+            results.append(DoctorResult(
+                check_id='anim_data_layers_sync',
+                severity=WARNING,
+                message=f'"{obj.name}" data layers are out of sync: {"; ".join(reasons)}.',
+                detail='Syncing mirrors the Animation Layers list onto the data layers again.',
+                target_type=TARGET_OBJECT,
+                target_name=obj.name,
+                fix_id='sync_data_layers',
+                fix_label='Sync Data Layers',
+                fix_is_safe=True,
+            ))
+    return results
+
+
 @fixer('convert_blender_material')
 def fix_convert_blender_material(context, result):
     """Give a plain Blender material the Smash shader the exporter needs.
@@ -1761,6 +1868,19 @@ def fix_repair_action_slot(context, result):
     if previous is not None and previous is not action:
         assign_action(owner.animation_data, previous)
     return True, f'Rebuilt the action slot for "{action.name}".'
+
+
+@fixer('sync_data_layers')
+def fix_sync_data_layers(context, result):
+    from ..extras import data_layers
+    obj = bpy.data.objects.get(result.target_name)
+    if obj is None:
+        return False, 'That object is no longer in the file.'
+    data_layers.sync(obj, force=True)
+    reasons = data_layers.out_of_sync_reasons(obj)
+    if reasons:
+        return False, f'Still out of sync: {"; ".join(reasons)}'
+    return True, f'Synced the data layers of "{obj.name}".'
 
 
 @fixer('rename_camera_object')

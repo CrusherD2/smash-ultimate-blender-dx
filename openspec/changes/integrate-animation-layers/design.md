@@ -115,16 +115,19 @@ So the fallback is used:
 - UI: the AL popover and the data-layer status are drawn in the camera animation panel as well as the armature panel.
 
 ### D7. Pose tools: absolute pose → layer keys
-A single helper, `write_pose_to_active_layer(obj, frame_poses)`, decides how keys are written:
+- **`write_pose_to_active_layer(context, obj, frame_values)`** keys absolute values into the active AL layer so that the layers up to and including it combine to exactly those values.
+  - It puts the active layer in tweak mode (unlocking AL's item for the block) and inserts keys with `keyframe_insert`.
+  - Blender's NLA keyframe remapping then solves the key: Replace layers get the value as it is; Add, Subtract and Combine layers get the offset (Combine solves quaternions as a whole).
+  - We never reimplement the blend math, and the blend type is never changed.
+  - Unmuted layers above the active one that animate the same channels are returned and reported.
+- **`layer_edit_session(obj, context)`** replaces `bind_driving_action_for_bake` for every single-action tool (IK bake/match, FK→IK, bulk IK, component matching and workflow, rig tools).
+  - Without layers, it behaves exactly like the old binding.
+  - With AL on, it flattens the evaluated stack into a temporary plain action (NLA off, AL paused), the environment the tools and their fast paths expect. The tool runs unchanged.
+  - Every channel the tool changed is then written back into the active layer with `write_pose_to_active_layer`, on every frame it is keyed; an offset layer keyed only on the changed frames would extrapolate. The temporary action is deleted.
+- **Mirror-all and reset** transform whole actions in place, so they run in `plain_action_mode` (AL paused, NLA off, active layer's action bound, everything restored).
+- **Idle pose** writes through `write_pose_to_active_layer` and pauses AL while posing (AL's handler otherwise re-evaluates the animation over the pose being set).
 
-- **Base or Replace layer:** absolute keys go into the active layer's action.
-- **Add, Subtract or Combine layer:** first evaluate the stack *below* the active layer (layers ≥ *i* muted temporarily inside `snapshot`) to get L. Then write:
-  - **Add:** `P − L` per channel (quaternions component-wise, matching Blender's Add);
-  - **Subtract:** `L − P`;
-  - **Combine:** location `P − L`, rotation `L⁻¹·P`, scale `P / L`.
-- **Layers above the active one** that animate the same bones produce a warning, per the spec.
-- The blend type is never changed.
-- **Callers to migrate:** `apply_ik_animation`, `fk_to_ik`, `bulk_ik`, `ik_channels` bake and match, `idle_pose_library`, `mirror_animation`, `reset_animation`, `component_matching`, `component_workflow`, `rig_export`.
+*(Implementation note: the design first planned computing offsets ourselves from the stack evaluated below the active layer. Blender's own remapping does this exactly and handles every blend type, so it is used instead.)*
 
 ### D8. Export Doctor checks
 - New `SCOPE_ANIM` checks in `doctor/checks.py`: `anim_layers_combined` (Info), `anim_layer_range` (Warning) and `anim_data_layers_sync` (Warning).

@@ -36,6 +36,12 @@ class SUB_OT_reset_bone_locations(Operator):
         layout.prop(self, "reset_all_animations")
 
     def execute(self, context):
+        # Resets each action in place; Animation Layers stays on (paused).
+        from . import anim_layers_compat
+        with anim_layers_compat.plain_action_mode(context.object, context):
+            return self._execute(context)
+
+    def _execute(self, context):
         armature = context.object
         original_action = armature.animation_data.action if armature.animation_data else None
         actions_to_process = []

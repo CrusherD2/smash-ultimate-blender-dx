@@ -29,7 +29,7 @@ def match(context, obj, limbs='BOTH', entire=True, key=True, clean=False, _batch
     writer = fcurve_bulk.PoseKeyWriter(obj) if key else None
     native_factory = None
     try:
-        with rig.defer_pose_tool_updates(), rig._disable_autokey(context), anim_layers_compat.bind_driving_action_for_bake(obj, context):
+        with rig.defer_pose_tool_updates(), rig._disable_autokey(context), anim_layers_compat.layer_edit_session(obj, context):
             for con, _ in states:
                 con.mute = True
             batch = _batch and _can_batch_match(obj, jobs)

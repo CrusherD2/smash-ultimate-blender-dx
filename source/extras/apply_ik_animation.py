@@ -285,7 +285,7 @@ def bake_ik_driven_fk_visual(
         driving_before, _driving_slot = anim_layers_compat.viewport_driving_action(
             armature_object
         )
-        with anim_layers_compat.bind_driving_action_for_bake(armature_object, context):
+        with anim_layers_compat.layer_edit_session(armature_object, context):
 
             # Select the bones we will key (matches the working manual workflow)
             wanted = set(bone_names)

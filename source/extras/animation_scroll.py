@@ -21,12 +21,7 @@ def get_armature_actions(armature):
         return []
     from . import anim_layers_compat as layers
     # Actions playing on upper Animation Layers are edits, not motions.
-    upper = set()
-    if layers.anim_layers_enabled(armature):
-        for index in range(1, len(armature.animation_data.nla_tracks)):
-            strip = layers.layer_strip(armature, index)
-            if strip is not None and strip.action is not None:
-                upper.add(strip.action)
+    upper = layers.upper_layer_actions(armature)
     actions = [
         action for action in bpy.data.actions
         if "SAP" not in action.name
