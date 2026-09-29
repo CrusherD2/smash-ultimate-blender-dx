@@ -106,15 +106,47 @@ def _deduplicate_csv(path: Path) -> None:
             seen.add(key)
             unique.append(row)
     if len(unique) != len(rows):
-        with open(path, "w", encoding="utf-8", newline="") as handle:
-            csv.writer(handle).writerows(unique)
+        # Write beside it and swap, so a crash mid-write can't lose the user's labels.
+        fd, tmp_name = tempfile.mkstemp(prefix="ParamLabels_", suffix=".csv", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+                csv.writer(handle).writerows(unique)
+            os.replace(tmp_name, path)
+        except Exception:
+            try:
+                os.remove(tmp_name)
+            except OSError:
+                pass
+            raise
+
+
+# Hashes already in each file we appended to, keyed by the file's (size, mtime)
+# when we last read or wrote it. Swing and export add labels one at a time, and
+# re-reading a 90k-line file for each one cost about 120 ms per label.
+_file_hashes: dict[Path, tuple[tuple[int, int], set[str]]] = {}
+
+
+def _stat_key(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_size, stat.st_mtime_ns
+
+
+def _existing_hashes(path: Path) -> set[str]:
+    cached = _file_hashes.get(path)
+    if cached is not None and cached[0] == _stat_key(path):
+        return cached[1]
+    # New to us, or changed by someone else since: tidy it and read it once.
+    _deduplicate_csv(path)
+    return _read_hash_set(path)
 
 
 def _append_entries(path: Path, entries: list[tuple[str, str]]) -> tuple[int, int]:
     path = Path(path).expanduser().resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
-    _deduplicate_csv(path)
-    existing = _read_hash_set(path)
+    existing = _existing_hashes(path)
     new_entries = []
     for hash_hex, label in entries:
         if hash_hex not in existing:
@@ -130,6 +162,9 @@ def _append_entries(path: Path, entries: list[tuple[str, str]]) -> tuple[int, in
             if needs_newline:
                 handle.write("\n")
             csv.writer(handle).writerows(new_entries)
+    stat_key = _stat_key(path)
+    if stat_key is not None:
+        _file_hashes[path] = (stat_key, existing)
     return len(new_entries), len(entries) - len(new_entries)
 
 
