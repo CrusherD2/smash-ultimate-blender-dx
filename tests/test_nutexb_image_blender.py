@@ -100,10 +100,18 @@ assert nutexb_image.unchanged_source_nutexb(fresh) is None
 fresh.colorspace_settings.name = 'sRGB'
 assert nutexb_image.unchanged_source_nutexb(fresh) == red
 
-# A source file rewritten on disk since loading is no longer what Blender shows.
+# A copied or cloned project gets new timestamps but the same bytes: still unchanged.
 stat = red.stat()
 os.utime(red, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+assert nutexb_image.unchanged_source_nutexb(fresh) == red
+
+# A source file rewritten on disk since loading is no longer what Blender shows.
+original = red.read_bytes()
+rewritten = bytearray(original)
+rewritten[0] ^= 0xFF
+red.write_bytes(rewritten)
 assert nutexb_image.unchanged_source_nutexb(fresh) is None
+red.write_bytes(original)
 os.utime(red, ns=(stat.st_atime_ns, stat.st_mtime_ns))
 assert nutexb_image.unchanged_source_nutexb(fresh) == red
 

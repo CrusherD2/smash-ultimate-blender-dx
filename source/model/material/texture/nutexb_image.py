@@ -7,11 +7,13 @@ file through untouched (keeping its compression, mipmaps and layout) for as
 long as the image, its color space and the file on disk are all as they were.
 """
 import hashlib
+import os
 import struct
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import bpy
+from bpy.app.handlers import persistent
 from bpy.props import StringProperty
 from bpy.types import Operator
 from bpy_extras.io_utils import ImportHelper
@@ -25,6 +27,8 @@ STAT_KEY = 'sub_source_nutexb_stat'
 FORMAT_KEY = 'sub_source_nutexb_format'
 MIPMAPS_KEY = 'sub_source_nutexb_mipmaps'
 LAYERS_KEY = 'sub_source_nutexb_layers'
+FILE_HASH_KEY = 'sub_source_nutexb_file_hash'
+RELATIVE_KEY = 'sub_source_nutexb_relative'
 
 # Name suffixes whose textures hold data rather than color, for files whose format is unknown.
 NON_COLOR_SUFFIXES = ('_nor', '_prm')
@@ -111,13 +115,33 @@ def _file_stamp(path: Path) -> str:
     return f'{stat.st_size}:{stat.st_mtime_ns}'
 
 
+def _file_hash(path: Path) -> str:
+    return hashlib.sha1(path.read_bytes()).hexdigest()
+
+
+def _relative_to_blend(path, blend_path) -> str | None:
+    """``path`` relative to the folder of ``blend_path``, or None (unsaved, or another drive)."""
+    if not blend_path:
+        return None
+    try:
+        return os.path.relpath(path, os.path.dirname(blend_path))
+    except ValueError:
+        return None
+
+
+def _remember_file(image, nutexb_path: Path):
+    image[SOURCE_KEY] = str(nutexb_path)
+    image[STAT_KEY] = _file_stamp(nutexb_path)
+    image[FILE_HASH_KEY] = _file_hash(nutexb_path)
+    _store_relative(image, bpy.data.filepath)
+    _remember_footer(image, nutexb_path)
+
+
 def remember_source_nutexb(image, nutexb_path):
     """Mark a packed ``image`` as decoded from ``nutexb_path``, as it is right now."""
     nutexb_path = Path(nutexb_path)
-    image[SOURCE_KEY] = str(nutexb_path)
     image[HASH_KEY] = _packed_hash(image)
-    image[STAT_KEY] = _file_stamp(nutexb_path)
-    _remember_footer(image, nutexb_path)
+    _remember_file(image, nutexb_path)
     remember_colorspace(image)
 
 
@@ -127,11 +151,40 @@ def remember_undecoded_nutexb(image, nutexb_path):
     Some shipped files have footers the decoder rejects but the game loads fine.
     With no pixels to edit, export copies the file through while it is unchanged on disk."""
     nutexb_path = Path(nutexb_path)
-    image[SOURCE_KEY] = str(nutexb_path)
     image[HASH_KEY] = ''
-    image[STAT_KEY] = _file_stamp(nutexb_path)
-    _remember_footer(image, nutexb_path)
+    _remember_file(image, nutexb_path)
     remember_colorspace(image)
+
+
+def _store_relative(image, blend_path):
+    relative = _relative_to_blend(image[SOURCE_KEY], blend_path)
+    if relative is None:
+        image.pop(RELATIVE_KEY, None)
+    else:
+        image[RELATIVE_KEY] = relative
+
+
+def source_path(image) -> Path | None:
+    """Where the image's source .nutexb is now: its recorded path, or failing that the same
+    place relative to the .blend (for projects moved or copied elsewhere)."""
+    source = image.get(SOURCE_KEY)
+    if not source:
+        return None
+    path = Path(source)
+    relative = image.get(RELATIVE_KEY)
+    if not path.is_file() and relative and bpy.data.filepath:
+        moved = Path(os.path.normpath(os.path.join(os.path.dirname(bpy.data.filepath), relative)))
+        if moved.is_file():
+            return moved
+    return path
+
+
+@persistent
+def _store_relative_sources(blend_path, *_args):
+    """Before every save, record each source .nutexb relative to where the .blend is going."""
+    for image in bpy.data.images:
+        if image.get(SOURCE_KEY) and not image.library:
+            _store_relative(image, blend_path)
 
 
 def remember_colorspace(image):
@@ -184,14 +237,20 @@ def unchanged_source_nutexb(image):
         pixels = ''  # still the empty placeholder for an undecodable file
     else:
         return None
-    path = Path(source)
+    if image.colorspace_settings.name != image.get(COLORSPACE_KEY) or pixels != image.get(HASH_KEY):
+        return None
+    path = source_path(image)
     try:
         stamp = _file_stamp(path)
+        if stamp != image.get(STAT_KEY):
+            # Copies and clones get new timestamps; only different bytes mean a different file.
+            if _file_hash(path) != image.get(FILE_HASH_KEY):
+                return None
+            try:
+                image[STAT_KEY] = stamp  # skip the hash next time
+            except AttributeError:
+                pass  # drawing code may not write to IDs
     except OSError:
-        return None
-    if (stamp != image.get(STAT_KEY)
-            or image.colorspace_settings.name != image.get(COLORSPACE_KEY)
-            or pixels != image.get(HASH_KEY)):
         return None
     return path
 
@@ -306,9 +365,13 @@ def register():
         bpy.utils.register_class(cls)
     bpy.types.IMAGE_MT_image.append(draw_image_menu)
     bpy.types.NODE_PT_active_node_properties.append(draw_node_properties)
+    if _store_relative_sources not in bpy.app.handlers.save_pre:
+        bpy.app.handlers.save_pre.append(_store_relative_sources)
 
 
 def unregister():
+    if _store_relative_sources in bpy.app.handlers.save_pre:
+        bpy.app.handlers.save_pre.remove(_store_relative_sources)
     bpy.types.NODE_PT_active_node_properties.remove(draw_node_properties)
     bpy.types.IMAGE_MT_image.remove(draw_image_menu)
     for cls in reversed(classes):
