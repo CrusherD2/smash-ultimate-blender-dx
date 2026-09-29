@@ -440,7 +440,7 @@ class SUB_OT_swing_bone_copy_values(bpy.types.Operator):
     bl_idname = "sub.swing_bone_copy_values"
     bl_label = "Copy Values"
     bl_description = "Copy values from the active swing bone"
-    bl_options = {'REGISTER'}
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -511,7 +511,7 @@ class SUB_OT_swing_bone_copy_collisions(bpy.types.Operator):
     bl_idname = "sub.swing_bone_copy_collisions"
     bl_label = "Copy Collisions"
     bl_description = "Copy collisions from the active swing bone"
-    bl_options = {'REGISTER'}
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):

@@ -612,7 +612,8 @@ def _export_model(operator, context, arma, folder: Path, include_numdlb, include
 
     # Temporarily remove mesh vis drivers and un-hide them for export
     if arma.animation_data is not None:
-        bpy.ops.sub.vis_drivers_remove()
+        from ..anim.import_anim import remove_visibility_drivers_for_armature
+        remove_visibility_drivers_for_armature(arma)
     for child in arma.children:
         child.hide_viewport = False
         child.hide_render = False

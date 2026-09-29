@@ -74,6 +74,7 @@ class SUB_OP_add_selected_bones_to_override(Operator):
     bl_idname = 'sub.add_selected_bones_to_override'
     bl_label = 'Add Selected Bones'
     bl_description = 'Add currently selected pose bones to the override bone list'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         ssp = context.scene.sub_scene_properties
@@ -104,6 +105,7 @@ class SUB_OP_remove_active_bone_from_override(Operator):
     bl_idname = 'sub.remove_active_bone_from_override'
     bl_label = 'Remove Selected Entry'
     bl_description = 'Remove the active entry from the override bone list'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         ssp = context.scene.sub_scene_properties
@@ -117,6 +119,7 @@ class SUB_OP_clear_bone_override_list(Operator):
     bl_idname = 'sub.clear_bone_override_list'
     bl_label = 'Clear List'
     bl_description = 'Clear the override bone list'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         ssp = context.scene.sub_scene_properties
@@ -127,6 +130,7 @@ class SUB_OP_populate_override_from_armature(Operator):
     bl_idname = 'sub.populate_override_from_armature'
     bl_label = 'Populate From Armature'
     bl_description = 'Fill the override list with all bones from the active armature'
+    bl_options = {'REGISTER', 'UNDO'}
     clear_existing: BoolProperty(name='Clear Existing', default=True,
         description='Replace the current override list instead of adding to it')
 
@@ -150,6 +154,7 @@ class SUB_OP_apply_override_preset_thrown(Operator):
     bl_idname = 'sub.apply_override_preset_thrown'
     bl_label = 'Apply Preset: Thrown'
     bl_description = 'Preset: set Include List to bones containing trans/hip/throw/rot'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         ssp = context.scene.sub_scene_properties

@@ -195,6 +195,7 @@ class SUB_OP_orient_constraint_add(Operator):
     bl_description = 'Add an orientation constraint to the helper bone data'
     bl_idname = 'sub.orient_constraint_add'
     bl_label = 'Add Orient Constraint'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         shbd: SubHelperBoneData = context.object.data.sub_helper_bone_data
@@ -210,6 +211,7 @@ class SUB_OP_orient_constraint_remove(Operator):
     bl_description = 'Delete the selected helper bone orientation constraint'
     bl_idname = 'sub.orient_constraint_remove'
     bl_label = 'Remove Orient Constraint'
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -228,6 +230,7 @@ class SUB_OP_aim_constraint_add(Operator):
     bl_description = 'Add an aim constraint to the helper bone data'
     bl_idname = 'sub.aim_constraint_add'
     bl_label = 'Add Aim Constraint'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         shbd: SubHelperBoneData = context.object.data.sub_helper_bone_data
@@ -243,6 +246,7 @@ class SUB_OP_aim_constraint_remove(Operator):
     bl_description = 'Delete the selected helper bone aim constraint'
     bl_idname = 'sub.aim_constraint_remove'
     bl_label = 'Remove Aim Constraint'
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -261,6 +265,7 @@ class SUP_OP_helper_bone_constraints_remove(Operator):
     bl_description = 'Remove Blender constraints generated from the helper bone data'
     bl_idname = 'sub.helper_bone_constraints_remove'
     bl_label = 'Remove Helper Bone constraints'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         from ..import_model import remove_helper_bone_constraints
@@ -272,6 +277,7 @@ class SUP_OP_helper_bone_constraints_refresh(Operator):
     bl_description = 'Rebuild Blender constraints from the current helper bone data'
     bl_idname = 'sub.helper_bone_constraints_refresh'
     bl_label = 'Refresh Helper Bone constraints'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         from ..import_model import remove_helper_bone_constraints, setup_helper_bone_constraints

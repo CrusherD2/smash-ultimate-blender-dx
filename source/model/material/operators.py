@@ -7,6 +7,7 @@ class SUB_OP_change_render_pass(Operator):
     bl_description = 'Change which render pass draws the selected Smash material'
     bl_idname = 'sub.change_render_pass'
     bl_label = 'Change Render Pass'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         return {'FINISHED'} 
@@ -15,6 +16,7 @@ class SUB_OP_create_sub_matl_data_from_shader_label(Operator):
     bl_description = 'Create Smash material parameters for the specified shader label'
     bl_idname = 'sub.create_sub_matl_data_from_shader_label'
     bl_label = 'Create New Material from Shader Label'
+    bl_options = {'REGISTER', 'UNDO'}
     
     new_shader_label: StringProperty(
         name="New Shader Label",
@@ -50,6 +52,7 @@ class SUB_OP_apply_material_preset(Operator):
     bl_description = 'Apply a shader label preset to the selected Smash material'
     bl_idname = 'sub.change_shader_label'
     bl_label = 'Change Shader Label'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         return {'FINISHED'} 
@@ -70,7 +73,7 @@ class SUB_OP_convert_blender_material(Operator):
     bl_description = 'Convert the selected Blender material to Smash, generate a PRM texture, and reuse its normal map'
     bl_idname = 'sub.convert_blender_material'
     bl_label = 'Convert Blender Material (Creates PRM, uses existing normal)'
-    bl_options = {'REGISTER', 'INTERNAL'}
+    bl_options = {'REGISTER', 'INTERNAL', 'UNDO'}
     
     bake_size: bpy.props.IntProperty(
         name="Texture Size",
@@ -110,6 +113,7 @@ class SUB_OP_convert_blender_material_no_textures(Operator):
     bl_description = 'Convert the selected Blender material to Smash using only its diffuse texture'
     bl_idname = 'sub.convert_blender_material_no_textures'
     bl_label = 'Convert Blender Material (Diffuse only)'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         rename_mesh_attributes_of_meshes_using_material(self, context.object.active_material)
@@ -122,7 +126,7 @@ class SUB_OP_set_texture_size(Operator):
     bl_description = 'Set the texture dimensions used by material texture conversion'
     bl_idname = 'sub.set_texture_size'
     bl_label = 'Set Texture Size'
-    bl_options = {'INTERNAL'}
+    bl_options = {'INTERNAL', 'UNDO'}
     
     size: bpy.props.IntProperty(default=1024)
     operator_id: bpy.props.StringProperty(default="sub.convert_blender_material")
@@ -147,6 +151,7 @@ class SUB_OP_copy_from_ult_material(Operator):
     bl_description = 'Copy Smash material parameters from another material'
     bl_idname = 'sub.copy_from_ult_material'
     bl_label = 'Copy From Other Material'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         return {'FINISHED'} 

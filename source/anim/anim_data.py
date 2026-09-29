@@ -548,6 +548,7 @@ class SUB_OP_mat_track_add(Operator):
     bl_description = 'Add an animated material track to the active armature'
     bl_idname = 'sub.mat_track_add'
     bl_label  = 'Add Mat Track'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         mat_tracks = context.object.data.sub_anim_properties.mat_tracks
@@ -561,6 +562,7 @@ class SUB_OP_mat_track_remove(Operator):
     bl_description = 'Remove the selected material animation track and its properties'
     bl_idname = 'sub.mat_track_remove'
     bl_label = 'Remove Mat Track'
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -617,6 +619,7 @@ class SUB_OP_mat_property_add(Operator):
     bl_description = 'Add an animated shader property to the selected material track'
     bl_idname = 'sub.mat_prop_add'
     bl_label = 'Add Material Property'
+    bl_options = {'REGISTER', 'UNDO'}
     bl_property = "sub_type"
 
     sub_type: bpy.props.EnumProperty(
@@ -658,6 +661,7 @@ class SUB_OP_mat_property_remove(Operator):
     bl_description = 'Remove the selected animated shader property from its material track'
     bl_idname = 'sub.mat_prop_remove'
     bl_label = 'Remove Material Property'
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -746,6 +750,7 @@ class SUB_OP_mat_property_shift(Operator):
     bl_description = 'Move the selected material property up or down in the list'
     bl_idname = 'sub.mat_property_shift'
     bl_label = 'Shift Mat Propery'
+    bl_options = {'REGISTER', 'UNDO'}
 
     shift_direction: EnumProperty(
         name='Shift Direction',
@@ -787,6 +792,7 @@ class SUB_OP_vis_entry_add(Operator):
     bl_description = 'Add a mesh visibility track to the active armature'
     bl_idname = 'sub.vis_entry_add'
     bl_label = 'Add Vis Track Entry'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         entries = context.object.data.sub_anim_properties.vis_track_entries
@@ -806,6 +812,7 @@ class SUB_OP_vis_entry_remove(Operator):
     bl_description = 'Remove the selected mesh visibility track'
     bl_idname = 'sub.vis_entry_remove'
     bl_label = 'Remove Vis Track Entry'
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -835,6 +842,7 @@ class SUB_OP_vis_entry_shift(Operator):
     bl_description = 'Move the selected visibility track up or down in the list'
     bl_idname = 'sub.vis_entry_shift'
     bl_label = 'Shift Vis Entry'
+    bl_options = {'REGISTER', 'UNDO'}
 
     shift_direction: EnumProperty(
         name='Shift Direction',
@@ -874,6 +882,7 @@ class SUB_OP_vis_drivers_refresh(Operator):
     bl_description = 'Rebuild mesh visibility drivers from the armature visibility tracks'
     bl_idname = 'sub.vis_drivers_refresh'
     bl_label = 'Refresh Visibility Drivers'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         refresh_visibility_drivers(context)
@@ -883,6 +892,7 @@ class SUB_OP_vis_drivers_remove(Operator):
     bl_description = 'Remove the drivers that connect mesh visibility to animation tracks'
     bl_idname = 'sub.vis_drivers_remove'
     bl_label = 'Remove Visibility Drivers'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         remove_visibility_drivers(context)
@@ -955,6 +965,7 @@ class SUB_OP_auto_fill_vis_entries(Operator):
     bl_description = 'Create visibility tracks from meshes belonging to the active armature'
     bl_idname = 'sub.auto_fill_vis_entries'
     bl_label = 'Auto Fill Vis Entries'
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -981,6 +992,7 @@ class SUB_OP_set_all_vis_entries_false(Operator):
     bl_description = 'Hide every mesh controlled by a visibility track'
     bl_idname = 'sub.set_all_vis_entries_false'
     bl_label = 'Set All Vis Entries False'
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -997,6 +1009,7 @@ class SUB_OP_set_all_vis_entries_true(Operator):
     bl_description = 'Show every mesh controlled by a visibility track'
     bl_idname = 'sub.set_all_vis_entries_true'
     bl_label = 'Set All Vis Entries True'
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -1013,6 +1026,7 @@ class SUB_OP_insert_all_vis_entry_keyframes(Operator):
     bl_description = 'Keyframe every visibility track at the current frame'
     bl_idname = 'sub.insert_all_vis_entry_keyframes'
     bl_label = 'Insert All Vis Entry Keyframes'
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -1033,6 +1047,7 @@ class SUB_OP_organize_vis_entries_alphabetically(Operator):
     bl_description = 'Sort visibility tracks alphabetically by their names'
     bl_idname = 'sub.organize_vis_entries_alphabetically'
     bl_label = 'Organize Vis Entries Alphabetically'
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -1062,6 +1077,7 @@ class SUB_OP_organize_vis_entries_by_move(Operator):
     bl_description = 'Group visibility tracks by the move names in their labels'
     bl_idname = 'sub.organize_vis_entries_by_move'
     bl_label = 'Organize Vis Entries by Move'
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
@@ -1113,6 +1129,7 @@ class SUB_OP_mat_drivers_refresh(Operator):
     bl_description = 'Rebuild material drivers so shader values follow animated material tracks'
     bl_idname = 'sub.mat_drivers_refresh'
     bl_label = 'Refresh Material Drivers'   
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         refresh_material_drivers(context)
@@ -1122,6 +1139,7 @@ class SUB_OP_mat_drivers_remove(Operator):
     bl_description = 'Remove the drivers connecting shaders to material animation tracks'
     bl_idname = 'sub.mat_drivers_remove'
     bl_label = 'Remove Material Drivers'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         remove_anim_material_drivers(context.object)

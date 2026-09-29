@@ -121,6 +121,7 @@ class SUB_OP_reimport_materials(Operator):
     bl_description = 'Reload Smash materials from disk onto the selected model'
     bl_idname = 'sub.reimport_materials'
     bl_label = 'Reimport Materials'
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):

@@ -39,6 +39,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Updates install the exact version the update check found, and an update that fails partway (a locked file, a full disk) leaves the add-on as it was instead of half-replaced
 - Retargeting and swing presets you edit are no longer overwritten every time Blender starts; presets you haven't touched still update with the add-on
 - The Retargeting panel warns when the separate Expy Kit add-on is also enabled, since the two conflict
+- Ctrl+Z now undoes just the last step for 72 more tools (material conversion, swing shapes and chains, helper bone constraints, visibility and material tracks, bone override lists, cancel markers, face picker matching and more) instead of also undoing the step before it
 
 ## 4.8.0 - 2026-09-23
 - Drag and drop Smash files onto the 3D Viewport or Outliner to import them: model files, animations (.nuanmb/.rawanim), swing.prc, stage lighting and .shpcanim. A single drop can mix types, and animations and swing.prc go onto the model that was just imported. Also under File > Import > Smash Ultimate
