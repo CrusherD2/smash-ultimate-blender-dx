@@ -7,6 +7,8 @@ from pathlib import Path
 fixture = Path(__file__).with_name('test_addon_registration_blender.py')
 exec(compile(fixture.read_text(encoding='utf-8').split('addon_utils.disable(MODULE')[0], str(fixture), 'exec'))
 
+from types import SimpleNamespace
+
 progress = importlib.import_module(MODULE + '.source.progress')
 Progress = progress.Progress
 
@@ -89,6 +91,49 @@ def exporter():
 
 
 assert exporter() == 'done' and progress._stack == []
+
+# A step started inside within() fills that slice of its parent, so a nested
+# exporter finishing never flashes the whole operation to 100%.
+seen = []
+real_refresh = progress._Root.refresh.__func__
+progress._Root.refresh = classmethod(lambda cls, force=False: (seen.append(progress.overall_fraction()),
+                                                                 real_refresh(cls, force))[1])
+
+
+@export_progress.export_progress
+def nested_exporter():
+    progress.update_current(0.5)
+    assert abs(progress.overall_fraction() - 0.525) < 1e-9, progress.overall_fraction()
+
+
+with Progress(label='Model') as model:
+    progress.update_current(0.45)
+    seen.clear()
+    with progress.within(0.45, 0.60):
+        nested_exporter()
+    assert max(seen) <= 0.60 + 1e-9 and seen == sorted(seen), seen
+    progress.update_current(0.65)
+    # Without within(), a nested step still fills the whole of a fraction-only parent.
+    with Progress() as plain:
+        plain.set_fraction(0.25)
+        assert abs(progress.overall_fraction() - 0.25) < 1e-9
+
+# The texture export reports its own 0..1, whatever its caller does around it.
+export_nutexb = importlib.import_module(MODULE + '.source.model.material.texture.export_nutexb')
+material = bpy.data.materials.new('ProgressTextures')
+material.sub_matl_data.shader_label = 'SFX_PBS_0100000008008269_opaque'
+for param, name in (('Texture0', 'progress_col'), ('Texture4', 'progress_nor')):
+    texture = material.sub_matl_data.textures.add()
+    texture.param_id_name = texture.node_name = param
+    texture.image = bpy.data.images.new(name, 4, 4)
+    texture.image.pack()
+out = Path(tempfile.mkdtemp(prefix='sub_progress_textures_'))
+seen.clear()
+export_nutexb.export_nutexb_from_blender_materials(SimpleNamespace(report=lambda *args: None), {material}, out)
+assert (out / 'progress_col.nutexb').is_file() and (out / 'progress_nor.nutexb').is_file()
+# Halfway after one of two textures, never going backwards.
+assert any(abs(value - 0.5) < 1e-9 for value in seen) and seen == sorted(seen), seen
+progress._Root.refresh = classmethod(real_refresh)
 
 print('PROGRESS PASSED')
 profile.cleanup()

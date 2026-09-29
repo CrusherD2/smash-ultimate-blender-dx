@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+from contextlib import contextmanager
 
 import bpy
 
@@ -86,6 +87,9 @@ class Progress:
         self.item = ''
         self.cancellable = cancellable
         self.parent: Progress | None = None
+        # (start, end) of a fraction-only parent that this step fills; see within().
+        self.span: tuple[float, float] | None = None
+        self._child_span: tuple[float, float] | None = None
         self._cancelled = False
 
     # -- lifetime -----------------------------------------------------------
@@ -93,6 +97,7 @@ class Progress:
     def __enter__(self):
         if _stack:
             self.parent = _stack[-1]
+            self.span = self.parent._child_span
         else:
             _Root.begin(self.context)
         _stack.append(self)
@@ -105,6 +110,9 @@ class Progress:
         if self not in _stack:
             return False  # already closed
         _stack.remove(self)
+        if self.span is not None and self.parent is not None:
+            # Hand the finished slice to the parent before it redraws, so the bar never steps back.
+            self.parent.done = max(self.parent.done, self.span[1] * (self.parent.total or 1))
         if not _stack:
             _Root.end()
         else:
@@ -160,6 +168,13 @@ def overall_fraction() -> float:
         units = step.total or 1
         done = min(step.done, units)
         if index + 1 < len(_stack):
+            child_span = _stack[index + 1].span
+            if child_span is not None and not step.total:
+                # The child fills the slice its parent gave it with within().
+                start, end = child_span
+                fraction += span * start
+                span *= end - start
+                continue
             # The child fills the parent's item in progress: [floor(done), floor(done)+1).
             whole = min(int(done), max(0, int(units) - 1)) if step.total else 0
             fraction += span * whole / units
@@ -196,6 +211,29 @@ def update_current(fraction, item=None):
     """Report a 0..1 fraction on the innermost step, if any. Safe with no progress."""
     if _stack:
         _stack[-1].set_fraction(fraction, item)
+
+
+@contextmanager
+def within(start, end):
+    """Steps started inside fill [start, end] of the innermost fraction-only step.
+
+        update_current(0.45, 'Encoding textures')
+        with within(0.45, 0.60):
+            export_textures()   # reports its own 0..1
+
+    Safe with no progress running.
+    """
+    step = _stack[-1] if _stack else None
+    if step is None:
+        yield
+        return
+    previous = step._child_span
+    step._child_span = (float(start), float(end))
+    try:
+        yield
+    finally:
+        step._child_span = previous
+        step.set_fraction(end)
 
 
 class _Root:
