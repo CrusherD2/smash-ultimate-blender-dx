@@ -1,6 +1,5 @@
 import os
 import importlib.util
-import shutil
 
 import bpy
 from .sub_swing_data import SUB_PG_sub_swing_data
@@ -21,28 +20,13 @@ def get_swing_chain_presets_dir():
     return swing_chain_presets_dir
 
 def install_presets():
-    """Install bundled presets if they exist"""
-    swing_presets_dir = get_swing_presets_dir()
-    bundled_dir = os.path.join(os.path.dirname(os.path.realpath(__file__)), "presets")
-    
-    # Create the presets directory if it doesn't exist
-    os.makedirs(swing_presets_dir, exist_ok=True)
-    
-    # Copy any bundled presets (if they exist)
-    if os.path.exists(bundled_dir):
-        for f in os.listdir(bundled_dir):
-            if f.endswith('.py') and not f.startswith('default_chain'):
-                shutil.copy2(os.path.join(bundled_dir, f), swing_presets_dir)
-    
-    # Create chain presets directory
-    swing_chain_presets_dir = get_swing_chain_presets_dir()
-    os.makedirs(swing_chain_presets_dir, exist_ok=True)
-    
-    # Copy chain presets
-    if os.path.exists(bundled_dir):
-        for f in os.listdir(bundled_dir):
-            if f.endswith('.py') and f.startswith('default_chain'):
-                shutil.copy2(os.path.join(bundled_dir, f), swing_chain_presets_dir)
+    """Install the bundled presets, keeping any the user has edited."""
+    from pathlib import Path
+    from ..preset_sync import sync_presets
+
+    bundled = sorted((Path(__file__).resolve().parent / "presets").glob("*.py"))
+    sync_presets([f for f in bundled if not f.name.startswith('default_chain')], Path(get_swing_presets_dir()))
+    sync_presets([f for f in bundled if f.name.startswith('default_chain')], Path(get_swing_chain_presets_dir()))
 
 def get_preset_items(self, context):
     """Get preset items for EnumProperty"""
