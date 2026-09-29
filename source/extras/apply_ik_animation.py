@@ -7,10 +7,10 @@ from ..blender_compat import set_pose_bone_select
 
 
 @contextmanager
-def temporary_export_bake(context, obj, start, end, include_transform=True, include_material=True):
+def temporary_export_bake(context, obj, start, end, include_transform=True, include_material=True, include_sap=None):
     """Backward-compatible entry point for the complete rig export bake."""
     from .rig_export import temporary_rig_bake
-    with temporary_rig_bake(context, obj, start, end, include_transform, include_material):
+    with temporary_rig_bake(context, obj, start, end, include_transform, include_material, include_sap):
         yield
 
 
@@ -286,7 +286,6 @@ def bake_ik_driven_fk_visual(
             armature_object
         )
         with anim_layers_compat.bind_driving_action_for_bake(armature_object, context):
-            anim_layers_compat.prepare_absolute_keys_on_layer(armature_object)
 
             # Select the bones we will key (matches the working manual workflow)
             wanted = set(bone_names)

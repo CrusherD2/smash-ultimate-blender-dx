@@ -1323,7 +1323,8 @@ def export_model_anim_fast(*args, **kwargs):
 def export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: bpy.types.Object, filepath, include_transform_track, include_material_track, include_visibility_track, first_blender_frame, last_blender_frame, transform_compensate_scale: bool = False, transform_override_translation: bool = False, transform_override_rotation: bool = False, transform_override_scale: bool = False, transform_override_compensate_scale: bool = False, override_bone_names: list[str] | None = None, use_exclude_list: bool = True):
     from contextlib import nullcontext
     from ..extras.apply_ik_animation import temporary_export_bake
-    bake = temporary_export_bake(context, arma, first_blender_frame, last_blender_frame, include_transform_track, include_material_track) if include_transform_track or include_material_track else nullcontext()
+    include_sap = include_material_track or include_visibility_track
+    bake = temporary_export_bake(context, arma, first_blender_frame, last_blender_frame, include_transform_track, include_material_track, include_sap) if include_transform_track or include_sap else nullcontext()
     with bake:
         yield from _export_model_anim_fast_steps(context, operator, arma, filepath, include_transform_track, include_material_track, include_visibility_track, first_blender_frame, last_blender_frame, transform_compensate_scale, transform_override_translation, transform_override_rotation, transform_override_scale, transform_override_compensate_scale, override_bone_names, use_exclude_list)
 
@@ -1748,7 +1749,17 @@ def export_camera_anim(*args, **kwargs):
         pass
 
 
-def export_camera_anim_steps(context, operator, camera: bpy.types.Object, filepath, first_blender_frame, last_blender_frame, transform_compensate_scale: bool = False, transform_override_translation: bool = False, transform_override_rotation: bool = False, transform_override_scale: bool = False, transform_override_compensate_scale: bool = False):
+def export_camera_anim_steps(context, operator, camera: bpy.types.Object, filepath, first_blender_frame, last_blender_frame, *args, **kwargs):
+    """Camera export; layered cameras are sampled with every unmuted layer live."""
+    from ..extras import anim_layers_compat as layers
+    if not (layers.needs_stack_eval(camera) or layers.needs_stack_eval(camera.data)):
+        yield from _export_camera_anim_steps(context, operator, camera, filepath, first_blender_frame, last_blender_frame, *args, **kwargs)
+        return
+    with layers.snapshot(camera, context), layers.stack_live((camera, camera.data)):
+        yield from _export_camera_anim_steps(context, operator, camera, filepath, first_blender_frame, last_blender_frame, *args, **kwargs)
+
+
+def _export_camera_anim_steps(context, operator, camera: bpy.types.Object, filepath, first_blender_frame, last_blender_frame, transform_compensate_scale: bool = False, transform_override_translation: bool = False, transform_override_rotation: bool = False, transform_override_scale: bool = False, transform_override_compensate_scale: bool = False):
     if last_blender_frame < first_blender_frame:
         raise ValueError('End frame must be greater than or equal to start frame')
     ssbh_anim_data = ssbh_data_py.anim_data.AnimData()
@@ -1801,5 +1812,5 @@ def export_camera_anim_steps(context, operator, camera: bpy.types.Object, filepa
     ssbh_anim_data.groups.append(transform_group)
     ssbh_anim_data.groups.append(camera_group)
 
-    save_ssbh_anim_data(ssbh_anim_data, filepath, operator,
-                        action=camera.animation_data.action if camera.animation_data else None)
+    from ..extras.anim_layers_compat import base_action
+    save_ssbh_anim_data(ssbh_anim_data, filepath, operator, action=base_action(camera))

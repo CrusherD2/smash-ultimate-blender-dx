@@ -301,22 +301,9 @@ class SUB_PT_animation_tools(Panel):
 
         # Animation Layers (only when that addon is available)
         from . import anim_layers_compat
-        al_mod = anim_layers_compat._find_anim_layers_module()
-        draw_fn = getattr(al_mod, "draw_embedded_ui", None) if al_mod else None
-        if callable(draw_fn):
+        if anim_layers_compat.available():
             layout.separator()
-            al_box = layout.box()
-            al_header = al_box.row()
-            al_header.prop(
-                ssp,
-                "anim_layers_panel_expanded",
-                icon="TRIA_DOWN" if ssp.anim_layers_panel_expanded else "TRIA_RIGHT",
-                icon_only=True,
-                emboss=False,
-            )
-            al_header.label(text="Animation Layers", icon="NLA")
-            if ssp.anim_layers_panel_expanded:
-                draw_fn(al_box, context, show_tools=True)
+            anim_layers_compat.draw_layers_entry(layout, context.object)
 
         # Misc Anim Stuff
         layout.separator()

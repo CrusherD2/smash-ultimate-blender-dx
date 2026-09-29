@@ -28,3 +28,23 @@ Companion visibility tracks are therefore always Replace, with influence snapped
 - **`check_handler` turns AL off whenever `use_nla` is false.**
 - **`als.turn_on = False`** exits tweak mode, disables NLA and assigns the first unmuted track's action.
 - **Assigning `Anim_Layers[i].action`** runs AL's `load_action` update, which points the strip at the new action.
+
+## Stack-evaluated export (group 3)
+
+- **When the stack path runs:** it triggers on any unmuted NLA track with NLA enabled, or when AL is on. That is slightly broader than the spec's "more than one": a single strip with no assigned action already differs from reading `animation_data.action`.
+- **How export samples the stack:** it samples inside `snapshot` + `stack_live` (tweak mode exited, AL paused), writes temporary actions, and runs the unchanged F-curve exporter.
+- **Unanimated bones reset to rest first.** Before sampling, the stack path resets export bones to rest. NLA evaluation only writes channels that a contributing layer animates; anything else keeps its last evaluated value. The single-action exporter treats unanimated bones as rest, so the stack path does too.
+- **Contributing layers only for SAP.** Material and visibility channels are sampled only from contributing strips (unmuted, solo-aware), for the same reason.
+- **Strip offset preserved.** `set_layer_action` keeps AL's convention that strip start equals action start plus layer offset. Without it, exports shifted by one frame.
+- **Raw-animation export** (`export_raw_animation_for_object`) still reads the assigned action. It is out of scope for this change.
+
+## Pre-existing test failures (not caused by this change)
+
+These fail identically on the original commit `8813339`, with the same benchmark `.blend` present. They need native-IK support that isn't built here:
+
+- `test_ik_correction_channel_blender.py`
+- `test_ik_diag_blender.py`
+- `test_ik_match_fast_blender.py`
+- `test_ik_single_chain_fast_blender.py`
+- `test_native_ik_backend_blender.py`
+- `test_native_ik_residual_blender.py`

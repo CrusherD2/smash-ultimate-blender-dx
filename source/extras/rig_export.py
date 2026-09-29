@@ -42,17 +42,49 @@ def needs_bake(obj):
     from .create_animation_rig import armature_has_animation_rig, armature_has_ik
 
     return (
-        armature_has_animation_rig(obj)
+        anim_layers_compat.needs_stack_eval(obj)
+        or anim_layers_compat.needs_stack_eval(obj.data)
+        or armature_has_animation_rig(obj)
         or armature_has_ik(obj)
         or any(pb.constraints for pb in obj.pose.bones)
         or bool(obj.animation_data and obj.animation_data.drivers)
     )
 
 
+def _sap_channels(data):
+    """{(data_path, index): group} for every Smash material/visibility channel
+    any layer of the armature data animates."""
+    channels = {}
+    for action in anim_layers_compat.stack_actions(data, contributing_only=True):
+        for fc in get_all_action_fcurves(action, id_type='ARMATURE'):
+            if fc.data_path.startswith('sub_anim_properties.'):
+                group = fc.group.name if fc.group else ''
+                channels.setdefault((fc.data_path, fc.array_index), group)
+    return channels
+
+
+def _resolve_channel(data, path, index):
+    try:
+        value = data.path_resolve(path)
+    except ValueError:
+        return None
+    if hasattr(value, '__len__') and not isinstance(value, str):
+        return float(value[index]) if index < len(value) else None
+    return float(value)
+
+
 @contextmanager
 def temporary_rig_bake(
-    context, obj, start, end, include_transform=True, include_material=True
+    context, obj, start, end, include_transform=True, include_material=True,
+    include_sap=None,
 ):
+    """Sample the evaluated rig (and, when layered, the whole NLA stack) into
+    temporary actions for the F-curve exporter; restore everything afterwards.
+
+    ``include_sap`` samples every animated material/visibility channel. It
+    defaults to ``include_material`` and only matters when the armature data
+    is layered; otherwise the exporter reads the SAP action directly.
+    """
     if not needs_bake(obj):
         yield
         return
@@ -60,27 +92,23 @@ def temporary_rig_bake(
         raise ValueError('End frame must be greater than or equal to start frame')
     from . import eye_rig, create_animation_rig as rig
 
-    original_frame = (context.scene.frame_current, context.scene.frame_subframe)
-    owners = (obj, obj.data)
-    original = [
-        (
-            o,
-            o.animation_data is not None,
-            o.animation_data.action if o.animation_data else None,
-            o.animation_data.action_slot if o.animation_data else None,
-        )
-        for o in owners
-    ]
+    if include_sap is None:
+        include_sap = include_material
+    stack = anim_layers_compat.needs_stack_eval(obj)
+    data_stack = include_sap and anim_layers_compat.needs_stack_eval(obj.data)
+    if not (include_transform or include_material or data_stack):
+        yield
+        return
     temporary = []
     bases = {pb.name: pb.matrix_basis.copy() for pb in obj.pose.bones}
     auto = context.scene.tool_settings.use_keyframe_insert_auto
     try:
         context.scene.tool_settings.use_keyframe_insert_auto = False
-        with rig.defer_pose_tool_updates(), anim_layers_compat.bind_driving_action_for_bake(
-            obj, context
-        ):
-            obj.animation_data_create()
-            source = obj.animation_data.action
+        with rig.defer_pose_tool_updates(), anim_layers_compat.snapshot(obj, context), \
+                anim_layers_compat.stack_live((obj, obj.data)):
+            anim = obj.animation_data or obj.animation_data_create()
+            # Named after, and carrying the settings of, the motion being exported.
+            source = anim_layers_compat.base_action(obj) if stack else anim.action
             action = (
                 source.copy() if source else bpy.data.actions.new('Rig Export Bake')
             )
@@ -116,8 +144,18 @@ def temporary_rig_bake(
                     for pi, prop in enumerate(track.properties):
                         if prop.name == eye_rig.CV31:
                             tracks.append((ti, pi, track.name))
+            if stack:
+                # NLA evaluation only writes channels some contributing layer
+                # animates; the rest must read as rest pose (as in single-action
+                # export), not whatever the last evaluation left behind.
+                from mathutils import Matrix
+                for name in names:
+                    obj.pose.bones[name].matrix_basis = Matrix.Identity(4)
+            sap_channels = _sap_channels(obj.data) if data_stack else {}
+            sap_samples = {key: [] for key in sap_channels}
             # Sample everything together before writing any keys. Fingers, custom
-            # components, arbitrary driver rigs and IK see the same live graph.
+            # components, arbitrary driver rigs, IK and every unmuted NLA layer
+            # see the same live graph.
             for frame in range(int(start), int(end) + 1):
                 context.scene.frame_set(frame)
                 context.view_layer.update()
@@ -136,6 +174,10 @@ def temporary_rig_bake(
                     writer.stash_matrix_basis(
                         obj.pose.bones[name], frame, basis, rotation_mode='QUATERNION'
                     )
+                for (path, index), samples in sap_samples.items():
+                    value = _resolve_channel(obj.data, path, index)
+                    if value is not None:
+                        samples.append((frame, value))
                 if tracks:
                     left, right, vertical, pupil = eye_rig.compute_cv31(
                         obj, eye, context.scene.sub_scene_properties
@@ -151,34 +193,44 @@ def temporary_rig_bake(
                                 material_writer.stash_channel(
                                     path, axis, frame, pupil, name
                                 )
+            # The eye rig's computed values win over sampled ones.
+            eye_keys = set(material_writer._channels)
+            for key, samples in sap_samples.items():
+                if key in eye_keys:
+                    continue
+                for frame, value in samples:
+                    material_writer.stash_channel(key[0], key[1], frame, value, sap_channels[key])
             writer.flush(action)
-            assign_action(obj.animation_data, action)
+            if stack:
+                anim.use_nla = False
+            assign_action(anim, action)
             if material_writer:
                 obj.data.animation_data_create()
-                source = obj.data.animation_data.action
-                sap = (
-                    source.copy()
-                    if source
-                    else bpy.data.actions.new('Rig Export Material Bake')
-                )
+                data_anim = obj.data.animation_data
+                if data_stack:
+                    source = anim_layers_compat.base_action(obj.data)
+                    sap = bpy.data.actions.new(
+                        source.name + ' Layer Bake' if source else 'Rig Export Material Bake'
+                    )
+                else:
+                    source = data_anim.action
+                    sap = (
+                        source.copy()
+                        if source
+                        else bpy.data.actions.new('Rig Export Material Bake')
+                    )
                 temporary.append(sap)
                 for fc in list(get_all_action_fcurves(sap, id_type='ARMATURE')):
                     if (fc.data_path, fc.array_index) in material_writer._channels:
                         remove_fcurve(sap, fc, id_type='ARMATURE')
                 material_writer.flush(sap)
-                assign_action(obj.data.animation_data, sap)
+                if data_stack:
+                    data_anim.use_nla = False
+                assign_action(data_anim, sap)
             yield
     finally:
-        for owner, existed, action, slot in original:
-            if existed:
-                assign_action(owner.animation_data, action)
-                if action is not None and slot is not None:
-                    owner.animation_data.action_slot = slot
-            elif owner.animation_data:
-                owner.animation_data_clear()
         for action in temporary:
             bpy.data.actions.remove(action)
         for name, basis in bases.items():
             obj.pose.bones[name].matrix_basis = basis
         context.scene.tool_settings.use_keyframe_insert_auto = auto
-        context.scene.frame_set(original_frame[0], subframe=original_frame[1])
