@@ -144,7 +144,7 @@ coverage, not a complete independent implementation of Blender. Cycles and singu
 detected and sent to the reference path; this cannot make an invalid or ambiguous
 rig uniquely solvable. Matching must still pass the final pose check or roll back.
 
-`test_component_blender_math.py` compares detached output directly with Blender
+`test_component_math_blender.py` compares detached output directly with Blender
 before residual correction, covering Euler orders, negative/nonuniform scales,
 tracking edge cases, partial influence, animated settings, transformed armatures,
 connected bones and every inheritance mode. `test_component_hybrid_blender.py`

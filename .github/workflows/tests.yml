@@ -1,0 +1,54 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      blender:
+        description: Also run the Blender tests on Linux
+        type: boolean
+        default: true
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLENDER_SERIES: '5.2'
+  BLENDER_VERSION: '5.2.1'
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pytest
+      # tests/conftest.py leaves the *_blender.py tests to the job below.
+      - run: python -m pytest tests -q
+
+  blender:
+    # Manual until a first run confirms the Linux download and libraries.
+    if: github.event_name == 'workflow_dispatch' && inputs.blender
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Blender's system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libgl1 libegl1
+      - name: Download Blender
+        run: |
+          set -euo pipefail
+          name="blender-${BLENDER_VERSION}-linux-x64"
+          curl -fsSL "https://download.blender.org/release/Blender${BLENDER_SERIES}/${name}.tar.xz" -o "$RUNNER_TEMP/blender.tar.xz"
+          tar -xf "$RUNNER_TEMP/blender.tar.xz" -C "$RUNNER_TEMP"
+          echo "BLENDER=$RUNNER_TEMP/$name/blender" >> "$GITHUB_ENV"
+      - name: Run the Blender tests
+        run: python tests/run_blender_test.py
