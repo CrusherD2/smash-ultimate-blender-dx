@@ -1,54 +1,130 @@
-"""Compatibility helpers for Animation Layers during Smash Ultimate IK ops.
+"""Adapter for the stock Animation Layers add-on (AL).
 
-Animation Layers runs depsgraph handlers that sync NLA while armatures are
-rebuilt (Edit Mode bones, IK constraints). That combination crashes Blender
-(BKE_object_eval_eval_base_flags). Pause AL handlers around those ops.
+This is the only module that knows AL's internals. AL is a paid third-party
+add-on: it is never bundled or modified here, and every feature below turns
+itself off when the piece of AL it needs is missing.
+
+What AL gives us (stock v2.2.10):
+- ``Object.als`` (settings), ``Object.Anim_Layers`` (layer items), one NLA
+  track per layer (layer i == ``nla_tracks[i]``, one strip each), the active
+  layer edited in NLA tweak mode.
+- ``subscriptions.subscriptions_remove()`` / ``subscriptions_add(scene)``,
+  which take its depsgraph/frame handlers and msgbus subscriptions off and on.
+  Rebuilding armatures while those run crashes Blender.
+- ``ANIMLAYERS_PT_VIEW_3D_List``, its layer-list panel.
+
+AL turns itself off whenever ``use_nla`` is false, and its ``load_action``
+update ignores layers other than the active one, so the helpers below change
+NLA data directly while AL is paused and write AL's own properties as ID
+properties, which skips its update callbacks.
 """
 
 from __future__ import annotations
 
 import sys
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field
+
+import bpy
+
+TESTED_VERSIONS = ((2, 2, 10),)
+LIST_PANEL = 'ANIMLAYERS_PT_VIEW_3D_List'
 
 
-def _find_anim_layers_subscriptions():
-    # Prefer already-loaded module
-    for name, mod in list(sys.modules.items()):
-        if not mod:
-            continue
-        if name == 'Animation_Layers.subscriptions' or name.endswith('.subscriptions'):
-            if hasattr(mod, 'pause_subscriptions') and hasattr(mod, 'resume_subscriptions'):
-                if 'Animation_Layers' in name or 'anim_layers' in name.lower() or name == 'Animation_Layers.subscriptions':
-                    return mod
-    # Import if the addon is enabled but not yet referenced
+# --------------------------------------------------------------------------
+# Detection
+# --------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class AnimLayersInfo:
+    package: str
+    version: tuple | None
+    subscriptions: object | None
+    features: frozenset = field(default_factory=frozenset)
+
+    @property
+    def tested(self):
+        return self.version in TESTED_VERSIONS
+
+    def has(self, feature):
+        return feature in self.features
+
+
+_cache = {'key': None, 'info': None}
+_warned = set()
+
+
+def _settings_class():
+    prop = bpy.types.Object.bl_rna.properties.get('als')
+    if prop is None or 'Anim_Layers' not in bpy.types.Object.bl_rna.properties:
+        return None
+    return bpy.types.PropertyGroup.bl_rna_get_subclass_py(prop.fixed_type.identifier)
+
+
+def detect():
+    """AnimLayersInfo for the enabled AL add-on, or None when it is not enabled.
+
+    The package is read from AL's registered settings class, so it is found
+    whether AL is a legacy add-on or an extension, under any folder name.
+    """
+    cls = _settings_class()
+    if cls is None:
+        _cache['key'] = _cache['info'] = None
+        return None
+    if _cache['key'] is cls:
+        return _cache['info']
+    module = sys.modules.get(cls.__module__)
+    package = (getattr(module, '__package__', None) or cls.__module__) if module else cls.__module__
+    root = sys.modules.get(package)
+    version = None
+    bl_info = getattr(root, 'bl_info', None)
+    if isinstance(bl_info, dict) and bl_info.get('version'):
+        version = tuple(bl_info['version'])
+    subscriptions = sys.modules.get(package + '.subscriptions')
+    features = {'layers'}
+    if subscriptions is not None and callable(getattr(subscriptions, 'subscriptions_remove', None)) \
+            and callable(getattr(subscriptions, 'subscriptions_add', None)):
+        features.add('pause')
+    elif _foreign_handlers(package):
+        features.add('pause_fallback')
+    if bpy.types.Panel.bl_rna_get_subclass_py(LIST_PANEL) is not None:
+        features.add('panel')
+    if hasattr(bpy.types, 'ANIM_OT_add_anim_layer') or _operator_exists('anim.add_anim_layer'):
+        features.add('add_layer')
+    info = AnimLayersInfo(package, version, subscriptions, frozenset(features))
+    _cache['key'], _cache['info'] = cls, info
+    if not info.tested and package not in _warned:
+        _warned.add(package)
+        print(f'[Smash Ultimate] {untested_message(info)}')
+    return info
+
+
+def _operator_exists(idname):
+    group, name = idname.split('.')
     try:
-        import Animation_Layers.subscriptions as als  # type: ignore
-        if hasattr(als, 'pause_subscriptions'):
-            return als
-    except Exception:
-        pass
-    for name, mod in list(sys.modules.items()):
-        if mod and hasattr(mod, 'pause_subscriptions') and hasattr(mod, 'resume_subscriptions'):
-            if 'Animation' in name and 'Layer' in name:
-                return mod
-    return None
+        getattr(getattr(bpy.ops, group), name).get_rna_type()
+        return True
+    except (AttributeError, KeyError):
+        return False
 
 
-def _find_anim_layers_module():
-    for name, mod in list(sys.modules.items()):
-        if not mod:
-            continue
-        if hasattr(mod, 'draw_embedded_ui') or hasattr(mod, 'convert_pose_to_additive_offsets'):
-            if 'Animation_Layers' in name or name.endswith('anim_layers'):
-                return mod
-    try:
-        import Animation_Layers.anim_layers as al  # type: ignore
-        if hasattr(al, 'draw_embedded_ui') or hasattr(al, 'convert_pose_to_additive_offsets'):
-            return al
-    except Exception:
-        pass
-    return None
+def untested_message(info=None):
+    info = info or detect()
+    if info is None or info.tested:
+        return ''
+    found = '.'.join(map(str, info.version)) if info.version else 'unknown'
+    tested = ', '.join('.'.join(map(str, v)) for v in TESTED_VERSIONS)
+    return (f'Animation Layers {found} has not been tested with the Smash add-on '
+            f'(tested: {tested}). Features whose parts are missing stay off.')
 
+
+def available():
+    return detect() is not None
+
+
+# --------------------------------------------------------------------------
+# Layer state queries
+# --------------------------------------------------------------------------
 
 def anim_layers_enabled(obj):
     """True when Animation Layers is on for this object with at least one layer."""
@@ -59,68 +135,446 @@ def anim_layers_enabled(obj):
     if als is None or layers is None:
         return False
     try:
-        if not bool(getattr(als, 'turn_on', False)):
-            return False
-        return len(layers) > 0
-    except Exception:
+        return bool(als.turn_on) and len(layers) > 0 and getattr(als, 'data_type', 'OBJECT') == 'OBJECT'
+    except (AttributeError, ReferenceError):
         return False
+
+
+enabled = anim_layers_enabled
+
+
+def layers(obj):
+    return list(obj.Anim_Layers) if anim_layers_enabled(obj) else []
+
+
+def active_index(obj):
+    if not anim_layers_enabled(obj):
+        return 0
+    return max(0, min(int(obj.als.layer_index or 0), len(obj.Anim_Layers) - 1))
 
 
 def is_non_base_anim_layer(obj):
     """True when Anim Layers is on and the active layer is not the base (index 0)."""
+    return anim_layers_enabled(obj) and active_index(obj) > 0
+
+
+def active_blend_type(obj):
+    """Blend type of the active layer's strip, 'REPLACE' without layers."""
     if not anim_layers_enabled(obj):
-        return False
-    try:
-        return int(getattr(obj.als, 'layer_index', 0) or 0) > 0
-    except Exception:
-        return False
+        return 'REPLACE'
+    strip = layer_strip(obj, active_index(obj))
+    return strip.blend_type if strip is not None else 'REPLACE'
 
 
-def make_pose_additive_on_active_layer(context, obj, bones):
+def layer_strip(obj, index):
+    anim = getattr(obj, 'animation_data', None)
+    if anim is None or not (0 <= index < len(anim.nla_tracks)):
+        return None
+    track = anim.nla_tracks[index]
+    return track.strips[0] if len(track.strips) else None
+
+
+def unmuted_track_count(anim_data):
+    if anim_data is None or not anim_data.use_nla:
+        return 0
+    tracks = list(anim_data.nla_tracks)
+    if any(t.is_solo for t in tracks):
+        return sum(1 for t in tracks if t.is_solo and len(t.strips))
+    return sum(1 for t in tracks if not t.mute and len(t.strips))
+
+
+def needs_stack_eval(id_data):
+    """True when what Blender shows for id_data is more than its assigned action.
+
+    That is: AL is on for it, or NLA is enabled with at least one unmuted
+    track. Exports then sample the evaluated stack instead of reading one
+    action's F-curves.
     """
-    Convert absolute pose/keys on bones into ADD-layer offsets and set Blend to Add.
-    Returns (keyed_count, error_message).
+    if id_data is None:
+        return False
+    if isinstance(id_data, bpy.types.Object) and anim_layers_enabled(id_data):
+        return True
+    return unmuted_track_count(getattr(id_data, 'animation_data', None)) > 0
+
+
+def base_action(id_data):
+    """The action that names this animation: AL's base layer, else the assigned
+    action, else the lowest unmuted strip's action."""
+    anim = getattr(id_data, 'animation_data', None)
+    if anim is None:
+        return None
+    if isinstance(id_data, bpy.types.Object) and anim_layers_enabled(id_data):
+        strip = layer_strip(id_data, 0)
+        if strip is not None and strip.action is not None:
+            return strip.action
+    if anim.action is not None and not anim.use_tweak_mode:
+        return anim.action
+    for track in anim.nla_tracks:
+        if not track.mute and len(track.strips) and track.strips[0].action is not None:
+            return track.strips[0].action
+    return anim.action
+
+
+def stack_actions(id_data, contributing_only=False):
+    """Actions that can contribute to id_data's evaluated animation.
+
+    With ``contributing_only``, muted tracks and strips are skipped and a
+    soloed track excludes the others, matching Blender's NLA evaluation."""
+    anim = getattr(id_data, 'animation_data', None)
+    if anim is None:
+        return []
+    found = []
+    if anim.action is not None:
+        found.append(anim.action)
+    tracks = list(anim.nla_tracks)
+    solo = any(t.is_solo for t in tracks)
+    for track in tracks:
+        if contributing_only:
+            if not anim.use_nla or (solo and not track.is_solo) or (not solo and track.mute):
+                continue
+        for strip in track.strips:
+            if contributing_only and strip.mute:
+                continue
+            if strip.action is not None and strip.action not in found:
+                found.append(strip.action)
+    return found
+
+
+@contextmanager
+def stack_live(id_datas):
+    """Leave NLA tweak mode so every unmuted layer evaluates (including those above
+    the one being edited). Callers wrap this in ``snapshot``, which restores it."""
+    for id_data in id_datas:
+        anim = getattr(id_data, 'animation_data', None)
+        if anim is not None and anim.use_tweak_mode:
+            anim.use_tweak_mode = False
+    yield
+
+
+# --------------------------------------------------------------------------
+# Pausing AL (and the Smash data-layer sync)
+# --------------------------------------------------------------------------
+
+_pause_depth = 0
+
+
+def is_paused():
+    """True inside paused(); the Smash data-layer sync checks this."""
+    return _pause_depth > 0
+
+
+def _foreign_handlers(package):
+    prefix = package + '.'
+    found = []
+    for name in ('depsgraph_update_pre', 'depsgraph_update_post', 'frame_change_pre', 'frame_change_post'):
+        handlers = getattr(bpy.app.handlers, name)
+        for handler in handlers:
+            module = getattr(handler, '__module__', '') or ''
+            if module == package or module.startswith(prefix):
+                found.append((handlers, handler))
+    return found
+
+
+def _al_handlers_active(info):
+    sub = info.subscriptions
+    handler = getattr(sub, 'check_handler', None)
+    return handler is not None and handler in bpy.app.handlers.depsgraph_update_pre
+
+
+@contextmanager
+def paused(scene=None):
+    """Suspend AL's handlers and msgbus subscriptions for the with-block.
+
+    They come back afterwards only if they were running before, so nesting
+    and files without AL objects are left as they were.
     """
-    al = _find_anim_layers_module()
-    if al is None:
-        return 0, "Animation Layers additive convert is unavailable"
-    if obj is None or not bones:
-        return 0, "No bones to convert"
+    global _pause_depth
+    info = detect()
+    resume = None
+    if info is not None and info.has('pause'):
+        if _al_handlers_active(info):
+            info.subscriptions.subscriptions_remove()
+            resume = lambda: info.subscriptions.subscriptions_add(scene or bpy.context.scene)
+    elif info is not None:
+        removed = _foreign_handlers(info.package)
+        if removed:
+            print('[Smash Ultimate] Animation Layers has no subscriptions_remove; '
+                  'pausing its handlers only (msgbus subscriptions stay active).')
+        for handlers, handler in removed:
+            handlers.remove(handler)
+        if removed:
+            resume = lambda: [handlers.append(handler) for handlers, handler in removed
+                              if handler not in handlers]
+    _pause_depth += 1
     try:
-        keyed = int(al.convert_pose_to_additive_offsets(context, obj, list(bones)) or 0)
-    except Exception as exc:
-        return 0, str(exc)
+        yield
+    finally:
+        _pause_depth -= 1
+        if resume is not None:
+            resume()
 
-    _set_active_layer_blend(obj, 'ADD')
-    return keyed, None
+
+# Old names used across the add-on.
+anim_layers_paused = paused
 
 
-def _set_active_layer_blend(obj, blend_type):
-    """Set the active Anim Layers strip (and tweak-mode) blend type."""
+def maybe_paused():
+    return paused() if available() else nullcontext()
+
+
+# --------------------------------------------------------------------------
+# Snapshot / restore
+# --------------------------------------------------------------------------
+
+def _anim_state(anim):
+    tracks = []
+    for index, track in enumerate(anim.nla_tracks):
+        strips = []
+        for strip in track.strips:
+            strips.append({
+                'name': strip.name, 'action': strip.action,
+                'slot': getattr(strip, 'action_slot', None),
+                'blend_type': strip.blend_type, 'influence': strip.influence,
+                'use_animated_influence': strip.use_animated_influence,
+                'mute': strip.mute, 'select': strip.select,
+                'frame_start': strip.frame_start, 'frame_end': strip.frame_end,
+                'action_frame_start': strip.action_frame_start,
+                'action_frame_end': strip.action_frame_end,
+                'scale': strip.scale, 'repeat': strip.repeat,
+            })
+        tracks.append({'name': track.name, 'mute': track.mute, 'is_solo': track.is_solo,
+                       'select': track.select, 'lock': track.lock, 'strips': strips})
+    active = anim.nla_tracks.active
+    return {
+        'tweak': anim.use_tweak_mode,
+        'action': None if anim.use_tweak_mode else anim.action,
+        'slot': None if anim.use_tweak_mode else getattr(anim, 'action_slot', None),
+        'use_nla': anim.use_nla,
+        'action_blend_type': anim.action_blend_type,
+        'action_influence': anim.action_influence,
+        'active_track': active.name if active is not None else None,
+        'tracks': tracks,
+    }
+
+
+def _set_slot(owner, value, attr='action_slot'):
+    if value is None or not hasattr(owner, attr):
+        return
     try:
-        anim_data = getattr(obj, 'animation_data', None)
-        if anim_data is None or not getattr(anim_data, 'nla_tracks', None):
-            return
-        index = int(getattr(obj.als, 'layer_index', 0) or 0)
-        tracks = anim_data.nla_tracks
-        if 0 <= index < len(tracks) and tracks[index].strips:
-            strip = tracks[index].strips[0]
-            strip.blend_type = blend_type
-            if getattr(anim_data, 'use_tweak_mode', False):
-                anim_data.action_blend_type = blend_type
-        if hasattr(obj.als, 'blend_type'):
-            try:
-                obj.als['blend_type'] = blend_type
-            except Exception:
-                pass
-    except Exception:
+        setattr(owner, attr, value)
+    except (AttributeError, TypeError, RuntimeError, ReferenceError):
         pass
 
 
-def prepare_absolute_keys_on_layer(obj):
-    """Force REPLACE while inserting absolute keys so ADD layers do not store deltas."""
-    _set_active_layer_blend(obj, 'REPLACE')
+def _restore_anim(id_data, state):
+    anim = id_data.animation_data
+    if state is None:
+        if anim is not None:
+            id_data.animation_data_clear()
+        return
+    if anim is None:
+        anim = id_data.animation_data_create()
+    if anim.use_tweak_mode:
+        anim.use_tweak_mode = False
+    by_name = {t['name']: t for t in state['tracks']}
+    for track in anim.nla_tracks:
+        saved = by_name.get(track.name)
+        if saved is None:
+            continue
+        track.mute = saved['mute']
+        track.lock = saved['lock']
+        track.select = saved['select']
+        for strip, s in zip(track.strips, saved['strips']):
+            if strip.action != s['action']:
+                strip.action = s['action']
+            _set_slot(strip, s['slot'])
+            strip.blend_type = s['blend_type']
+            strip.use_animated_influence = s['use_animated_influence']
+            if not s['use_animated_influence']:
+                strip.influence = s['influence']
+            strip.mute = s['mute']
+            strip.select = s['select']
+    for track in anim.nla_tracks:
+        saved = by_name.get(track.name)
+        if saved is not None and saved['is_solo'] != track.is_solo:
+            track.is_solo = saved['is_solo']
+    anim.use_nla = state['use_nla']
+    anim.action_blend_type = state['action_blend_type']
+    anim.action_influence = state['action_influence']
+    active = anim.nla_tracks.get(state['active_track']) if state['active_track'] else None
+    if active is not None:
+        anim.nla_tracks.active = active
+    if state['tweak']:
+        if anim.action is not None:
+            anim.action = None
+        anim.use_tweak_mode = True
+    else:
+        if anim.action != state['action']:
+            anim.action = state['action']
+        _set_slot(anim, state['slot'])
 
+
+def _layer_state(obj):
+    if getattr(obj, 'als', None) is None:
+        return None
+    items = [{k: item.get(k) for k in ('mute', 'solo', 'lock')} | {'name': item.name}
+             for item in obj.Anim_Layers]
+    return {'turn_on': obj.als.get('turn_on'), 'layer_index': obj.als.get('layer_index'),
+            'blend_type': obj.als.get('blend_type'), 'items': items}
+
+
+def _restore_layer_state(obj, state):
+    if state is None:
+        return
+    for key in ('turn_on', 'layer_index', 'blend_type'):
+        if state[key] is None:
+            if key in obj.als:
+                del obj.als[key]
+        else:
+            obj.als[key] = state[key]
+    for item, saved in zip(obj.Anim_Layers, state['items']):
+        for key in ('mute', 'solo', 'lock'):
+            if saved[key] is None:
+                if key in item:
+                    del item[key]
+            else:
+                item[key] = saved[key]
+
+
+@contextmanager
+def snapshot(obj, context=None, *, include_data=True, pause=True):
+    """Record every animation/NLA/AL field this add-on may touch; restore it on exit.
+
+    Restores on success, error and cancel. Covers the object and (by default)
+    its data block, AL's settings and layer flags, and the scene frame.
+    """
+    context = context or bpy.context
+    scene = context.scene
+    owners = [obj]
+    data = getattr(obj, 'data', None)
+    if include_data and data is not None and hasattr(data, 'animation_data'):
+        owners.append(data)
+    anim_states = [(o, _anim_state(o.animation_data) if o.animation_data else None) for o in owners]
+    layer_state = _layer_state(obj)
+    frame = (scene.frame_current, scene.frame_subframe)
+    guard = paused(scene) if pause else nullcontext()
+    with guard:
+        try:
+            yield
+        finally:
+            for owner, state in anim_states:
+                try:
+                    _restore_anim(owner, state)
+                except ReferenceError:
+                    pass
+            _restore_layer_state(obj, layer_state)
+            scene.frame_set(frame[0], subframe=frame[1])
+
+
+# --------------------------------------------------------------------------
+# Layer operations
+# --------------------------------------------------------------------------
+
+def _sync_strip_to_action(strip, action, offset):
+    """Fit the strip to action's range, keeping action frame N at scene frame
+    N + offset (AL's convention: strip start == action start + layer offset)."""
+    start, end = action.frame_range
+    if end <= start:
+        end = start + 1
+    strip.action_frame_start = start
+    strip.action_frame_end = end
+    strip.frame_start_ui = start + offset
+
+
+def set_layer_action(obj, index, action, *, id_data=None, rename=None):
+    """Point layer ``index`` at ``action`` without turning AL off.
+
+    ``id_data`` defaults to the object; pass ``obj.data`` for a companion
+    data layer (same index). AL's own layer item is updated as an ID property.
+    """
+    owner = id_data or obj
+    anim = owner.animation_data or owner.animation_data_create()
+    if not (0 <= index < len(anim.nla_tracks)):
+        raise IndexError(f'{owner.name} has no NLA layer {index}')
+    from ..blender_compat import ensure_action_slot
+    with paused():
+        tweak = anim.use_tweak_mode
+        if tweak:
+            anim.use_tweak_mode = False
+        track = anim.nla_tracks[index]
+        if len(track.strips):
+            strip = track.strips[0]
+            offset = strip.frame_start - strip.action_frame_start
+            strip.action = action
+        else:
+            strip = track.strips.new(action.name, int(action.frame_range[0]), action)
+            offset = 0.0
+        if action is not None:
+            _sync_strip_to_action(strip, action, offset)
+            _set_slot(strip, ensure_action_slot(action, owner))
+        if owner is obj and anim_layers_enabled(obj) and index < len(obj.Anim_Layers):
+            item = obj.Anim_Layers[index]
+            item['action'] = action
+            auto = obj.als.get('auto_rename', True) if rename is None else rename
+            if auto and action is not None:
+                item['name'] = action.name
+                track.name = action.name
+                strip.name = action.name
+        if tweak:
+            if anim.action is not None:
+                anim.action = None
+            anim.use_tweak_mode = True
+    return strip
+
+
+def add_layer(obj, name=None, context=None):
+    """Add an AL layer above the others; returns its index."""
+    context = context or bpy.context
+    info = detect()
+    if info is None or not info.has('add_layer'):
+        raise RuntimeError('Animation Layers is not available')
+    if not obj.als.turn_on:
+        obj.als.turn_on = True
+    before = {t.as_pointer() for t in obj.animation_data.nla_tracks}
+    selected = [obj]
+    with context.temp_override(object=obj, active_object=obj,
+                               selected_objects=selected, selected_editable_objects=selected):
+        bpy.ops.anim.add_anim_layer()
+    tracks = obj.animation_data.nla_tracks
+    index = next((i for i, t in enumerate(tracks) if t.as_pointer() not in before), len(tracks) - 1)
+    if name:
+        obj.Anim_Layers[index]['name'] = name
+        tracks[index].name = name
+    return index
+
+
+def panel_id():
+    info = detect()
+    return LIST_PANEL if info is not None and info.has('panel') else None
+
+
+def draw_layers_entry(layout, obj):
+    """Smash-panel entry for AL: a popover with AL's own layer list."""
+    info = detect()
+    if info is None:
+        return False
+    box = layout.box()
+    row = box.row(align=True)
+    if panel_id():
+        row.popover(panel=LIST_PANEL, text='Animation Layers', icon='NLA')
+    else:
+        row.label(text='Animation Layers', icon='NLA')
+    if obj is not None and anim_layers_enabled(obj):
+        row.label(text=f'{len(obj.Anim_Layers)} layers, active {active_index(obj)}')
+    message = untested_message(info)
+    if message:
+        box.label(text=message, icon='ERROR')
+    return True
+
+
+# --------------------------------------------------------------------------
+# Legacy helpers, replaced by later groups of the change
+# --------------------------------------------------------------------------
 
 def viewport_driving_action(obj):
     """Action (and slot) that actually drives the viewport pose.
@@ -135,22 +589,14 @@ def viewport_driving_action(obj):
     if anim is None:
         return None, None
 
-    # Prefer the active Anim Layers strip
     if anim_layers_enabled(obj):
-        try:
-            index = int(getattr(obj.als, "layer_index", 0) or 0)
-            tracks = anim.nla_tracks
-            if 0 <= index < len(tracks) and tracks[index].strips:
-                strip = tracks[index].strips[0]
-                if strip.action is not None:
-                    return strip.action, getattr(strip, "action_slot", None)
-        except Exception:
-            pass
+        strip = layer_strip(obj, active_index(obj))
+        if strip is not None and strip.action is not None:
+            return strip.action, getattr(strip, "action_slot", None)
 
     if anim.action is not None:
         return anim.action, getattr(anim, "action_slot", None)
 
-    # AL merge leaves action=None — use the first unmuted strip
     for track in getattr(anim, "nla_tracks", []) or []:
         if track.mute or not track.strips:
             continue
@@ -162,106 +608,30 @@ def viewport_driving_action(obj):
 
 @contextmanager
 def bind_driving_action_for_bake(obj, context=None):
-    """Point ``animation_data.action`` at the viewport-driving action for keying.
+    """Bind the active layer's action for keying while NLA is off.
 
-    Temporarily turns Animation Layers off so:
-    - NLA-only evaluation (action=None after Merge/Bake) becomes an editable action
-    - keyframe_insert writes into the strip action instead of an orphan action
+    Keys go into the action the active layer plays. AL itself stays on: it is
+    paused and everything is restored by ``snapshot``.
     """
     from ..blender_compat import assign_action
 
-    if obj is None:
+    if obj is None or getattr(obj, "animation_data", None) is None:
         yield None
         return
-
-    anim = getattr(obj, "animation_data", None)
-    if anim is None:
-        yield None
-        return
-
-    al_was_on = anim_layers_enabled(obj)
-    prev_action = anim.action
-    prev_slot = getattr(anim, "action_slot", None)
-    prev_use_nla = bool(getattr(anim, "use_nla", True))
     target_action, target_slot = viewport_driving_action(obj)
-
-    try:
-        if al_was_on:
-            # Property update assigns a strip action and disables NLA stacking.
-            try:
-                obj.als.turn_on = False
-            except Exception:
-                al_was_on = False
-
-        if anim.action is None and target_action is not None:
+    layered = anim_layers_enabled(obj)
+    guard = snapshot(obj, context, include_data=False) if layered else nullcontext()
+    with guard:
+        anim = obj.animation_data
+        if layered and anim.use_tweak_mode:
+            anim.use_tweak_mode = False
+        prev_use_nla = anim.use_nla
+        if target_action is not None and anim.action != target_action:
             assign_action(anim, target_action)
-            if target_slot is not None and hasattr(anim, "action_slot"):
-                try:
-                    anim.action_slot = target_slot
-                except (AttributeError, TypeError, RuntimeError):
-                    pass
-        elif target_action is not None and anim.action != target_action:
-            # Prefer the strip that was driving the viewport
-            assign_action(anim, target_action)
-            if target_slot is not None and hasattr(anim, "action_slot"):
-                try:
-                    anim.action_slot = target_slot
-                except (AttributeError, TypeError, RuntimeError):
-                    pass
-
-        # Keep NLA from stacking on top of the bound action while we key
+            _set_slot(anim, target_slot)
+        anim.use_nla = False
         try:
-            anim.use_nla = False
-        except Exception:
-            pass
-
-        yield anim.action
-    finally:
-        try:
-            anim.use_nla = prev_use_nla
-        except Exception:
-            pass
-        if al_was_on:
-            try:
-                obj.als.turn_on = True
-            except Exception:
-                # Fall back to restoring prior action binding
-                assign_action(anim, prev_action)
-                if prev_slot is not None and hasattr(anim, "action_slot"):
-                    try:
-                        anim.action_slot = prev_slot
-                    except (AttributeError, TypeError, RuntimeError):
-                        pass
-        elif prev_action is not anim.action:
-            # Non-AL: leave the bound action (keys live there). Only restore if
-            # we had an action before and somehow lost it.
-            if prev_action is not None and anim.action is None:
-                assign_action(anim, prev_action)
-
-
-@contextmanager
-def anim_layers_paused():
-    """Suspend Animation Layers handlers for the duration of the with-block."""
-    als = _find_anim_layers_subscriptions()
-    if als is None:
-        yield
-        return
-    # Prefer the context manager if present
-    paused_cm = getattr(als, 'paused_subscriptions', None)
-    if callable(paused_cm):
-        with paused_cm():
-            yield
-        return
-    als.pause_subscriptions()
-    try:
-        yield
-    finally:
-        als.resume_subscriptions()
-
-
-def maybe_paused():
-    """Return a context manager; nullcontext if Animation Layers is absent."""
-    als = _find_anim_layers_subscriptions()
-    if als is None:
-        return nullcontext()
-    return anim_layers_paused()
+            yield anim.action
+        finally:
+            if not layered:
+                anim.use_nla = prev_use_nla

@@ -8,19 +8,19 @@
 
 ## 2. Adapter (`anim_layers_compat.py`)
 
-- [ ] 2.1 Implement `detect()`: find the package from RNA, read the version, record which features are present, cache the result, and show a one-time warning for untested versions. Verify: an AL test reports package and version; with AL absent every feature reports absent and nothing raises
-- [ ] 2.2 Implement `paused()`: `subscriptions_remove`/`subscriptions_add` restored only if the handlers were active before, plus the fallback that removes handlers by module. Verify: an AL test checks `check_handler` is absent inside the block and present after; when no AL objects exist, it stays absent after
-- [ ] 2.3 Implement `snapshot(obj)`, restoring on success and on exception. Verify: a plain-NLA test and an AL test change every recorded field inside the block, raise, and confirm each field is restored
-- [ ] 2.4 Implement `layers`, `active_index`, `set_layer_action`, `add_layer` and `panel_id`. Verify: an AL test sets layer 0's action, adds a layer, and confirms AL stays on with the NLA strips updated
-- [ ] 2.5 Point every existing `anim_layers_paused()` caller at `paused()` (keep the old name as an alias). Remove `draw_embedded_ui`, `make_pose_additive_on_active_layer` and `prepare_absolute_keys_on_layer`, and flag their call sites for group 6. Verify: `grep` finds no reference to the removed names, and `test_addon_registration_blender.py` passes
+- [x] 2.1 Implement `detect()`: find the package from RNA, read the version, record which features are present, cache the result, and show a one-time warning for untested versions. Verify: an AL test reports package and version; with AL absent every feature reports absent and nothing raises
+- [x] 2.2 Implement `paused()`: `subscriptions_remove`/`subscriptions_add` restored only if the handlers were active before, plus the fallback that removes handlers by module. Verify: an AL test checks `check_handler` is absent inside the block and present after; when no AL objects exist, it stays absent after
+- [x] 2.3 Implement `snapshot(obj)`, restoring on success and on exception. Verify: a plain-NLA test and an AL test change every recorded field inside the block, raise, and confirm each field is restored
+- [x] 2.4 Implement `layers`, `active_index`, `set_layer_action`, `add_layer` and `panel_id`. Verify: an AL test sets layer 0's action, adds a layer, and confirms AL stays on with the NLA strips updated
+- [x] 2.5 Point every existing `anim_layers_paused()` caller at `paused()` (keep the old name as an alias). Remove `draw_embedded_ui`, `make_pose_additive_on_active_layer` and `prepare_absolute_keys_on_layer`, and flag their call sites for group 6. Verify: `grep` finds no reference to the removed names, and `test_addon_registration_blender.py` passes
 
 ## 3. Stack-evaluated export
 
-- [ ] 3.1 Add `needs_stack_eval(obj)` (AL on, or more than one unmuted NLA track) and extend `needs_bake()` with it. Verify: unit cases for no animation data, a single action, one NLA track, two tracks, and AL on
-- [ ] 3.2 Rework `temporary_rig_bake` to sample with the stack live (inside `paused()` and `snapshot`, tweak mode exited) and to sample `sub_anim_properties` into a temporary data action. Drop `bind_driving_action_for_bake` there. Verify: a plain-NLA fixture with base `x = frame` and Add `x = 10` exports `frame + 10` for every frame, read back with `ssbh_data_py`
-- [ ] 3.3 Route bone, material and visibility export through the flattened actions when `needs_stack_eval` is true. Verify: tests for Add, Combine, muted, solo'd and animated-influence layers, including layers above an active tweaked layer, all match analytic expectations
-- [ ] 3.4 Wrap camera export in `snapshot` with tweak mode exited. Verify: a layered camera transform fixture matches analytic values
-- [ ] 3.5 Regression check. Verify: the baselines from 1.2 still match byte-for-byte, and the scene state after an export (including a forced error) equals the state before it
+- [x] 3.1 Add `needs_stack_eval(obj)` (AL on, or more than one unmuted NLA track) and extend `needs_bake()` with it. Verify: unit cases for no animation data, a single action, one NLA track, two tracks, and AL on
+- [x] 3.2 Rework `temporary_rig_bake` to sample with the stack live (inside `paused()` and `snapshot`, tweak mode exited) and to sample `sub_anim_properties` into a temporary data action. Drop `bind_driving_action_for_bake` there. Verify: a plain-NLA fixture with base `x = frame` and Add `x = 10` exports `frame + 10` for every frame, read back with `ssbh_data_py`
+- [x] 3.3 Route bone, material and visibility export through the flattened actions when `needs_stack_eval` is true. Verify: tests for Add, Combine, muted, solo'd and animated-influence layers, including layers above an active tweaked layer, all match analytic expectations
+- [x] 3.4 Wrap camera export in `snapshot` with tweak mode exited. Verify: a layered camera transform fixture matches analytic values
+- [x] 3.5 Regression check. Verify: the baselines from 1.2 still match byte-for-byte, and the scene state after an export (including a forced error) equals the state before it
 
 ## 4. Companion data layers
 
