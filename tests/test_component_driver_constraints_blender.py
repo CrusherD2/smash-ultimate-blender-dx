@@ -5,6 +5,10 @@ exec(compile(fixture.read_text(encoding='utf-8-sig').split('addon_utils.disable(
 import random
 from mathutils import Matrix
 graph_module=importlib.import_module(MODULE+'.source.extras.component_graph')
+# --factory-startup turns script auto-execution off, and Blender then blocks any driver
+# expression its simple evaluator can't handle (log10 here). This test checks math parity,
+# which needs Blender to evaluate every expression.
+bpy.context.preferences.filepaths.use_scripts_auto_execute=True
 data=bpy.data.armatures.new('Driver constraint parity')
 obj=bpy.data.objects.new('Driver constraint parity',data)
 bpy.context.scene.collection.objects.link(obj)
