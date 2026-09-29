@@ -48,3 +48,11 @@ These fail identically on the original commit `8813339`, with the same benchmark
 - `test_ik_single_chain_fast_blender.py`
 - `test_native_ik_backend_blender.py`
 - `test_native_ik_residual_blender.py`
+
+## Companion data layers (group 4)
+
+- **Where the uid lives, and why that isn't enough.** The uid is stored on the AL layer item and in the track name (`SUB[uid] name`), because NLA tracks can't hold ID properties. AL's move up/down rebuilds `Anim_Layers` items and drops custom properties, so companions are re-matched by stored uid, then by layer name, then by order.
+- **AL locks every object NLA track.** Mirroring `track.lock` blocked data tweak mode, so companions stay unlocked and tweak routing follows AL's own tweak state.
+- **AL strips use animated influence with an empty F-curve.** An empty curve falls back to the static `influence`, but sampling it with `evaluate()` returns 0. Both cases are handled, or keys can't be inserted ("Due to the NLA stack setup") and visibility never overrides.
+- **Data tweak mode is entered through RNA,** which does not set NLA upper-stack evaluation. While you edit a lower layer, the viewport doesn't show material/visibility from the data layers above it. Export always evaluates the full stack.
+- **The exporter writes a constant visibility track as a single value.** Tests expand it before comparing.
