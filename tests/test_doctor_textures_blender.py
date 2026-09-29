@@ -75,7 +75,40 @@ subprocess.run([str(encoder), str(png), str(nutexb), '--format', 'R8G8B8A8Srgb']
 copied = slot('Texture5', nutexb_image.load_nutexb_image(nutexb))
 assert nutexb_image.unchanged_source_nutexb(copied) == nutexb
 
+# Blender only sees a cubemap as a strip of its six faces, so an edited one would
+# be written back as a flat 2D texture.
+cube_png = work / 'cube_ref.png'
+cube_source = bpy.data.images.new('cube_ref_src', 4, 4, alpha=True)
+cube_source.filepath_raw = str(cube_png)
+cube_source.file_format = 'PNG'
+cube_source.save()
+cube_nutexb = work / 'cube_ref.nutexb'
+subprocess.run([str(encoder), str(cube_png), str(cube_nutexb), '--format', 'BC7Srgb'], check=True, capture_output=True)
+cube = slot('Texture7', nutexb_image.load_nutexb_image(cube_nutexb))
+cube[nutexb_image.LAYERS_KEY] = 6  # what a six-layer file's footer records
+cube.pixels[0] = 0.5
+
+# Painted over, the 6x10 uncompressed .nutexb re-encodes as R8G8B8A8 again, which has no block size.
+painted_png = work / 'odd_uncompressed_col.png'
+painted_source = bpy.data.images.new('odd_uncompressed_src', 6, 10, alpha=True)
+painted_source.filepath_raw = str(painted_png)
+painted_source.file_format = 'PNG'
+painted_source.save()
+painted_nutexb = work / 'odd_uncompressed_col.nutexb'
+subprocess.run([str(encoder), str(painted_png), str(painted_nutexb), '--format', 'R8G8B8A8Srgb'],
+               check=True, capture_output=True)
+uncompressed = slot('Texture0', nutexb_image.load_nutexb_image(painted_nutexb))
+uncompressed.pixels[0] = 0.5
+
 results = texture_results()
+assert not about(results, uncompressed), about(results, uncompressed)
+
+[result] = about(results, cube)
+assert result.severity == core.ERROR and 'cubemap' in result.message, result
+assert result.fix_id == 'reload_source_nutexb' and not result.fix_is_safe, result
+ok, message = core.run_fix(bpy.context, result)
+assert ok, message
+assert nutexb_image.unchanged_source_nutexb(cube) == cube_nutexb
 
 # Sides that aren't multiples of 4 crash the BC7 encoder, so no file is written.
 [result] = about(results, odd)
@@ -116,7 +149,7 @@ assert not about(results, copied), about(results, copied)
 
 # One summary line says how many textures copy through and how many get re-encoded.
 [summary] = [result for result in results if result.severity == core.INFO]
-assert '1 copied' in summary.message and '5 re-encoded' in summary.message, summary.message
+assert '1 copied' in summary.message and '7 re-encoded' in summary.message, summary.message
 
 # After the fixes, the resized image and the normal map are clean.
 results = texture_results()

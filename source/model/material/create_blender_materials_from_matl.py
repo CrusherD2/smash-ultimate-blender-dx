@@ -16,7 +16,8 @@ from ....dependencies import ssbh_data_py
 from .matl_params import texture_param_name_to_socket_params, vec4_param_name_to_socket_params
 from .sub_matl_data import *
 from .texture.convert_nutexb_to_png import convert_nutexb_to_png
-from .texture.nutexb_image import remember_colorspace, remember_source_nutexb, remember_undecoded_nutexb
+from .texture.nutexb_image import (FORMAT_KEY, remember_colorspace, remember_source_nutexb,
+                                   remember_undecoded_nutexb, source_colorspace)
 from .texture.default_textures import generated_default_texture_name_value
 
 # Texture slots holding data rather than color: the normal map and the PRM map.
@@ -169,6 +170,8 @@ def import_texture_to_blender(operator: bpy.types.Operator, texture_name: str, m
             return False
         image.filepath = str(temp_png_file_path)
         image.pack()
+        # Show it the way the game reads it, whatever slot it ends up in.
+        image.colorspace_settings.name = source_colorspace(matching_nutexb_path) or 'sRGB'
         # Lets export copy the original .nutexb through while the image is untouched.
         remember_source_nutexb(image, matching_nutexb_path)
         try:
@@ -188,6 +191,7 @@ def import_texture_to_blender(operator: bpy.types.Operator, texture_name: str, m
             if not use_converted_png():
                 error = conversion_errors.get(texture_name)
                 # Nothing to show or edit, but export can still copy the file through.
+                image.colorspace_settings.name = source_colorspace(matching_nutexb_path) or 'sRGB'
                 remember_undecoded_nutexb(image, matching_nutexb_path)
                 operator.report({"WARNING"}, f"Failed to convert .nutexb `{matching_nutexb_path.name}` to PNG, so it won't show in Blender. Export copies the original file through unchanged; to edit it, convert it to a .png and place it in the folder. Error=`{error}`")
         case (False, True):
@@ -415,9 +419,11 @@ def setup_blender_material_node_tree(material: bpy.types.Material):
         texture_node.show_options = False
 
         if texture.node_name in NON_COLOR_TEXTURE_SLOTS and texture_node.image:
-            texture_node.image.colorspace_settings.name = 'Non-Color'
             texture_node.image.alpha_mode = 'CHANNEL_PACKED'
-            remember_colorspace(texture_node.image)
+            # A .nutexb's own format already chose its color space; the slot decides the rest.
+            if not texture_node.image.get(FORMAT_KEY):
+                texture_node.image.colorspace_settings.name = 'Non-Color'
+                remember_colorspace(texture_node.image)
         
         # Create UV Map Node
         uv_map_node: ShaderNodeUVMap = nodes.new("ShaderNodeUVMap")

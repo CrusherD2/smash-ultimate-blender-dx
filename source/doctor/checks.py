@@ -65,8 +65,8 @@ CAMERA_SHAPE_NODE_NAME = 'gya_cameraShape'
 
 BL_CONTROL_PREFIX = 'BL_'
 
-# The color spaces the texture exporter has a BC7 format for; anything else
-# falls back to BC7Unorm, the same as Non-Color.
+# The color spaces the texture exporter has a format variant for; anything else
+# exports as the linear (Unorm) variant, the same as Non-Color.
 EXPORT_COLORSPACES = ('sRGB', 'Non-Color')
 # The base color map. Data slots come from the importer's NON_COLOR_TEXTURE_SLOTS.
 COLOR_TEXTURE_SLOTS = frozenset({'Texture0'})
@@ -1376,7 +1376,8 @@ def _expected_colorspace(slot_names) -> str | None:
 )
 def check_textures(scene):
     from ..model.material.texture.export_nutexb import texture_slots
-    from ..model.material.texture.nutexb_image import unchanged_source_nutexb
+    from ..model.material.texture.nutexb_image import (LAYERS_KEY, SOURCE_KEY, encode_format,
+                                                       unchanged_source_nutexb)
 
     materials = {material for _mesh, _index, material in scene.materials if material is not None}
     if not materials:
@@ -1411,15 +1412,32 @@ def check_textures(scene):
             continue
         encoded += 1
 
+        if image.get(LAYERS_KEY, 1) != 1:
+            results.append(DoctorResult(
+                check_id='textures',
+                severity=ERROR,
+                message=f'"{image.name}" is an edited cubemap, which would export as a flat texture.',
+                detail='Blender only sees a cubemap as a strip of its six faces, so re-encoding '
+                       'writes a single 2D image the game cannot use as a cubemap. Reloading the '
+                       'original .nutexb discards the edits and copies it through again.',
+                fix_id='reload_source_nutexb' if os.path.isfile(image.get(SOURCE_KEY, '')) else '',
+                fix_label='Reload original .nutexb',
+                payload={'image': image.name},
+                **target,
+            ))
+            continue
+
         width, height = image.size
-        if width % 4 or height % 4:
+        format_name, _mipmaps = encode_format(image)
+        # Block-compressed (BC) formats work on 4x4 blocks; uncompressed ones take any size.
+        if format_name.startswith('BC') and (width % 4 or height % 4):
             new_width, new_height = -(-width // 4) * 4, -(-height // 4) * 4
             results.append(DoctorResult(
                 check_id='textures',
                 severity=ERROR,
                 message=f'"{image.name}" is {width}x{height}, which the texture encoder cannot compress.',
-                detail='BC7 compresses 4x4 blocks, so both sides must be multiples of 4. The export '
-                       'skips this texture. Resizing resamples the image.',
+                detail=f'It exports as {format_name}, which compresses 4x4 blocks, so both sides must be '
+                       'multiples of 4. The export skips this texture. Resizing resamples the image.',
                 fix_id='resize_texture',
                 fix_label=f'Resize to {new_width}x{new_height}',
                 payload={'image': image.name, 'width': new_width, 'height': new_height},
@@ -1433,7 +1451,7 @@ def check_textures(scene):
             results.append(DoctorResult(
                 check_id='textures',
                 severity=WARNING,
-                message=f'"{image.name}" uses the color space "{current}", which exports as linear BC7.',
+                message=f'"{image.name}" uses the color space "{current}", which exports as linear (Unorm).',
                 detail='Only sRGB and Non-Color have their own formats. Setting the color space '
                        'says which one you mean.',
                 fix_id='set_texture_colorspace',
@@ -1446,11 +1464,11 @@ def check_textures(scene):
         elif expected is not None and current != expected:
             if expected == 'Non-Color':
                 message = f'"{image.name}" is a normal or PRM map set to sRGB.'
-                detail = ('These maps hold data, not color. As sRGB they are encoded as BC7Srgb, '
+                detail = ('These maps hold data, not color. As sRGB they are encoded in an sRGB format, '
                           'which shifts every value in game.')
             else:
                 message = f'"{image.name}" is a color map set to Non-Color.'
-                detail = 'It would be encoded as linear BC7Unorm and look washed out in game.'
+                detail = 'It would be encoded in a linear (Unorm) format and look washed out in game.'
             results.append(DoctorResult(
                 check_id='textures',
                 severity=WARNING,
@@ -1470,8 +1488,8 @@ def check_textures(scene):
             severity=INFO,
             message=f'Textures: {copied} copied through unchanged, {encoded} re-encoded.',
             detail='Images opened or imported from a .nutexb are copied as-is while untouched, '
-                   'keeping their compression and mipmaps. The rest are compressed again as '
-                   'BC7, which is slower and loses a little quality each time.',
+                   'keeping their compression and mipmaps. The rest are compressed again, '
+                   'in their original format when known, which is slower and loses a little quality each time.',
         ))
     return results
 
@@ -1781,6 +1799,18 @@ def fix_resize_texture(context, result):
     width, height = result.payload['width'], result.payload['height']
     image.scale(width, height)
     return True, f'Resized "{image.name}" to {width}x{height}.'
+
+
+@fixer('reload_source_nutexb')
+def fix_reload_source_nutexb(context, result):
+    from ..model.material.texture.nutexb_image import SOURCE_KEY, load_nutexb_image
+
+    image = _image_from(result)
+    source = image.get(SOURCE_KEY, '')
+    if not os.path.isfile(source):
+        return False, f'The original .nutexb for "{image.name}" is gone.'
+    load_nutexb_image(source, image)
+    return True, f'Reloaded "{image.name}" from {os.path.basename(source)}.'
 
 
 @fixer('set_texture_colorspace')
