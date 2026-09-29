@@ -519,15 +519,92 @@ from ..progress import update_current as update_progress, within as progress_wit
 
 
 @export_progress
+class _SceneState:
+    """What export_model changes in the user's scene, so it can be put back."""
+
+    def __init__(self, context, arma):
+        self.pose_position = arma.data.pose_position
+        self.had_animation = arma.animation_data is not None
+        self.hidden = {child: (child.hide_viewport, child.hide_render) for child in arma.children}
+        self.selected = list(context.selected_objects)
+        self.active = context.view_layer.objects.active
+
+    def restore(self, context, arma):
+        if self.had_animation:
+            from ..anim.import_anim import setup_visibility_drivers
+            setup_visibility_drivers(arma)
+        arma.data.pose_position = self.pose_position
+        for child, (hide_viewport, hide_render) in self.hidden.items():
+            try:
+                child.hide_viewport = hide_viewport
+                child.hide_render = hide_render
+            except ReferenceError:
+                pass
+        for obj in context.selected_objects:
+            obj.select_set(False)
+        for obj in self.selected:
+            try:
+                obj.select_set(True)
+            except (ReferenceError, RuntimeError):
+                pass
+        try:
+            context.view_layer.objects.active = self.active
+        except ReferenceError:
+            pass
+
+
+def _save_file(save, path: Path) -> None:
+    """Write one file with `save(path)`, the ssbh_data_py / pyprc save method."""
+    save(str(path))
+
+
+def _save_files(operator, folder: Path, files: list[tuple[str, Any]]) -> bool:
+    """Save files that only work together: all of them replace the old ones, or none do.
+
+    Each is written beside its destination under a hidden temporary name first,
+    so an error (or a crash) never leaves a half-written file, or a new
+    model.numshb next to an old model.numdlb, which the game can crash on.
+    """
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for name, save in files:
+            temporary = folder / f'.{name}.tmp'
+            staged.append((temporary, folder / name))
+            _save_file(save, temporary)
+    except Exception as e:
+        for temporary, _ in staged:
+            temporary.unlink(missing_ok=True)
+        kept = ', '.join(name for name, _ in files)
+        operator.report({'ERROR'}, f'Kept the existing {kept}, because saving {staged[-1][1].name} failed: {e}')
+        return False
+    for temporary, destination in staged:
+        os.replace(temporary, destination)
+    return True
+
+
 def export_model(operator: bpy.types.Operator, context, directory, include_numdlb, include_numshb, include_numshexb, include_nusktb,
                 include_numatb, include_nuhlpb, include_nutexb, linked_nusktb_settings, optimize_mesh_weights:str, armature_position: str,
                 apply_modifiers: str, split_shape_keys: str, ignore_underscore_meshes:str):
-    # Prepare the scene for export and find the meshes to export.
     arma: bpy.types.Object = context.scene.sub_scene_properties.model_export_arma
+    # Export un-hides meshes, removes visibility drivers, may switch to the rest
+    # pose and changes the selection; put all of that back however it ends.
+    state = _SceneState(context, arma)
+    try:
+        _export_model(operator, context, arma, Path(directory), include_numdlb, include_numshb, include_numshexb,
+                      include_nusktb, include_numatb, include_nuhlpb, include_nutexb, linked_nusktb_settings,
+                      optimize_mesh_weights, armature_position, apply_modifiers, split_shape_keys,
+                      ignore_underscore_meshes)
+    finally:
+        state.restore(context, arma)
+        update_progress(1.0)
+
+
+def _export_model(operator, context, arma, folder: Path, include_numdlb, include_numshb, include_numshexb, include_nusktb,
+                  include_numatb, include_nuhlpb, include_nutexb, linked_nusktb_settings, optimize_mesh_weights,
+                  armature_position, apply_modifiers, split_shape_keys, ignore_underscore_meshes):
+    # Prepare the scene for export and find the meshes to export.
     context.view_layer.objects.active = arma
 
-    # Track old_pose_position to return armature to whatever setting the user had
-    old_pose_position = arma.data.pose_position
     if armature_position == 'REST':
         arma.data.pose_position = 'REST'
     elif armature_position == 'POSE':
@@ -539,25 +616,30 @@ def export_model(operator: bpy.types.Operator, context, directory, include_numdl
     for child in arma.children:
         child.hide_viewport = False
         child.hide_render = False
-    
+
     # Unselect objects so they don't interfere with ops
     for selected_object in context.selected_objects:
         selected_object.select_set(False)
 
     update_progress(0.05, 'Preparing meshes')
-    folder = Path(directory)
-    # Create and save files individually to make this step more robust.
+    # Create files individually to make this step more robust.
     # Users can avoid errors in generating a file by disabling export for that file.
+    ssbh_mesh_data = None
+    ssbh_modl_data = None
+    ssbh_matl_data = None
+    ssbh_meshex_data = None
+    # The first file of the mesh set (.numshb/.numdlb/.numatb/.numshexb) that was asked for but couldn't be made.
+    mesh_set_failed = None
     if include_numshb or include_numshexb or include_numatb or include_numdlb:
         # Only Mesh Objects, Skip Empty Objects
         if ignore_underscore_meshes == 'IGNORE_STARTING_UNDERSCORE':
-            unprocessed_meshes: list[Object] = [child for child in arma.children if child.type == 'MESH' and len(child.data.vertices) > 0 and not child.name.startswith("_")] 
+            unprocessed_meshes: list[Object] = [child for child in arma.children if child.type == 'MESH' and len(child.data.vertices) > 0 and not child.name.startswith("_")]
         else:
-            unprocessed_meshes: list[Object] = [child for child in arma.children if child.type == 'MESH' and len(child.data.vertices) > 0] 
-        
+            unprocessed_meshes: list[Object] = [child for child in arma.children if child.type == 'MESH' and len(child.data.vertices) > 0]
+
         # Remove swing meshes
         unprocessed_meshes = [mesh for mesh in unprocessed_meshes if mesh.data.sub_swing_data_linked_mesh.is_swing_mesh == False]
-        
+
         # TODO: Is it possible to keep the correct order for non imported meshes?
         # TODO: Should users just re-order meshes in ssbh_editor instead?
         unprocessed_meshes.sort(key=lambda mesh: mesh.get("numshb order", 10000))
@@ -572,24 +654,23 @@ def export_model(operator: bpy.types.Operator, context, directory, include_numdl
         group_name_to_unprocessed_meshes: dict[str, set[bpy.types.Object]] = {trim_name(mesh.name) : set() for mesh in unprocessed_meshes}
         for mesh in unprocessed_meshes:
             group_name_to_unprocessed_meshes[trim_name(mesh.name)].add(mesh)
-        
-        ssbh_mesh_data = None
-        ssbh_modl_data = None
-        ssbh_matl_data = None
+
         group_name_to_unprocessed_meshes_to_export_meshes, new_shape_key_meshes = get_processed_meshes(operator, context, group_name_to_unprocessed_meshes, apply_modifiers, split_shape_keys, armature_position)
         try:
-            if include_numshb:
+            if include_numshb or include_numshexb:
                 try:
                     ssbh_mesh_data = make_ssbh_mesh_data(operator, context, group_name_to_unprocessed_meshes_to_export_meshes)
                 except Exception as e:
+                    mesh_set_failed = 'model.numshb'
                     operator.report({'ERROR'}, f'Failed to make ssbh mesh data, but will try to make the rest. Error="{e}" ; Traceback=\n{traceback.format_exc()}')
 
             if include_numdlb:
                 try:
                     ssbh_modl_data = make_ssbh_modl_data(operator, context, group_name_to_unprocessed_meshes_to_export_meshes)
                 except Exception as e:
+                    mesh_set_failed = mesh_set_failed or 'model.numdlb'
                     operator.report({'ERROR'}, f'Failed to make modl_data (.NUMDLB), but will try to make the rest. Error="{e}" ; Traceback=\n{traceback.format_exc()}')
-            
+
             update_progress(0.35, 'Writing model files')
             if include_numatb:
                 just_export_meshes = set()
@@ -597,9 +678,11 @@ def export_model(operator: bpy.types.Operator, context, directory, include_numdl
                     for export_meshes in unprocessed_meshes_to_export_meshes.values():
                         for export_mesh in export_meshes:
                             just_export_meshes.add(export_mesh)
-                
+
                 ssbh_matl_data = create_matl(operator, just_export_meshes)
-                if ssbh_matl_data is not None:
+                if ssbh_matl_data is None:
+                    mesh_set_failed = mesh_set_failed or 'model.numatb'
+                else:
                     trim_matl_texture_names(operator, ssbh_matl_data)
                 if ssbh_modl_data is not None and ssbh_matl_data is not None:
                     trim_material_labels(operator, ssbh_modl_data, ssbh_matl_data)
@@ -612,12 +695,12 @@ def export_model(operator: bpy.types.Operator, context, directory, include_numdl
                             export_nutexb_from_blender_materials(operator, materials, folder)
                     except Exception as e:
                         operator.report({'ERROR'}, f'Texture exporting stopped early, error = {e} ; Traceback=\n{traceback.format_exc()}')
-            if include_numshexb:
-                if ssbh_mesh_data is not None:
-                    try:
-                        create_and_save_meshex(operator, folder, ssbh_mesh_data)
-                    except Exception as e:
-                        operator.report({'ERROR'}, f'Failed to make mesh ex data (.NUMSHEXB), but will try to make the rest. Error="{e}" ; Traceback=\n{traceback.format_exc()}')
+            if include_numshexb and ssbh_mesh_data is not None:
+                try:
+                    ssbh_meshex_data = ssbh_data_py.meshex_data.MeshExData.from_mesh_objects(ssbh_mesh_data.objects)
+                except Exception as e:
+                    mesh_set_failed = mesh_set_failed or 'model.numshexb'
+                    operator.report({'ERROR'}, f'Failed to make mesh ex data (.NUMSHEXB), but will try to make the rest. Error="{e}" ; Traceback=\n{traceback.format_exc()}')
         finally:
             for group_name, unprocessed_meshes_to_export_meshes in group_name_to_unprocessed_meshes_to_export_meshes.items():
                 for unprocessed_mesh, export_meshes in unprocessed_meshes_to_export_meshes.items():
@@ -627,6 +710,7 @@ def export_model(operator: bpy.types.Operator, context, directory, include_numdl
                 bpy.data.meshes.remove(new_shape_key_mesh.data)
 
     update_progress(0.65, 'Cleaning up')
+    ssbh_skel_data = prc = None
     if include_nusktb:
         ssbh_skel_data, prc = create_skel_and_prc(operator, context, linked_nusktb_settings, folder)
 
@@ -635,27 +719,11 @@ def export_model(operator: bpy.types.Operator, context, directory, include_numdl
             if optimize_mesh_weights == 'ENABLED':
                 weights_to_parent_bones(ssbh_mesh_data, ssbh_skel_data)
 
-    if include_numshb:
-        if ssbh_mesh_data is not None:
-            path = str(folder.joinpath('model.numshb'))
-            try:
-                ssbh_mesh_data.save(path)
-            except Exception as e:
-                operator.report({'ERROR'}, f'Failed to save {path}: {e}')
-
     if include_nusktb:
         if ssbh_skel_data is not None:
-            path = str(folder.joinpath('model.nusktb'))
-            try:
-                ssbh_skel_data.save(path)
-            except Exception as e:
-                operator.report({'ERROR'}, f'Failed to save .nusktb, Error="{e}" ; Traceback=\n{traceback.format_exc()}')
-        prc_path = str(folder.joinpath('update.prc'))
+            _save_files(operator, folder, [('model.nusktb', ssbh_skel_data.save)])
         if prc is not None:
-            try:
-                prc.save(prc_path)
-            except Exception as e:
-                operator.report({'ERROR'}, f'Failed to save update.prc, Error="{e}" ; Traceback=\n{traceback.format_exc()}')
+            _save_files(operator, folder, [('update.prc', prc.save)])
         if ssbh_skel_data is not None:
             write_flip_prc(operator, context, folder, ssbh_skel_data, arma)
 
@@ -665,22 +733,17 @@ def export_model(operator: bpy.types.Operator, context, directory, include_numdl
         except Exception as e:
             operator.report({'ERROR'}, f'Failed to create .nuhlpb, Error="{e}" ; Traceback=\n{traceback.format_exc()}')
 
-    if include_numdlb:
-        if ssbh_modl_data is not None:
-            path = str(folder.joinpath('model.numdlb'))
-            try:
-                ssbh_modl_data.save(path)
-            except Exception as e:
-                operator.report({'ERROR'}, f'Failed to save {path}: {e}')
+    # The mesh set: these files index into each other, so they are written together or not at all.
+    mesh_set: list[tuple[str, Any]] = []
+    if include_numshb and ssbh_mesh_data is not None:
+        mesh_set.append(('model.numshb', ssbh_mesh_data.save))
+    if include_numdlb and ssbh_modl_data is not None:
+        mesh_set.append(('model.numdlb', ssbh_modl_data.save))
+    if include_numatb and ssbh_matl_data is not None:
+        mesh_set.append(('model.numatb', ssbh_matl_data.save))
+    if include_numshexb and ssbh_meshex_data is not None:
+        mesh_set.append(('model.numshexb', ssbh_meshex_data.save))
 
-    if include_numatb:
-        if ssbh_matl_data is not None:
-            path = str(folder.joinpath('model.numatb'))
-            try:
-                ssbh_matl_data.save(path)
-            except Exception as e:
-                operator.report({'ERROR'}, f'Failed to save .numatb, Error="{e}" ; Traceback=\n{traceback.format_exc()}')
-    
     # Create adjb, if needed
     if include_numdlb and include_numshb and include_numatb:
         if all(data is not None for data in (ssbh_matl_data, ssbh_modl_data, ssbh_mesh_data)):
@@ -690,18 +753,15 @@ def export_model(operator: bpy.types.Operator, context, directory, include_numdl
                 for mesh_object_index, mesh_object in enumerate(ssbh_mesh_data.objects):
                     if (mesh_object.name, mesh_object.subindex) in renormal_meshes:
                         ssbh_adj_data.entries.append(ssbh_data_py.adj_data.AdjEntryData.from_mesh_object(mesh_object_index, mesh_object))
-                path = str(folder.joinpath('model.adjb'))
-                try:
-                    ssbh_adj_data.save(path)
-                except Exception as e:
-                    operator.report({'ERROR'}, f'Failed to save .adjb, Error="{e}" ; Traceback=\n{traceback.format_exc()}')
-                    
-    if arma.animation_data is not None:
-        from ..anim.import_anim import setup_visibility_drivers
-        setup_visibility_drivers(arma)
+                mesh_set.append(('model.adjb', ssbh_adj_data.save))
 
-    update_progress(1.0)
-    arma.data.pose_position = old_pose_position
+    if mesh_set_failed is not None:
+        kept = ', '.join(name for name, _ in mesh_set) or 'mesh files'
+        operator.report({'ERROR'}, f'Kept the existing {kept}, because {mesh_set_failed} could not be made.'
+                        " Writing only some of them would leave files that don't match, which can crash the game.")
+    elif mesh_set:
+        _save_files(operator, folder, mesh_set)
+
 
 def create_skel_and_prc(operator, context, linked_nusktb_settings, folder) -> tuple[ssbh_data_py.skel_data.SkelData | None, Any]:
     try:
@@ -730,16 +790,6 @@ def create_skel_and_prc(operator, context, linked_nusktb_settings, folder) -> tu
             operator.report({'ERROR'}, f'Failed to save update.prc, Error="{e}" ; Traceback=\n{traceback.format_exc()}')"""
     
     return (ssbh_skel_data, prc)
-
-
-def create_and_save_meshex(operator, folder, ssbh_mesh_data):
-    meshex = ssbh_data_py.meshex_data.MeshExData.from_mesh_objects(ssbh_mesh_data.objects)
-
-    path = str(folder.joinpath('model.numshexb'))
-    try:
-        meshex.save(path)
-    except Exception as e:
-        operator.report({'ERROR'}, f'Failed to save {path}: {e}')
 
 
 def get_mesh_materials(operator, export_meshes) -> set[bpy.types.Material]:
