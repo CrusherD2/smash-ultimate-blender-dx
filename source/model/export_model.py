@@ -652,9 +652,10 @@ def _export_model(operator, context, arma, folder: Path, include_numdlb, include
         # Smash Ultimate groups mesh objects with the same name like 'c00BodyShape'.
         # Blender appends numbers like '.001' to prevent duplicates, so we need to remove those before grouping.
         # Use a dictionary since we can't assume meshes with the same name are contiguous.
-        group_name_to_unprocessed_meshes: dict[str, set[bpy.types.Object]] = {trim_name(mesh.name) : set() for mesh in unprocessed_meshes}
+        # Lists, not sets: a mesh's place in its group is its subindex, so keep the numshb order.
+        group_name_to_unprocessed_meshes: dict[str, list[bpy.types.Object]] = {trim_name(mesh.name) : [] for mesh in unprocessed_meshes}
         for mesh in unprocessed_meshes:
-            group_name_to_unprocessed_meshes[trim_name(mesh.name)].add(mesh)
+            group_name_to_unprocessed_meshes[trim_name(mesh.name)].append(mesh)
 
         group_name_to_unprocessed_meshes_to_export_meshes, new_shape_key_meshes = get_processed_meshes(operator, context, group_name_to_unprocessed_meshes, apply_modifiers, split_shape_keys, armature_position)
         try:
@@ -674,11 +675,10 @@ def _export_model(operator, context, arma, folder: Path, include_numdlb, include
 
             update_progress(0.35, 'Writing model files')
             if include_numatb:
-                just_export_meshes = set()
+                just_export_meshes = []
                 for unprocessed_meshes_to_export_meshes in group_name_to_unprocessed_meshes_to_export_meshes.values():
                     for export_meshes in unprocessed_meshes_to_export_meshes.values():
-                        for export_mesh in export_meshes:
-                            just_export_meshes.add(export_mesh)
+                        just_export_meshes.extend(export_meshes)
 
                 ssbh_matl_data = create_matl(operator, just_export_meshes)
                 if ssbh_matl_data is None:
@@ -793,9 +793,9 @@ def create_skel_and_prc(operator, context, linked_nusktb_settings, folder) -> tu
     return (ssbh_skel_data, prc)
 
 
-def get_mesh_materials(operator, export_meshes) -> set[bpy.types.Material]:
-    #  Gather Material Info
-    materials = set()
+def get_mesh_materials(operator, export_meshes) -> list[bpy.types.Material]:
+    #  Gather Material Info, in mesh order and without duplicates.
+    materials = {}
     for mesh in export_meshes:
         if len(mesh.data.materials) > 0:
             if mesh.data.materials[0] is not None:
@@ -803,13 +803,13 @@ def get_mesh_materials(operator, export_meshes) -> set[bpy.types.Material]:
                     message = f'The mesh {mesh.name} has more than one material slot. Only the first material will be exported.'
                     operator.report({'WARNING'}, message)
 
-                materials.add(mesh.data.materials[0])
+                materials.setdefault(mesh.data.materials[0])
             else:
                 message = f'The mesh {mesh.name} has no material created for the first material slot.' 
                 message += ' Cannot create model.numatb. Create a material or disable .NUMATB export.'
                 raise RuntimeError(message)
 
-    return materials
+    return list(materials)
 
 
 def create_matl(operator, export_meshes) -> ssbh_data_py.matl_data.MatlData | None:
@@ -1159,16 +1159,16 @@ def per_loop_to_per_vertex(per_loop, vertex_indices, dim):
     per_vertex[vertex_indices] = per_loop.reshape((-1, cols))
     return per_vertex
 
-def split_mesh_shape_keys_to_new_meshes(operator: Operator, context: Context, mesh_object: Object) -> set[Object]:
+def split_mesh_shape_keys_to_new_meshes(operator: Operator, context: Context, mesh_object: Object) -> list[Object]:
     if mesh_object.data.shape_keys is None:
-        return set()
+        return []
     if mesh_object.data.shape_keys.key_blocks is None:
-        return set()
+        return []
     shape_keys_to_split: set[ShapeKey] = {sk for sk in mesh_object.data.shape_keys.key_blocks if "_VIS" in sk.name}
     if len(shape_keys_to_split) == 0:
-        return set()
+        return []
     
-    new_meshes: set[Object] = set()
+    new_meshes: list[Object] = []
     for shape_key_to_split in shape_keys_to_split:
         shape_key_mesh_copy: Object = mesh_object.copy()
         shape_key_mesh_copy.data: Mesh = mesh_object.data.copy()
@@ -1180,12 +1180,11 @@ def split_mesh_shape_keys_to_new_meshes(operator: Operator, context: Context, me
             shape_key_mesh_copy.shape_key_remove(sk)
         context.collection.objects.link(shape_key_mesh_copy)
         
-        new_meshes.add(shape_key_mesh_copy)
-    print(f'{new_meshes=}')
+        new_meshes.append(shape_key_mesh_copy)
     return new_meshes
 
 def process_mesh(operator: Operator, context: Context, mesh_object_copy: Object, mesh_name_in_errors: str,
-                apply_modifiers: str, armature_position: str) -> set[Object]:
+                apply_modifiers: str, armature_position: str) -> list[Object]:
     """
     Always returns at least one mesh, but since processing a mesh may split it by material, more than one mesh could be returned. 
     """
@@ -1273,8 +1272,9 @@ def process_mesh(operator: Operator, context: Context, mesh_object_copy: Object,
     bm.free()
 
     # Split mesh by material
-    material_indices: set[int] = {f.material_index for f in mesh_object_copy.data.polygons}
-    split_meshes: set[Object] = set()
+    material_indices: list[int] = sorted({f.material_index for f in mesh_object_copy.data.polygons})
+    # In material slot order, which becomes the subindex order.
+    split_meshes: list[Object] = []
     for material_index in material_indices:
         dest_obj: bpy.types.Object = mesh_object_copy.copy()
         dest_obj.data: bpy.types.Mesh = mesh_object_copy.data.copy()
@@ -1298,7 +1298,7 @@ def process_mesh(operator: Operator, context: Context, mesh_object_copy: Object,
             operator.report({'WARNING'}, f'Mesh {mesh_name_in_errors} has no materials. Adding a default material for export.')
             default_mat = bpy.data.materials.new(name=f"{mesh_name_in_errors}_default_mat")
             dest_obj.data.materials.append(default_mat)
-        split_meshes.add(dest_obj)
+        split_meshes.append(dest_obj)
     
     for split_mesh in split_meshes:
         # Extract the custom normals preserved in the color attribute.
@@ -1318,8 +1318,8 @@ def process_mesh(operator: Operator, context: Context, mesh_object_copy: Object,
     return split_meshes
 
 def get_processed_meshes(operator: bpy.types.Operator, context: bpy.types.Context,
-                    group_name_to_unprocessed_meshes: dict[str, set[bpy.types.Object]],
-                    apply_modifiers: str, split_shape_keys: str, armature_position: str) -> tuple[dict[str, dict[Object, set[Object]]], set[object]]:
+                    group_name_to_unprocessed_meshes: dict[str, list[bpy.types.Object]],
+                    apply_modifiers: str, split_shape_keys: str, armature_position: str) -> tuple[dict[str, dict[Object, list[Object]]], list[Object]]:
     '''
     Splitting by shape key and by material may add more meshes to export, so need to track the new meshes.
     In addition the new shapekeys could be named completely differently
@@ -1342,7 +1342,7 @@ def get_processed_meshes(operator: bpy.types.Operator, context: bpy.types.Contex
             |-> C_VIS.002"Export Mesh"
     '''
     # Meshes with shape keys will make more "groups" with more "unprocessed meshes"
-    new_shape_key_meshes: set[Object] = set()
+    new_shape_key_meshes: list[Object] = []
     # If a mesh was succesfully split into multiple shapekey
     meshes_that_split_into_shapekeys: set[Object] = set()
     if split_shape_keys in ('EXPORT_INCLUDE_ORIGINAL', 'EXPORT_EXCULDE_ORIGINAL'):
@@ -1350,7 +1350,7 @@ def get_processed_meshes(operator: bpy.types.Operator, context: bpy.types.Contex
             for unprocessed_mesh in unprocessed_meshes:
                 meshes = split_mesh_shape_keys_to_new_meshes(operator, context, unprocessed_mesh)
                 if len(meshes) > 0:
-                    new_shape_key_meshes |= meshes
+                    new_shape_key_meshes.extend(meshes)
                     meshes_that_split_into_shapekeys.add(unprocessed_mesh)
     
         # Remove the split shapekey meshes if needed
@@ -1358,24 +1358,19 @@ def get_processed_meshes(operator: bpy.types.Operator, context: bpy.types.Contex
             group_names = group_name_to_unprocessed_meshes.keys()
             for group_name in group_names:
                 unprocessed_meshes = group_name_to_unprocessed_meshes[group_name]
-                group_name_to_unprocessed_meshes[group_name] = unprocessed_meshes - meshes_that_split_into_shapekeys
+                group_name_to_unprocessed_meshes[group_name] = [mesh for mesh in unprocessed_meshes if mesh not in meshes_that_split_into_shapekeys]
     
-        group_names = group_name_to_unprocessed_meshes.keys()
-        new_group_names = {trim_name(new_shape_key_mesh.name) for new_shape_key_mesh in new_shape_key_meshes}
-        for missing_name in new_group_names - group_names:
-            group_name_to_unprocessed_meshes[missing_name] = set()
-        
         for new_shape_key_mesh in new_shape_key_meshes:
             group_name = trim_name(new_shape_key_mesh.name)
-            group_name_to_unprocessed_meshes[group_name].add(new_shape_key_mesh)
+            group_name_to_unprocessed_meshes.setdefault(group_name, []).append(new_shape_key_mesh)
     
 
     # Return Dictionary initialization
-    group_name_to_unprocessed_meshes_to_export_meshes: dict[str, dict[Object, set[Object]]] = {}
+    group_name_to_unprocessed_meshes_to_export_meshes: dict[str, dict[Object, list[Object]]] = {}
     for group_name, unprocessed_meshes in group_name_to_unprocessed_meshes.items():
         group_name_to_unprocessed_meshes_to_export_meshes[group_name] = {}
         for unprocessed_mesh in unprocessed_meshes:
-            group_name_to_unprocessed_meshes_to_export_meshes[group_name][unprocessed_mesh] = set() 
+            group_name_to_unprocessed_meshes_to_export_meshes[group_name][unprocessed_mesh] = []
 
     # Process meshes
     for group_name, unprocessed_meshes in group_name_to_unprocessed_meshes.items():
@@ -1387,14 +1382,14 @@ def get_processed_meshes(operator: bpy.types.Operator, context: bpy.types.Contex
             # This is needed for split_duplicate_loop_attributes()
             context.collection.objects.link(unprocessed_mesh_copy)
             try:
-                group_name_to_unprocessed_meshes_to_export_meshes[group_name][unprocessed_mesh] |= process_mesh(operator, context, unprocessed_mesh_copy, unprocessed_mesh.name, apply_modifiers, armature_position)
+                group_name_to_unprocessed_meshes_to_export_meshes[group_name][unprocessed_mesh] += process_mesh(operator, context, unprocessed_mesh_copy, unprocessed_mesh.name, apply_modifiers, armature_position)
             finally:
                 bpy.data.meshes.remove(unprocessed_mesh_copy.data)
 
 
     return group_name_to_unprocessed_meshes_to_export_meshes, new_shape_key_meshes
     
-def make_ssbh_mesh_data(operator: Operator, context: Context, group_name_to_unprocessed_meshes_to_export_meshes: dict[str, dict[Object, set[Object]]]) -> ssbh_data_py.mesh_data.MeshData:
+def make_ssbh_mesh_data(operator: Operator, context: Context, group_name_to_unprocessed_meshes_to_export_meshes: dict[str, dict[Object, list[Object]]]) -> ssbh_data_py.mesh_data.MeshData:
     ssbh_mesh_data = ssbh_data_py.mesh_data.MeshData()
     for group_name, unprocessed_meshes_to_export_meshes in group_name_to_unprocessed_meshes_to_export_meshes.items():
         subindex = 0
@@ -1666,7 +1661,7 @@ def split_duplicate_loop_attributes(mesh: bpy.types.Object):
     return len(edges_to_split) > 0
 
 
-def make_ssbh_modl_data(operator, context, group_name_to_unprocessed_meshes_to_export_meshes: dict[str, dict[Object, set[Object]]]):
+def make_ssbh_modl_data(operator, context, group_name_to_unprocessed_meshes_to_export_meshes: dict[str, dict[Object, list[Object]]]):
     ssbh_modl_data = ssbh_data_py.modl_data.ModlData()
 
     ssbh_modl_data.model_name = 'model'

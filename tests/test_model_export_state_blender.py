@@ -132,4 +132,30 @@ with tempfile.TemporaryDirectory() as folder:
     assert {name: (folder / name).read_bytes() for name in before} == before, 'a partial mesh set was saved'
     assert not [p.name for p in folder.iterdir() if p.name.startswith('.')], list(folder.iterdir())
 
+    # 5. Meshes that share a name keep their numshb order as subindices, run after run.
+    ssbh = export_model.ssbh_data_py
+    group = []
+    for order in range(5):
+        bpy.ops.mesh.primitive_plane_add()
+        mesh = bpy.context.object
+        mesh.name = 'PartShape'  # PartShape.001, .002, ...: one group once the suffix is trimmed
+        mesh.parent = armature
+        mesh.data.uv_layers[0].name = 'map1'
+        mesh.vertex_groups.new(name='Bone').add(range(len(mesh.data.vertices)), 1.0, 'REPLACE')
+        material = bpy.data.materials.new(f'Part{order}Mat')
+        material.use_nodes = True
+        mesh.data.materials.append(material)
+        bpy.context.view_layer.objects.active = mesh
+        bpy.ops.sub.convert_blender_material_no_textures()
+        mesh['numshb order'] = 100 - order  # the reverse of creation order
+        group.append(mesh)
+    # Each mesh has its own material, so the .numdlb shows which mesh got which subindex.
+    expected = [mesh.data.materials[0].name for mesh in sorted(group, key=lambda m: m['numshb order'])]
+    for attempt in range(3):
+        export(folder, Reporter())
+        entries = [e for e in ssbh.modl_data.read_modl(str(folder / 'model.numdlb')).entries
+                   if e.mesh_object_name == 'PartShape']
+        written = [e.material_label for e in sorted(entries, key=lambda e: e.mesh_object_subindex)]
+        assert written == expected, (attempt, written, expected)
+
 print('MODEL EXPORT STATE TEST PASSED')

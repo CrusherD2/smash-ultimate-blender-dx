@@ -18,11 +18,12 @@ from ....export_progress import export_progress
 from ....progress import update_current as update_progress
 
 
-def texture_slots(materials: set[bpy.types.Material]):
+def texture_slots(materials: list[bpy.types.Material]):
     """The images the export writes, each with the (material, texture node name) slots using it,
     plus the names of the default textures it leaves out."""
     slots: dict[bpy.types.Image, list[tuple[bpy.types.Material, str]]] = {}
     defaults: list[str] = []
+    materials = set(materials)
     for material in materials | get_linked_materials(materials):
         if not has_sub_matl_data(material):
             continue

@@ -179,12 +179,14 @@ def create_matl_entry_from_sub_matl_data(material_label: str, sub_matl_data: SUB
         textures=get_textures(sub_matl_data.textures),
     )
 
-def create_matl_from_blender_materials(operator: bpy.types.Operator, blender_materials: set[bpy.types.Material]) -> ssbh_data_py.matl_data.MatlData:
+def create_matl_from_blender_materials(operator: bpy.types.Operator, blender_materials: list[bpy.types.Material]) -> ssbh_data_py.matl_data.MatlData:
     matl = ssbh_data_py.matl_data.MatlData()
     
-    linked_materials = get_linked_materials(blender_materials)
+    linked_materials = get_linked_materials(set(blender_materials))
     
-    for material in blender_materials | linked_materials:
+    # In mesh order, then linked materials by name, so the same scene always writes the same file.
+    ordered = list(blender_materials) + sorted(set(linked_materials) - set(blender_materials), key=lambda m: m.name)
+    for material in ordered:
         if has_sub_matl_data(material):
             new_matl_entry = create_matl_entry_from_sub_matl_data(material.name, material.sub_matl_data)
         else:
