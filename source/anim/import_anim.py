@@ -313,8 +313,11 @@ def _refresh_imported_ik(context, obj, active_limbs, *, preserve_controls=False)
         context.view_layer.update()
 
 
-def import_animation_paths(context, operator, filepaths):
-    """Import multiple animation paths in name order and leave the last one active."""
+def import_animation_paths(context, operator, filepaths, succeeded=None):
+    """Import multiple animation paths in name order and leave the last one active.
+
+    ``succeeded``, when given, receives the resolved path of every file that
+    imported successfully."""
     supported = ('.nuanmb', RAW_ANIM_EXTENSION)
     paths = sorted(
         {
@@ -364,6 +367,8 @@ def import_animation_paths(context, operator, filepaths):
                 ):
                     imported += 1
                     ssp.last_anim_import_dir = str(path.parent)
+                    if succeeded is not None:
+                        succeeded.append(path)
                 else:
                     failed += 1
             except Exception as exc:
@@ -741,7 +746,13 @@ class SUB_OP_import_selected_anim(bpy.types.Operator):
     def execute(self, context):
         ssp = context.scene.sub_scene_properties
         paths = [item.path for item in ssp.animation_import_files if item.selected]
-        imported, failed = import_animation_paths(context, self, paths)
+        succeeded = []
+        imported, failed = import_animation_paths(context, self, paths, succeeded)
+        # Deselect what imported; anything that failed stays selected to retry.
+        done = set(succeeded)
+        for item in ssp.animation_import_files:
+            if item.selected and item.path and Path(item.path).resolve() in done:
+                item.selected = False
         if imported == 0:
             return {'CANCELLED'}
         message = f'Imported {imported} selected animation(s)'
