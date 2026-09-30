@@ -164,7 +164,7 @@ def sync(obj, force=False, place=None):
     layer state is detected from a signature and skipped. ``place`` maps AL
     layer indices to data actions to put in those layers' companion tracks.
     """
-    if _busy:
+    if _busy or compat.in_plain_scope(obj):
         return False
     data = data_block(obj)
     if data is None:
@@ -517,7 +517,8 @@ def layered_import(context, obj, target='BASE'):
                 anim.use_tweak_mode = False
             anim.action = None
             anim.use_nla = False
-        yield
+        with compat.plain_scope(obj):
+            yield
         captured['obj'] = obj.animation_data.action if obj.animation_data else None
         anim = getattr(data, 'animation_data', None) if data is not None else None
         captured['data'] = anim.action if anim is not None else None
@@ -638,6 +639,10 @@ class SUB_PT_anim_layers_popup(bpy.types.Panel):
     @classmethod
     def poll(cls, context):
         return context.object is not None and compat.available()
+
+    def draw_header_preset(self, context):
+        from ..ui_help import draw_panel_help
+        draw_panel_help(self.layout, self)
 
     def draw(self, context):
         layout = self.layout

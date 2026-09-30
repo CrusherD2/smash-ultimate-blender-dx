@@ -21,6 +21,7 @@ PULL_PREFIX = 'BL_SUB_IK_PULL_'
 CORRECTION_PREFIX = 'BL_SUB_IK_MATCH_'
 OUTPUT = 'SUB IK Blend'
 VERSION = 'sub_independent_ik'
+PLAIN_CONTROL = 'sub_ik_plain'
 MATCH_KEY = 'sub_ik_channel_matches'
 END_ROTATION = 'SUB IK End Rotation'
 END_SCALE = 'SUB IK End Scale'
@@ -237,6 +238,19 @@ def create_controls(context, obj, limbs='BOTH', custom_only=False, custom_target
         for _, names, target, pole in jobs
         for name in (*(PREFIX + n for n in names), target, pole)
     )
+    # The IK/FK sync handler flags any armature that has IK bones but is not
+    # yet marked independent (ensure() does that inside match()) as an
+    # Animation Rig; keep it from running in between.
+    sync_paused = rig._IK_FK_MUTE_SYNC_PAUSED
+    rig.pause_ik_fk_mute_sync(True)
+    try:
+        return _create_controls(context, obj, limbs, jobs, fresh_controls)
+    finally:
+        rig.pause_ik_fk_mute_sync(sync_paused)
+
+
+def _create_controls(context, obj, limbs, jobs, fresh_controls):
+    from . import create_animation_rig as rig, anim_layers_compat
     with rig.defer_pose_tool_updates(), rig._disable_autokey(context), anim_layers_compat.anim_layers_paused():
         bpy.ops.object.mode_set(mode='EDIT')
         bones = obj.data.edit_bones
@@ -264,17 +278,18 @@ def create_controls(context, obj, limbs='BOTH', custom_only=False, custom_target
             for n in (target, pole):
                 collection.assign(obj.data.bones[n])
                 obj.data.bones[n].color.palette = 'THEME01'
+                # Plain IK Tools controls. The Animation Rig paths clear this
+                # when they apply their widgets (finalize_ik_controls).
+                obj.data.bones[n][PLAIN_CONTROL] = True
         if jobs:
             # Seed the new controls from the current FK pose before enabling IK.
             match(context, obj, limbs, entire=False, key=True, _batch=fresh_controls, _targets={job[2] for job in jobs})
             rig._key_use_ik(obj, context.scene.frame_current, limbs=limbs, enabled=True)
             rig._set_ik_enabled(context, obj, True, limbs=limbs)
             context.view_layer.update()
-    # Animation-rig widgets stay on Create Animation Rig / Add IK. IK Tools
-    # keeps octahedral bones unless this armature already has that rig.
-    if rig.armature_has_animation_rig(obj):
-        from .control_appearance import style_ik_controls
-        style_ik_controls(context, obj)
+    # Animation-rig widgets are applied only by Create Animation Rig / Add IK
+    # (finalize_ik_controls). IK Tools always makes plain octahedral controls,
+    # even on an armature that has (or once had) an Animation Rig.
     return len(jobs)
 
 

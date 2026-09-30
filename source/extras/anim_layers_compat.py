@@ -126,9 +126,39 @@ def available():
 # Layer state queries
 # --------------------------------------------------------------------------
 
+_plain_objects = set()
+
+
+@contextmanager
+def plain_scope(obj):
+    """Treat ``obj`` as an ordinary single-action object for the with-block.
+
+    Used while an import, a whole-action tool or a flattened edit session has
+    temporarily put the object in plain mode (NLA off, one assigned action).
+    Nested tools then bind that action directly instead of writing into an AL
+    layer, which would clear the action the outer operation is building.
+    """
+    key = obj.as_pointer()
+    nested = key in _plain_objects
+    _plain_objects.add(key)
+    try:
+        yield
+    finally:
+        if not nested:
+            _plain_objects.discard(key)
+
+
+def in_plain_scope(obj):
+    try:
+        return obj is not None and obj.as_pointer() in _plain_objects
+    except ReferenceError:
+        return False
+
+
 def anim_layers_enabled(obj):
-    """True when Animation Layers is on for this object with at least one layer."""
-    if obj is None:
+    """True when Animation Layers is on for this object with at least one layer
+    (and the object is not temporarily in plain mode, see ``plain_scope``)."""
+    if obj is None or in_plain_scope(obj):
         return False
     als = getattr(obj, 'als', None)
     layers = getattr(obj, 'Anim_Layers', None)
@@ -884,7 +914,8 @@ def layer_edit_session(obj, context=None, frame_range=None):
             anim.use_nla = False
             assign_action(anim, flat)
             before = _channel_keys(flat, 'OBJECT')
-            yield flat
+            with plain_scope(obj):
+                yield flat
             after = _channel_keys(flat, 'OBJECT')
             curves = {(fc.data_path, fc.array_index): fc for fc in get_all_action_fcurves(flat, 'OBJECT')}
             # A changed channel is written back on every frame it is keyed: an
@@ -954,7 +985,8 @@ def plain_action_mode(obj, context=None):
         # The tool's "current action" is the active layer's.
         assign_action(anim, active)
         _set_slot(anim, slot)
-        yield
+        with plain_scope(obj):
+            yield
 
 
 # --------------------------------------------------------------------------
