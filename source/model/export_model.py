@@ -307,8 +307,8 @@ class SUB_OP_model_exporter(Operator):
         name="Mesh Weights",
         description="If a mesh is weighted to only one bone, this optimization improves performance. (Can cause issues if the mesh deforms!)",
         items=(
-            ('ENABLED', "Optimize mesh weights by parenting to a bone where possible.", "This will improve performance, recommended for meshes that don't deform."),
-            ('DISABLED', "Don't optimize mesh weights", "Mesh Weights will be exported as-is. (Recommended on meshes that deform.)"),
+            ('ENABLED', "Parent to Bone (Optimize)", "This will improve performance, recommended for meshes that don't deform."),
+            ('DISABLED', "Keep Weights As-Is", "Mesh Weights will be exported as-is. (Recommended on meshes that deform.)"),
         ),
         default='DISABLED',
     )
@@ -326,8 +326,8 @@ class SUB_OP_model_exporter(Operator):
         name='Mesh Modifiers',
         description='Ignore or Apply the Mesh Modifiers',
         items=(
-            ('APPLY', 'Apply Modifiers', 'Applies any mesh modifiers. Remember that some modifiers work strangely with un-applied transforms, if you notice export issues please apply transforms before exporting.'),
-            ('IGNORE', 'Ignore Modifiers', 'Ignores the mesh modifiers.'),
+            ('APPLY', 'Apply', 'Applies any mesh modifiers. Remember that some modifiers work strangely with un-applied transforms, if you notice export issues please apply transforms before exporting.'),
+            ('IGNORE', 'Ignore', 'Ignores the mesh modifiers.'),
         ),
         default='APPLY',
     )
@@ -335,9 +335,9 @@ class SUB_OP_model_exporter(Operator):
         name='Shape Keys',
         description="Ultimate doesn't support shape keys, so specify how to deal with blender shape keys.",
         items=(
-            ('EXPORT_INCLUDE_ORIGINAL', 'Convert "VIS" Keys to New Meshes, and still export the base mesh', 'Keys whose name contain `_VIS` (e.g "Happy_VIS") will become a new mesh, AND the base mesh will ALSO be exported'),
-            ('EXPORT_EXCULDE_ORIGINAL', 'Convert "VIS" Keys to New Meshes, but no longer export the base mesh', 'Keys whose name contain `_VIS` (e.g "Happy_VIS") will become a new mesh, BUT the base mesh will NOT be exported.'),
-            ('IGNORE_SHAPEKEYS', 'Ignore Shapekeys','Shapekeys will be completely ignored. The current Mix will be ignored. Same as clearing the keys. '),
+            ('EXPORT_INCLUDE_ORIGINAL', 'VIS Keys to Meshes + Base Mesh', 'Keys whose name contain `_VIS` (e.g "Happy_VIS") will become a new mesh, AND the base mesh will ALSO be exported'),
+            ('EXPORT_EXCULDE_ORIGINAL', 'VIS Keys to Meshes, No Base Mesh', 'Keys whose name contain `_VIS` (e.g "Happy_VIS") will become a new mesh, BUT the base mesh will NOT be exported.'),
+            ('IGNORE_SHAPEKEYS', 'Ignore','Shapekeys will be completely ignored. The current Mix will be ignored. Same as clearing the keys. '),
         ),
         default='IGNORE_SHAPEKEYS',
     )
@@ -346,8 +346,8 @@ class SUB_OP_model_exporter(Operator):
         name='Ignore Meshes',
         description="You can choose to not export some meshes on the model",
         items=(
-            ('IGNORE_STARTING_UNDERSCORE', 'Ignore Meshes whose name starts with an Underscore "_"', 'For example, a mesh whose name is "_test" will not be exported.'),
-            ('NONE', "Don't Ignore Any Meshes", "Won't ignore any meshes"),
+            ('IGNORE_STARTING_UNDERSCORE', 'Skip Meshes Named "_..."', 'For example, a mesh whose name is "_test" will not be exported.'),
+            ('NONE', "Export All Meshes", "Won't ignore any meshes"),
         ),
         default='NONE',
     )
@@ -383,38 +383,45 @@ class SUB_OP_model_exporter(Operator):
         return {'RUNNING_MODAL'}
 
     def draw(self, context):
-        # Drawn as the folder picker's side panel. Before this method existed
-        # Blender listed every option automatically; keep all of them here.
+        # Drawn as the folder picker's narrow side panel: labels sit above their
+        # values (no split rows) so nothing is cut off. Before this method
+        # existed Blender listed every option automatically; keep all of them.
         layout = self.layout
-        layout.use_property_split = True
+        layout.use_property_split = False
         layout.use_property_decorate = False
 
         box = layout.box()
-        box.label(text='Files', icon='FILE')
-        column = box.column(heading='Export', align=True)
-        for name in ('include_numdlb', 'include_numshb', 'include_numshexb', 'include_nusktb',
-                     'include_numatb', 'include_nuhlpb', 'include_nutexb'):
-            column.prop(self, name)
+        box.label(text='Files to Export', icon='FILE')
+        grid = box.grid_flow(row_major=True, columns=2, even_columns=True, align=True)
+        for name, text in (('include_numdlb', '.numdlb'), ('include_numshb', '.numshb'),
+                           ('include_numshexb', '.numshexb'), ('include_nusktb', '.nusktb'),
+                           ('include_numatb', '.numatb'), ('include_nuhlpb', '.nuhlpb'),
+                           ('include_nutexb', '.nutexb')):
+            grid.prop(self, name, text=text)
 
         box = layout.box()
         box.label(text='Options', icon='PREFERENCES')
-        for name in ('linked_nusktb_settings', 'optimize_mesh_weights_to_parent_bone',
-                     'armature_position', 'apply_modifiers', 'split_shape_keys',
-                     'ignore_underscore_meshes'):
-            box.prop(self, name)
+        column = box.column(align=False)
+        for name, text in (('linked_nusktb_settings', 'Bone Linkage'),
+                           ('optimize_mesh_weights_to_parent_bone', 'Mesh Weights'),
+                           ('armature_position', 'Armature Position'),
+                           ('apply_modifiers', 'Mesh Modifiers'),
+                           ('split_shape_keys', 'Shape Keys'),
+                           ('ignore_underscore_meshes', 'Meshes')):
+            item = column.column(align=True)
+            item.label(text=text)
+            item.prop(self, name, text='')
 
         box = layout.box()
         box.label(text='Materials', icon='MATERIAL')
         if self.material_count:
-            box.label(
-                text=f'{self.material_count} material(s) have no Smash shader label.',
-                icon='INFO',
-            )
+            verb = 'needs' if self.material_count == 1 else 'need'
+            box.label(text=f'{self.material_count} {verb} a Smash shader', icon='INFO')
         else:
-            box.label(text='All materials already use a Smash shader.', icon='CHECKMARK')
-        box.prop(self, 'convert_materials')
+            box.label(text='All use Smash shaders', icon='CHECKMARK')
+        box.prop(self, 'convert_materials', text='Convert Non-Smash')
 
-        layout.prop(self, 'use_debug_timer')
+        layout.prop(self, 'use_debug_timer', text='Debug Timing Stats')
 
     def execute(self, context):
         # Convert before the preflight so the checks see the converted result.
