@@ -821,7 +821,7 @@ def _apply_shapes(context, armature_obj):
                 pass
         shaped += 1
     from .control_appearance import style_ik_controls
-    style_ik_controls(context, armature_obj)
+    style_ik_controls(context, armature_obj, include_plain=True)
     return shaped
 
 
@@ -1761,7 +1761,7 @@ def finalize_ik_controls(armature_obj, context=None):
     context = context or bpy.context
     ik_channels.ensure(armature_obj, context)
     from .control_appearance import style_ik_controls
-    style_ik_controls(context, armature_obj)
+    style_ik_controls(context, armature_obj, include_plain=True)
     for bone in armature_obj.data.bones:
         if canonical_bone_name(bone.name) in {'LegC', 'ClavicleC'}:
             bone.hide = True

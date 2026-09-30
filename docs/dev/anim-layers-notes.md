@@ -76,3 +76,11 @@ These fail identically on the original commit `8813339`, with the same benchmark
 - **Upper-layer actions are excluded from Mirror All and the animation switcher** (`upper_layer_actions`). They hold offsets, not poses: an Add layer's scale offset is 0, which Mirror All cannot invert.
 - **Pre-existing, not layer-specific:** Mirror All walks every action in the file that matches the armature, so any stray action with zero-scale keys still makes it fail.
 - **Export warns about object-mode transform keys on upper layers,** the same way it already did for the assigned action.
+
+## Fixes after first use
+
+- **Import onto an IK rig placed nothing.** `layered_import` runs the importer in plain mode (AL paused, NLA off, the new action assigned), but AL was still "on". The IK refresh inside the import (`ik_channels.match` → `layer_edit_session`) therefore treated the rig as layered and wrote back through `write_pose_to_active_layer`. That entered tweak mode on an AL layer and cleared the imported action, so the import found no action to place, for both Base and New Layer. `plain_scope(obj)` now makes `anim_layers_enabled()` false for an object while `layered_import`, `plain_action_mode` or the flattened part of `layer_edit_session` holds it, and data-layer sync skips it too. Covered by `test_anim_layers_ik_import_blender.py`.
+- **IK Tools made rig-widget controls** (not AL-specific). `create_controls` styled the controls with Animation Rig widgets whenever the armature carried `sub_animation_rig`. That flag stays on a rig that once had the Animation Rig, and the IK/FK sync handler sets it on any IK rig that isn't yet marked independent, a window `create_controls` left open.
+  - `create_controls` now pauses that handler while it builds, never styles, and marks its controls `sub_ik_plain`.
+  - `style_ik_controls` skips plain controls unless `include_plain`, which only Create Animation Rig and Add IK pass, clearing the mark.
+  - Covered by `test_ik_tools_plain_controls_blender.py`.

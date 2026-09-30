@@ -47,13 +47,23 @@ def controls(obj):
     return {n: info for n, info in result.items() if n in obj.pose.bones}
 
 
-def style_ik_controls(context, obj):
-    """Assign animation-rig widgets and pose tools to IK controls."""
+def style_ik_controls(context, obj, include_plain=False):
+    """Assign animation-rig widgets and pose tools to IK controls.
+
+    Controls made by IK Tools are marked plain and keep their octahedral look
+    unless ``include_plain`` (Create Animation Rig / Add IK converting them),
+    which also clears the mark.
+    """
+    from .ik_channels import PLAIN_CONTROL
     collection = obj.data.collections.get('IK Controls') or obj.data.collections.new(
         'IK Controls'
     )
     for name, (kind, target, shape, tool) in controls(obj).items():
         pb = obj.pose.bones[name]
+        if pb.bone.get(PLAIN_CONTROL):
+            if not include_plain:
+                continue
+            del pb.bone[PLAIN_CONTROL]
         pb.bone['sub_ik_control_target'] = target
         pb.bone['sub_ik_control_kind'] = kind
         pb.bone['sub_component_control'] = True

@@ -197,3 +197,37 @@ def draw_panel(idname, context=None):
     panel.layout = layout
     cls.draw(panel, context or bpy.context)
     return layout.log
+
+
+def build_limb_armature(name='IKRig', action_name='a00wait1'):
+    """Trans + one arm (ShoulderL/ArmL/HandL) + one leg (LegL/KneeL/FootL), bent
+    so IK has a pole. The arm swings: ArmL z-rot = 2*frame degrees."""
+    import math
+    from mathutils import Quaternion
+    if bpy.context.object is not None and bpy.context.object.mode != 'OBJECT':
+        bpy.ops.object.mode_set(mode='OBJECT')
+    bpy.ops.object.armature_add(enter_editmode=True)
+    arma = bpy.context.object
+    arma.name = name
+    edit = arma.data.edit_bones
+    edit[0].name = 'Trans'
+
+    def bone(bone_name, head, tail, parent, connect=False):
+        b = edit.new(bone_name)
+        b.head, b.tail, b.parent = head, tail, edit[parent]
+        b.use_connect = connect
+
+    bone('ShoulderL', (0.2, 0, 1.5), (0.5, 0.05, 1.5), 'Trans')
+    bone('ArmL', (0.5, 0.05, 1.5), (0.8, 0, 1.5), 'ShoulderL', True)
+    bone('HandL', (0.8, 0, 1.5), (0.9, 0, 1.5), 'ArmL', True)
+    bone('LegL', (0.1, 0, 1), (0.1, -0.05, 0.5), 'Trans')
+    bone('KneeL', (0.1, -0.05, 0.5), (0.1, 0, 0.05), 'LegL', True)
+    bone('FootL', (0.1, 0, 0.05), (0.1, -0.15, 0), 'KneeL', True)
+    bpy.ops.object.mode_set(mode='POSE')
+    action = bpy.data.actions.new(action_name)
+    _assign(arma, action)
+    for frame in FRAMES:
+        arma.pose.bones['ArmL'].rotation_quaternion = Quaternion((0, 0, 1), math.radians(2 * frame))
+        arma.pose.bones['ArmL'].keyframe_insert('rotation_quaternion', frame=frame)
+    bpy.ops.object.mode_set(mode='OBJECT')
+    return arma, action
