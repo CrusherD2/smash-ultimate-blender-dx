@@ -659,18 +659,20 @@ POPUP_PANEL = 'SUB_PT_anim_layers_popup'
 
 
 def draw_layers_entry(layout, obj):
-    """Smash-panel entry for AL: a summary line and a button opening the wide
-    two-column layer popup (``SUB_PT_anim_layers_popup``)."""
+    """Smash-panel entry for AL: a summary line and a popover button opening
+    the wide two-column layer popup (``SUB_PT_anim_layers_popup``)."""
     info = detect()
     if info is None:
         return None
     box = layout.box()
     row = box.row(align=True)
+    # Popovers anchor below their button with Blender's pointer triangle. The
+    # popup opens under the button's bottom edge, so a slightly taller row
+    # drops it a little further from the summary text.
+    row.scale_y = 1.15
     row.label(text=layers_summary(obj), icon='NLA')
     if panel_id():
-        op = row.operator('wm.call_panel', text='Edit Layers…', icon='PREFERENCES')
-        op.name = POPUP_PANEL
-        op.keep_open = True
+        row.popover(panel=POPUP_PANEL, text='Edit Layers', icon='PREFERENCES')
     message = untested_message(info)
     if message:
         box.label(text=message, icon='ERROR')
