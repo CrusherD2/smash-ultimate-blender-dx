@@ -162,7 +162,23 @@ def _fighter_dirs(directory: str) -> list[str]:
     return found
 
 
+def _select_first_model(ssp):
+    """After the list is rebuilt, select its first model and re-derive the
+    eyelid default for it. Changing the index runs the same sync, but an
+    unchanged index (a new folder whose first entry is also index 0) does not,
+    which left the checkbox reflecting the previous folder."""
+    if ssp.model_import_models and ssp.model_import_models_index != 0:
+        ssp.model_import_models_index = 0
+    sync_auto_import_default_eyelid(ssp)
+
+
 def populate_mods_directory_models(ssp, directory: str) -> int:
+    count = _populate_mods_directory_models(ssp, directory)
+    _select_first_model(ssp)
+    return count
+
+
+def _populate_mods_directory_models(ssp, directory: str) -> int:
     fighters = _fighter_dirs(directory)
     if fighters:
         ssp.model_import_models.clear()
@@ -252,6 +268,12 @@ def _folder_has_model_files(folder: str) -> bool:
 
 
 def populate_individual_model(ssp, directory: str) -> int:
+    count = _populate_individual_model(ssp, directory)
+    _select_first_model(ssp)
+    return count
+
+
+def _populate_individual_model(ssp, directory: str) -> int:
     ssp.model_import_models.clear()
     model_folders = find_model_folders(directory)
     if not model_folders:

@@ -93,6 +93,15 @@ class SUB_AddonPreferences(AddonPreferences):
         default=True,
     )
 
+    auto_enable_smash_viewport: BoolProperty(
+        name="Enable Smash Viewport Engine Automatically",
+        description="When Blender starts and whenever a file is opened, turn on the Smash Viewport "
+                    "Engine (Misc panel) so Rendered viewport shading uses it. Needs the Smash "
+                    "Viewport plugin; you can still turn it off per file",
+        default=False,
+        update=lambda self, context: _auto_enable_smash_viewport_now(),
+    )
+
     show_progress_badge: BoolProperty(
         name="Show Progress Badge",
         description="During long operations, show the percentage, the count out of the total "
@@ -168,6 +177,10 @@ class SUB_AddonPreferences(AddonPreferences):
         row.operator("sub.update_whats_new", text="What's New in This Version", icon='TEXT')
 
         box = layout.box()
+        box.label(text="Smash Viewport")
+        box.prop(self, "auto_enable_smash_viewport")
+
+        box = layout.box()
         box.label(text="Interface")
         box.prop(self, "show_panel_help_buttons")
         box.prop(self, "show_progress_badge")
@@ -189,6 +202,14 @@ CLASSES = (
     SUB_OP_model_export_path,
     SUB_AddonPreferences,
 )
+
+
+def _auto_enable_smash_viewport_now():
+    try:
+        from .extras.smash_viewport import auto_enable_if_requested
+        auto_enable_if_requested()
+    except Exception:
+        pass
 
 
 def get_addon_preferences(context=None):

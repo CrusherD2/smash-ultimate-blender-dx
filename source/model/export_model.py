@@ -383,16 +383,38 @@ class SUB_OP_model_exporter(Operator):
         return {'RUNNING_MODAL'}
 
     def draw(self, context):
-        # Drawn as the folder picker's side panel.
+        # Drawn as the folder picker's side panel. Before this method existed
+        # Blender listed every option automatically; keep all of them here.
         layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+
+        box = layout.box()
+        box.label(text='Files', icon='FILE')
+        column = box.column(heading='Export', align=True)
+        for name in ('include_numdlb', 'include_numshb', 'include_numshexb', 'include_nusktb',
+                     'include_numatb', 'include_nuhlpb', 'include_nutexb'):
+            column.prop(self, name)
+
+        box = layout.box()
+        box.label(text='Options', icon='PREFERENCES')
+        for name in ('linked_nusktb_settings', 'optimize_mesh_weights_to_parent_bone',
+                     'armature_position', 'apply_modifiers', 'split_shape_keys',
+                     'ignore_underscore_meshes'):
+            box.prop(self, name)
+
+        box = layout.box()
+        box.label(text='Materials', icon='MATERIAL')
         if self.material_count:
-            layout.label(
+            box.label(
                 text=f'{self.material_count} material(s) have no Smash shader label.',
                 icon='INFO',
             )
         else:
-            layout.label(text='All materials already use a Smash shader.', icon='CHECKMARK')
-        layout.prop(self, 'convert_materials')
+            box.label(text='All materials already use a Smash shader.', icon='CHECKMARK')
+        box.prop(self, 'convert_materials')
+
+        layout.prop(self, 'use_debug_timer')
 
     def execute(self, context):
         # Convert before the preflight so the checks see the converted result.

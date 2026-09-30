@@ -11,6 +11,12 @@ the "What's New" popup shows them once after the update installs. Sections
 that aren't headed by a version number (like "Unreleased") are never shown.
 
 ## Unreleased
+- The Model Export folder picker shows all its options again (which files to export, bone linkage, mesh weights, armature position, modifiers, shape keys, ignored meshes), alongside Convert Non-Smash Materials
+- New preference: Enable Smash Viewport Engine Automatically (off by default) turns the Smash Viewport engine on when Blender starts and when you open a file. Also available in the Misc panel's Smash Viewport section
+- Animations imported with Import Selected Animations are deselected afterwards; any that failed stay selected so you can retry
+- Auto-import Default Eyelid is checked as soon as you browse to a model whose motion folder has a00defaulteyelid, without clicking the model first
+- IK Tools always creates plain IK controls, even on an armature that once had an Animation Rig; only Create Animation Rig and Add IK apply rig widgets
+- Importing onto a rig that already has IK works with Animation Layers on (it used to import nothing)
 - Works with the Animation Layers add-on (if you own it): exported animations combine every unmuted layer, so the file matches the viewport, including material, visibility and camera animation
 - Layered animation no longer exports just the layer you're editing, and IK/rig edits are protected from the Animation Layers crash again (the old integration relied on functions the released add-on doesn't have)
 - Material/visibility tracks and camera lens values get layers that follow Animation Layers; visibility on an upper layer overrides the layers below

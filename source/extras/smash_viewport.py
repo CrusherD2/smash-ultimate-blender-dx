@@ -3802,6 +3802,13 @@ def draw_smash_viewport_ui(layout, context):
         return
     box = layout.column()
     box.prop(ssp, "smash_viewport", text="Smash Viewport Engine")
+    try:
+        from ..addon_preferences import get_addon_preferences
+        prefs = get_addon_preferences(context)
+    except Exception:
+        prefs = None
+    if prefs is not None:
+        box.prop(prefs, "auto_enable_smash_viewport", text="Enable Automatically")
     path = native_plugin_path()
     if path:
         box.label(text="Plugin: " + os.path.basename(path), icon="CHECKMARK")
@@ -5325,6 +5332,31 @@ class SUB_RenderEngine_smash_viewport(bpy.types.RenderEngine):
         _draw_smash_overlay(context, depsgraph)
 
 
+def auto_enable_if_requested(scene=None):
+    """Turn the Smash Viewport Engine checkbox on when the add-on preference
+    asks for it and the native plugin is available. Returns True if it did."""
+    try:
+        from ..addon_preferences import get_addon_preferences
+        prefs = get_addon_preferences()
+    except Exception:
+        prefs = None
+    if prefs is None or not getattr(prefs, "auto_enable_smash_viewport", False):
+        return False
+    scene = scene or _first_scene()
+    ssp = getattr(scene, "sub_scene_properties", None) if scene is not None else None
+    if ssp is None or ssp.smash_viewport or not native_plugin_path():
+        return False
+    ssp.smash_viewport = True
+    return True
+
+
+def _auto_enable_then_resume():
+    """Startup/file-open entry: apply the auto-enable preference, then resume."""
+    if _first_scene() is not None:
+        auto_enable_if_requested()
+    return _resume_if_enabled()
+
+
 def _resume_if_enabled():
     global _resume_attempts, _ignore_update
     scene = _first_scene()
@@ -5414,7 +5446,7 @@ def _load_post(_dummy):
     _heal_smash_file_viewport_state()
     _subscribe_engine()
     _clear_shade_caches()
-    _resume_if_enabled()
+    _auto_enable_then_resume()
 
 
 _SMASH_VP_CLASSES = (
@@ -5526,7 +5558,7 @@ def register():
         if _on_undo_redo not in coll:
             coll.append(_on_undo_redo)
     _subscribe_engine()
-    bpy.app.timers.register(_resume_if_enabled, first_interval=0.15)
+    bpy.app.timers.register(_auto_enable_then_resume, first_interval=0.15)
 
 
 def unregister():
