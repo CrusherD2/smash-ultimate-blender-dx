@@ -152,8 +152,8 @@ for obj in (cam, arma):
         log = F.draw_panel(panel)
         popovers = [c for c in log if c[0] == 'popover']
         assert popovers and popovers[0][2].get('panel') == 'SUB_PT_anim_layers_popup', (obj.name, panel, popovers)
-        assert any(c[0] == 'label' and 'Animation Layers:' in str(c[2].get('text', '')) for c in log), (obj.name, panel)
-        assert any(c[0] == 'label' and 'Data layers' in str(c[2].get('text', '')) for c in log), (obj.name, panel)
+        text = popovers[0][2].get('text', '')
+        assert obj.Anim_Layers[obj.als.layer_index].name in text and 'layers' in text, text
     if obj.type == 'ARMATURE':
         tools = F.draw_panel('SUB_PT_animation_tools')
         assert any(c[0] == 'popover' and c[2].get('panel') == 'SUB_PT_anim_layers_popup' for c in tools), 'Ultimate Anim Tools layers entry'
@@ -166,6 +166,7 @@ for obj in (arma, cam):
     bpy.context.view_layer.objects.active = obj
     log = F.draw_panel('SUB_PT_anim_layers_popup')
     assert any(c[0] == 'split' for c in log), 'two columns'
+    assert any(c[0] == 'label' and 'Data layers' in str(c[2].get('text', '')) for c in log), 'data-layer status in popup'
     assert any(c[0] == 'template_list' and 'LAYERS_UL_list' in c[1] for c in log), 'AL layer list'
     ops = {c[1][0] for c in log if c[0] == 'operator' and c[1]}
     assert {'anim.add_anim_layer', 'anim.layers_merge_down', 'anim.bones_in_layer'} <= ops, ops

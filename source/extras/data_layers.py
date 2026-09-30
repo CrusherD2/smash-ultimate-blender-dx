@@ -566,39 +566,63 @@ def status(obj):
         return None
     tracks = tagged_tracks(data)
     if not tracks:
-        return 'Data layers: none yet (created when material, visibility or lens keys exist)'
+        return 'Data layers: none yet'
     layers = sum(1 for t in tracks if not is_vis_track(t))
-    if layers != len(obj.Anim_Layers) or [track_uid(t) for t in tracks if not is_vis_track(t)] != \
-            [item.get(UID_KEY) for item in obj.Anim_Layers]:
+    if out_of_sync_reasons(obj):
         return 'Data layers: out of sync'
     kind = 'material/visibility' if obj.type == 'ARMATURE' else 'lens'
-    return f'Data layers: {layers} ({kind}; visibility layers override)'
+    return f'Data layers: {layers} ({kind})'
+
+
+def status_hint(obj):
+    data = data_block(obj)
+    if data is None or not compat.anim_layers_enabled(obj):
+        return None
+    if not tagged_tracks(data):
+        return 'Created when material, visibility or lens keys exist'
+    return 'Visibility on upper layers overrides' if obj.type == 'ARMATURE' else None
+
+
+def _draw_data_layers(layout, obj):
+    """Data-layer status with sync/remove, for the popup."""
+    text = status(obj)
+    if not text:
+        return
+    col = layout.box().column(align=True)
+    row = col.row(align=True)
+    row.alert = bool(out_of_sync_reasons(obj))
+    row.label(text=text, icon='MATERIAL' if obj.type == 'ARMATURE' else 'CAMERA_DATA')
+    row.operator(SUB_OP_sync_data_layers.bl_idname, text='', icon='FILE_REFRESH')
+    if managed(obj):
+        row.operator(SUB_OP_remove_data_layers.bl_idname, text='', icon='X')
+    hint = status_hint(obj)
+    if hint:
+        col.label(text=hint, icon='INFO')
 
 
 def draw_layers_section(layout, context, obj, *, import_target=False, batch=False):
-    """Smash-panel section: layer summary + popup button, then one row with the
-    data-layer status (sync/remove) and, where it applies, Import Into.
-
-    Drawn for armatures and cameras; nothing when AL is not enabled."""
+    """Smash-panel section: a full-width layer button (opens the popup), a
+    warning only when data layers need a sync, and Import Into / the batch
+    option where they apply. Everything else lives in the popup, so it stays
+    readable in a narrow sidebar."""
     box = compat.draw_layers_entry(layout, obj)
     if box is None or obj is None or data_block(obj) is None:
         return
     if not compat.anim_layers_enabled(obj):
         return
+    if out_of_sync_reasons(obj):
+        row = box.row(align=True)
+        row.alert = True
+        row.label(text='Data layers out of sync', icon='ERROR')
+        row.operator(SUB_OP_sync_data_layers.bl_idname, text='Sync', icon='FILE_REFRESH')
     ssp = getattr(context.scene, 'sub_scene_properties', None)
-    text = status(obj)
-    row = box.row(align=False)
-    if text:
-        status_row = row.row(align=True)
-        status_row.label(text=text, icon='MATERIAL' if obj.type == 'ARMATURE' else 'CAMERA_DATA')
-        status_row.operator(SUB_OP_sync_data_layers.bl_idname, text='', icon='FILE_REFRESH')
-        if managed(obj):
-            status_row.operator(SUB_OP_remove_data_layers.bl_idname, text='', icon='X')
-    if ssp is not None and import_target:
-        target = row.row(align=True)
-        target.label(text='Import Into:')
-        target.prop(ssp, 'anim_import_layer_target', expand=True)
-    if ssp is not None and batch:
+    if ssp is None:
+        return
+    if import_target:
+        split = box.split(factor=0.3, align=True)
+        split.label(text='Import Into')
+        split.row(align=True).prop(ssp, 'anim_import_layer_target', expand=True)
+    if batch:
         box.prop(ssp, 'anim_batch_apply_layers')
 
 
@@ -625,6 +649,7 @@ class SUB_PT_anim_layers_popup(bpy.types.Panel):
         if not compat.anim_layers_enabled(obj):
             right.label(text='Turn Animation Layers on to see layer settings.', icon='INFO')
             return
+        _draw_data_layers(right, obj)
         ssp = getattr(context.scene, 'sub_scene_properties', None)
         for kind, label, prop in (('Settings', 'Layer Settings', 'anim_layers_popup_settings'),
                                   ('Tools', 'Layer Tools', 'anim_layers_popup_tools'),
