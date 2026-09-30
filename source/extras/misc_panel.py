@@ -104,7 +104,6 @@ class SUB_PT_animation_tools(Panel):
                 arm_ik = find_anim_rig_armature(context)
                 if arm_ik is not None and armature_has_ik(arm_ik):
                     box_ik = box.box()
-                    box_ik.label(text="IK / FK", icon="CON_KINEMATIC")
                     _draw_ik_fk_switch_rows(box_ik, arm_ik)
                     col = box.column(align=True)
                     col.separator()

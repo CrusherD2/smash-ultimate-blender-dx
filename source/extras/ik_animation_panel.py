@@ -49,7 +49,6 @@ class SUB_PT_ik_animation_tools(Panel):
         if arm and arm.data.get('sub_independent_ik'):
             from .anim_rig_extras import _draw_ik_stretch_rows
             stretch_box = box.box()
-            stretch_box.label(text='Independent IK')
             _draw_ik_stretch_rows(stretch_box, arm)
 
         # Setup is used less often than posing; keep it out of the daily workflow.
