@@ -53,4 +53,17 @@ rig.finalize_ik_controls(flagged, bpy.context)
 for n in controls(flagged):
     assert flagged.pose.bones[n].custom_shape is not None, n
     assert not flagged.data.bones[n].get(ik.PLAIN_CONTROL), n
+
+# IK / FK section: IK|FK pairs with the current mode pressed, stretch controls.
+extras = importlib.import_module(MODULE + '.source.extras.anim_rig_extras')
+log = []
+extras._draw_ik_fk_switch_rows(F.StubLayout(log), fresh)
+modes = [(c[2]['text'], c[2]['depress']) for c in log
+         if c[0] == 'operator' and c[1] and c[1][0] == 'sub.anim_rig_toggle_ik_fk']
+assert modes == [('IK', True), ('FK', False)] * 3, modes
+assert not any('Switch to' in str(c[2].get('text', '')) for c in log)
+props = [(c[1][1], c[2].get('text')) for c in log if c[0] == 'prop' and len(c[1]) > 1]
+assert ('sub_ik_progressive_scale_arms', 'Progressive Scale') in props, props
+assert ('sub_ik_stretch_chain_legs', 'Chain') in props, props
+assert ('sub_ik_arm_pull', 'Pull L') in props, props
 print('ik tools plain controls: OK')

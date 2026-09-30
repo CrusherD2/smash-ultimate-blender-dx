@@ -50,36 +50,59 @@ def has_finger_controls(armature_obj):
     return finger_sliders.has_finger_sliders(armature_obj)
 
 
+_LABEL_FACTOR = 0.3
+
+
+def _labeled_row(column, text=''):
+    """Row whose label sits in a fixed-width first column, so every row in
+    the IK / FK section lines up. Returns the value area."""
+    split = column.row(align=True).split(factor=_LABEL_FACTOR, align=True)
+    split.label(text=text)
+    return split.row(align=True)
+
+
+def _pull_label(pole_name):
+    """'ArmIKL' -> 'Pull L'; other pole names are kept as they are."""
+    if pole_name.startswith('ArmIK') and len(pole_name) > len('ArmIK'):
+        return 'Pull ' + pole_name[len('ArmIK'):]
+    return pole_name + ' Pull'
+
+
 def _draw_ik_stretch_rows(layout, arm, has_arms=None, has_legs=None):
     if arm is None or not arm.data.get('sub_independent_ik'):
         return
     has_arms = armature_has_ik(arm, 'ARMS') if has_arms is None else has_arms
     has_legs = armature_has_ik(arm, 'LEGS') if has_legs is None else has_legs
-    if has_arms:
-        row = layout.row(align=True)
-        row.operator('sub.key_ik_stretch', text='IK Stretch Arms',
-                     depress=arm.data.sub_ik_stretch_arms).limbs = 'ARMS'
-        row.prop(arm.data, 'sub_ik_stretch_chain_arms', text='Stretch Chain')
-        layout.prop(arm.data, 'sub_ik_progressive_scale_arms')
-        from .ik_channels import ARM_PULL_PROPERTY, chains
-        for _kind, _names, _target, pole_name in chains(arm, 'ARMS'):
-            pole = arm.pose.bones.get(pole_name)
-            if pole is None:
-                continue
-            pull_row = layout.row(align=True)
-            pull_row.enabled = (
-                arm.data.sub_ik_stretch_arms and arm.data.sub_ik_stretch_chain_arms)
-            pull_row.prop(pole.bone, ARM_PULL_PROPERTY, text=f'{pole_name} Pull', slider=True)
-    if has_legs:
-        row = layout.row(align=True)
-        row.operator('sub.key_ik_stretch', text='IK Stretch Legs',
-                     depress=arm.data.sub_ik_stretch_legs).limbs = 'LEGS'
-        row.prop(arm.data, 'sub_ik_stretch_chain_legs', text='Stretch Chain')
-        layout.prop(arm.data, 'sub_ik_progressive_scale_legs')
+    if not (has_arms or has_legs):
+        return
+    from .ik_channels import ARM_PULL_PROPERTY, chains
+    layout.label(text='Stretch', icon='CON_STRETCHTO')
+    for kind, label, present in (('ARMS', 'Arms', has_arms), ('LEGS', 'Legs', has_legs)):
+        if not present:
+            continue
+        suffix = kind.lower()
+        stretch = getattr(arm.data, 'sub_ik_stretch_' + suffix)
+        chain = getattr(arm.data, 'sub_ik_stretch_chain_' + suffix)
+        values = _labeled_row(layout.column(align=True), label)
+        values.operator('sub.key_ik_stretch', text='Stretch', depress=stretch).limbs = kind
+        values.prop(arm.data, 'sub_ik_stretch_chain_' + suffix, text='Chain', toggle=True)
+        # Sliders need the full width to show their names.
+        column = layout.column(align=True)
+        column.prop(arm.data, 'sub_ik_progressive_scale_' + suffix, text='Progressive Scale', slider=True)
+        if kind == 'ARMS':
+            poles = [arm.pose.bones[pole] for _kind, _names, _target, pole in chains(arm, 'ARMS')
+                     if pole in arm.pose.bones]
+            if poles:
+                pulls = column.row(align=True)
+                # Pull only acts while Stretch and Chain are both on.
+                pulls.enabled = stretch and chain
+                for pole in poles:
+                    pulls.prop(pole.bone, ARM_PULL_PROPERTY, text=_pull_label(pole.name), slider=True)
 
 
 def _draw_ik_fk_switch_rows(layout, arm):
-    """Shared Arms/Legs/Both IK↔FK switches (Animation Rig + IK Tools)."""
+    """Shared Arms/Legs/Both IK/FK mode rows and stretch settings
+    (Animation Rig + IK Tools). The current mode is shown pressed."""
     if arm is None or not armature_has_ik(arm):
         return
     from .create_animation_rig import armature_ik_is_enabled
@@ -98,27 +121,29 @@ def _draw_ik_fk_switch_rows(layout, arm):
 
     has_arms = armature_has_ik(arm, "ARMS")
     has_legs = armature_has_ik(arm, "LEGS")
-    for kind, label, present in (
-        ("ARMS", "Arms", has_arms),
-        ("LEGS", "Legs", has_legs),
-        ("BOTH", "Both", has_arms and has_legs),
-    ):
-        if not present:
+    modes = {kind: ik_enabled(kind) for kind, present in (("ARMS", has_arms), ("LEGS", has_legs)) if present}
+    if has_arms and has_legs:
+        # Pressed only when arms and legs agree.
+        modes["BOTH"] = modes["ARMS"] if modes["ARMS"] == modes["LEGS"] else None
+
+    layout.label(text='Mode', icon='CON_KINEMATIC')
+    column = layout.column(align=True)
+    for kind, label in (("ARMS", "Arms"), ("LEGS", "Legs"), ("BOTH", "Both")):
+        if kind not in modes:
             continue
-        enable_ik = not ik_enabled(kind)
-        row = layout.row(align=True)
-        row.label(text=label)
-        op = row.operator(
-            "sub.anim_rig_toggle_ik_fk",
-            text="Switch to IK" if enable_ik else "Switch to FK",
-        )
-        op.limbs = kind
-        op.set_enabled = True
-        op.enable_ik = enable_ik
-    _draw_ik_stretch_rows(layout, arm, has_arms, has_legs)
+        values = _labeled_row(column, label)
+        for to_ik, text in ((True, "IK"), (False, "FK")):
+            op = values.operator("sub.anim_rig_toggle_ik_fk", text=text,
+                                 depress=modes[kind] is to_ik)
+            op.limbs = kind
+            op.set_enabled = True
+            op.enable_ik = to_ik
+    if arm.data.get('sub_independent_ik'):
+        layout.separator(factor=0.5)
+        _draw_ik_stretch_rows(layout, arm, has_arms, has_legs)
     if animation_needs_ik_match(arm):
-        row = layout.row(align=True)
-        row.operator(
+        layout.separator(factor=0.5)
+        layout.operator(
             "sub.match_ik_to_animation",
             text="Match IK to Current Animation",
             icon="CON_ARMATURE",
