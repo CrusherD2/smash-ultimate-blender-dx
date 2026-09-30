@@ -614,19 +614,63 @@ def panel_id():
     return LIST_PANEL if info is not None and info.has('panel') else None
 
 
+AL_PANELS = {
+    'List': 'ANIMLAYERS_PT_VIEW_3D_List',
+    'Settings': 'ANIMLAYERS_PT_VIEW_3D_Settings',
+    'Tools': 'ANIMLAYERS_PT_VIEW_3D_Tools',
+    'Ops': 'ANIMLAYERS_PT_VIEW_3D_Ops',
+}
+
+
+def draw_al_panel(kind, layout, context):
+    """Draw one of AL's own panels into ``layout``.
+
+    AL's panel draw functions only use ``self.layout`` (and the updater's
+    notice box), so a stand-in object lets us place them in our own columns
+    without registering, subclassing or changing anything of AL's.
+    """
+    cls = bpy.types.Panel.bl_rna_get_subclass_py(AL_PANELS[kind])
+    if cls is None:
+        return False
+    from types import SimpleNamespace
+    proxy = SimpleNamespace(layout=layout, bl_idname=cls.bl_idname, bl_label=cls.bl_label,
+                            bl_space_type=getattr(cls, 'bl_space_type', 'VIEW_3D'),
+                            bl_region_type=getattr(cls, 'bl_region_type', 'UI'))
+    try:
+        cls.draw(proxy, context)
+    except Exception as error:  # a newer AL may draw differently; never break our panel
+        layout.label(text=f'Animation Layers could not draw "{cls.bl_label}": {error}', icon='ERROR')
+    return True
+
+
+def layers_summary(obj):
+    """One-line description of obj's layers for the Smash panels."""
+    if not anim_layers_enabled(obj):
+        return 'Animation Layers: off'
+    index = active_index(obj)
+    strip = layer_strip(obj, index)
+    blend = strip.blend_type.title() if strip is not None else '?'
+    count = len(obj.Anim_Layers)
+    return (f'Animation Layers: {count} layer{"s" if count != 1 else ""} · '
+            f'{obj.Anim_Layers[index].name} ({blend})')
+
+
+POPUP_PANEL = 'SUB_PT_anim_layers_popup'
+
+
 def draw_layers_entry(layout, obj):
-    """Smash-panel entry for AL: a popover with AL's own layer list."""
+    """Smash-panel entry for AL: a summary line and a button opening the wide
+    two-column layer popup (``SUB_PT_anim_layers_popup``)."""
     info = detect()
     if info is None:
         return None
     box = layout.box()
     row = box.row(align=True)
+    row.label(text=layers_summary(obj), icon='NLA')
     if panel_id():
-        row.popover(panel=LIST_PANEL, text='Animation Layers', icon='NLA')
-    else:
-        row.label(text='Animation Layers', icon='NLA')
-    if obj is not None and anim_layers_enabled(obj):
-        row.label(text=f'{len(obj.Anim_Layers)} layers, active {active_index(obj)}')
+        op = row.operator('wm.call_panel', text='Edit Layers…', icon='PREFERENCES')
+        op.name = POPUP_PANEL
+        op.keep_open = True
     message = untested_message(info)
     if message:
         box.label(text=message, icon='ERROR')

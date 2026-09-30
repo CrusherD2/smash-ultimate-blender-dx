@@ -532,6 +532,9 @@ class SubSceneProperties(PropertyGroup):
         description="Whether the Animation Layers section in Ultimate Anim Tools is expanded",
         default=True
     )
+    anim_layers_popup_settings: BoolProperty(name="Layer Settings", default=True)
+    anim_layers_popup_tools: BoolProperty(name="Layer Tools", default=False)
+    anim_layers_popup_bake: BoolProperty(name="Bake Operators", default=False)
     anim_import_layer_target: EnumProperty(
         name="Import Into",
         description="Where imported animations go when Animation Layers is on for the target",

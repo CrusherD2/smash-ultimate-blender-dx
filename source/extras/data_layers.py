@@ -576,31 +576,68 @@ def status(obj):
 
 
 def draw_layers_section(layout, context, obj, *, import_target=False, batch=False):
-    """Smash-panel section: AL popover, data-layer status and actions.
+    """Smash-panel section: layer summary + popup button, then one row with the
+    data-layer status (sync/remove) and, where it applies, Import Into.
 
     Drawn for armatures and cameras; nothing when AL is not enabled."""
     box = compat.draw_layers_entry(layout, obj)
     if box is None or obj is None or data_block(obj) is None:
         return
     if not compat.anim_layers_enabled(obj):
-        box.label(text='Turn Animation Layers on for this object to use layers here.', icon='INFO')
         return
-    text = status(obj)
-    if text:
-        row = box.row(align=True)
-        row.label(text=text, icon='MATERIAL' if obj.type == 'ARMATURE' else 'CAMERA_DATA')
-        row.operator(SUB_OP_sync_data_layers.bl_idname, text='', icon='FILE_REFRESH')
-        if managed(obj):
-            row.operator(SUB_OP_remove_data_layers.bl_idname, text='', icon='X')
     ssp = getattr(context.scene, 'sub_scene_properties', None)
-    if ssp is None:
-        return
-    if import_target:
-        row = box.row(align=True)
-        row.label(text='Import Into:')
-        row.prop(ssp, 'anim_import_layer_target', expand=True)
-    if batch:
+    text = status(obj)
+    row = box.row(align=False)
+    if text:
+        status_row = row.row(align=True)
+        status_row.label(text=text, icon='MATERIAL' if obj.type == 'ARMATURE' else 'CAMERA_DATA')
+        status_row.operator(SUB_OP_sync_data_layers.bl_idname, text='', icon='FILE_REFRESH')
+        if managed(obj):
+            status_row.operator(SUB_OP_remove_data_layers.bl_idname, text='', icon='X')
+    if ssp is not None and import_target:
+        target = row.row(align=True)
+        target.label(text='Import Into:')
+        target.prop(ssp, 'anim_import_layer_target', expand=True)
+    if ssp is not None and batch:
         box.prop(ssp, 'anim_batch_apply_layers')
+
+
+class SUB_PT_anim_layers_popup(bpy.types.Panel):
+    """Wide two-column popup around Animation Layers' own panels: the layer
+    list on the left, its settings, tools and bake operators on the right."""
+    bl_idname = compat.POPUP_PANEL
+    bl_label = 'Animation Layers'
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'HEADER'
+    bl_ui_units_x = 34
+
+    @classmethod
+    def poll(cls, context):
+        return context.object is not None and compat.available()
+
+    def draw(self, context):
+        layout = self.layout
+        obj = context.object
+        split = layout.split(factor=0.5)
+        left = split.column()
+        right = split.column()
+        compat.draw_al_panel('List', left, context)
+        if not compat.anim_layers_enabled(obj):
+            right.label(text='Turn Animation Layers on to see layer settings.', icon='INFO')
+            return
+        ssp = getattr(context.scene, 'sub_scene_properties', None)
+        for kind, label, prop in (('Settings', 'Layer Settings', 'anim_layers_popup_settings'),
+                                  ('Tools', 'Layer Tools', 'anim_layers_popup_tools'),
+                                  ('Ops', 'Bake Operators', 'anim_layers_popup_bake')):
+            is_open = getattr(ssp, prop, kind == 'Settings') if ssp is not None else True
+            header = right.row(align=True)
+            if ssp is not None:
+                header.prop(ssp, prop, text=label, emboss=False,
+                            icon='TRIA_DOWN' if is_open else 'TRIA_RIGHT')
+            else:
+                header.label(text=label)
+            if is_open:
+                compat.draw_al_panel(kind, right.column(), context)
 
 
 def out_of_sync_reasons(obj):
@@ -691,7 +728,7 @@ class SUB_OP_remove_data_layers(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (SUB_OP_sync_data_layers, SUB_OP_remove_data_layers)
+CLASSES = (SUB_OP_sync_data_layers, SUB_OP_remove_data_layers, SUB_PT_anim_layers_popup)
 
 
 def register():
