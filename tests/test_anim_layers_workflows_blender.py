@@ -150,12 +150,25 @@ for obj in (cam, arma):
     bpy.context.view_layer.objects.active = obj
     for panel in ('SUB_PT_import_anim', 'SUB_PT_export_anim'):
         log = F.draw_panel(panel)
-        popovers = [c for c in log if c[0] == 'popover']
-        assert popovers and popovers[0][2].get('panel') == 'ANIMLAYERS_PT_VIEW_3D_List', (obj.name, panel)
+        assert not any(c[0] == 'popover' for c in log), 'no dropdown-style popover'
+        buttons = [c for c in log if c[0] == 'operator' and c[1] and c[1][0] == 'wm.call_panel']
+        assert buttons, (obj.name, panel)
+        assert any(c[0] == 'label' and 'Animation Layers:' in str(c[2].get('text', '')) for c in log), (obj.name, panel)
         assert any(c[0] == 'label' and 'Data layers' in str(c[2].get('text', '')) for c in log), (obj.name, panel)
     if obj.type == 'ARMATURE':
         tools = F.draw_panel('SUB_PT_animation_tools')
-        assert any(c[0] == 'popover' for c in tools), 'Ultimate Anim Tools layers entry'
+        assert any(c[0] == 'operator' and c[1] and c[1][0] == 'wm.call_panel' for c in tools), 'Ultimate Anim Tools layers entry'
     import_log = F.draw_panel('SUB_PT_import_anim')
     assert any(c[0] == 'prop' and 'anim_import_layer_target' in c[1] for c in import_log)
+
+# The popup draws AL's list on the left and its settings/tools/bake on the right.
+ssp.anim_layers_popup_tools = ssp.anim_layers_popup_bake = True
+for obj in (arma, cam):
+    bpy.context.view_layer.objects.active = obj
+    log = F.draw_panel('SUB_PT_anim_layers_popup')
+    assert any(c[0] == 'split' for c in log), 'two columns'
+    assert any(c[0] == 'template_list' and 'LAYERS_UL_list' in c[1] for c in log), 'AL layer list'
+    ops = {c[1][0] for c in log if c[0] == 'operator' and c[1]}
+    assert {'anim.add_anim_layer', 'anim.layers_merge_down', 'anim.bones_in_layer'} <= ops, ops
+    assert not any(c[0] == 'label' and 'could not draw' in str(c[2].get('text', '')) for c in log),         [c for c in log if c[0] == 'label']
 print('anim layers workflows: OK')
