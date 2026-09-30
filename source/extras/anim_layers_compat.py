@@ -644,15 +644,15 @@ def draw_al_panel(kind, layout, context):
 
 
 def layers_summary(obj):
-    """One-line description of obj's layers for the Smash panels."""
+    """Short text for the layer button, most useful part first so a narrow
+    sidebar still shows it: active layer, its blend, then the layer count."""
     if not anim_layers_enabled(obj):
-        return 'Animation Layers: off'
+        return 'Animation Layers (off)'
     index = active_index(obj)
     strip = layer_strip(obj, index)
     blend = strip.blend_type.title() if strip is not None else '?'
     count = len(obj.Anim_Layers)
-    return (f'Animation Layers: {count} layer{"s" if count != 1 else ""} · '
-            f'{obj.Anim_Layers[index].name} ({blend})')
+    return f'{obj.Anim_Layers[index].name} · {blend} · {count} layer{"s" if count != 1 else ""}'
 
 
 POPUP_PANEL = 'SUB_PT_anim_layers_popup'
@@ -666,16 +666,17 @@ def draw_layers_entry(layout, obj):
         return None
     box = layout.box()
     row = box.row(align=True)
-    # Popovers anchor below their button with Blender's pointer triangle. The
-    # popup opens under the button's bottom edge, so a slightly taller row
-    # drops it a little further from the summary text.
+    # One full-width popover button carrying the summary: it stays readable in
+    # a narrow sidebar, and popovers anchor below the button with Blender's
+    # pointer triangle. The slightly taller row drops the popup a little.
     row.scale_y = 1.15
-    row.label(text=layers_summary(obj), icon='NLA')
     if panel_id():
-        row.popover(panel=POPUP_PANEL, text='Edit Layers', icon='PREFERENCES')
-    message = untested_message(info)
-    if message:
-        box.label(text=message, icon='ERROR')
+        row.popover(panel=POPUP_PANEL, text=layers_summary(obj), icon='NLA')
+    else:
+        row.label(text=layers_summary(obj), icon='NLA')
+    if untested_message(info):
+        # The full text is printed to the console once; keep the panel short.
+        box.label(text='Untested Animation Layers version', icon='ERROR')
     return box
 
 
