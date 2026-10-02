@@ -51,6 +51,44 @@ pub unsafe extern "C" fn sub_ik_create_raw(data: *const u8, len: usize) -> *mut 
     .unwrap_or(ptr::null_mut())
 }
 
+/// Build a solver from packed float32 values instead of JSON.
+///
+/// Layout, row-major throughout: parent, object, target and pole 4x4 matrices,
+/// then per bone its pose 4x4, rest 3x3, head, tail and length -- the same
+/// fields, in the same order, as the JSON `sub_ik_create_raw` reads.
+/// `backend` is 0 for the approximate SVD and 1 for Eigen; anything else is
+/// refused rather than guessed at. Added without an ABI bump: callers probe
+/// for the symbol and keep the JSON path on an older library.
+///
+/// # Safety
+/// `values` must point to `len` readable floats. Handle lifetime requirements
+/// are those of sub_ik_create.
+#[no_mangle]
+pub unsafe extern "C" fn sub_ik_create_packed(
+    values: *const f32,
+    len: usize,
+    bones: usize,
+    iterations: usize,
+    backend: u32,
+) -> *mut pose::Case {
+    if values.is_null() || len == 0 || len > 4096 || iterations == 0 || iterations > 10000 {
+        return ptr::null_mut();
+    }
+    let backend = match backend {
+        0 => crate::math::Backend::Approximate,
+        1 => crate::math::Backend::Eigen,
+        _ => return ptr::null_mut(),
+    };
+    catch_unwind(|| {
+        let values = slice::from_raw_parts(values, len);
+        let input = capture::Input::from_packed(values, bones, iterations, backend)?;
+        Some(Box::into_raw(Box::new(capture::convert(input))))
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(ptr::null_mut())
+}
+
 /// # Safety
 /// `handle` must be live and exclusively borrowed, and `output` must point to
 /// `len` writable floats. No pointers or references are retained after return.
@@ -269,6 +307,71 @@ mod tests {
         // Bumped with sub_ik_search: an add-on holding an older DLL must be
         // refused on this check rather than calling a missing symbol.
         assert_eq!(sub_ik_abi_version(), 3);
+    }
+    #[test]
+    fn packed_capture_matches_json_capture() {
+        let identity: [[f32; 4]; 4] =
+            std::array::from_fn(|r| std::array::from_fn(|c| if r == c { 1.0 } else { 0.0 }));
+        let translate = |x: f32, y: f32, z: f32| {
+            let mut m = identity;
+            m[0][3] = x;
+            m[1][3] = y;
+            m[2][3] = z;
+            m
+        };
+        let (c, s) = (0.3f32.cos(), 0.3f32.sin());
+        let mut bent = translate(0.0, 1.1, 0.0);
+        bent[1][1] = c;
+        bent[1][2] = -s;
+        bent[2][1] = s;
+        bent[2][2] = c;
+        let parent = translate(0.1, 0.2, -0.05);
+        let poses = [translate(0.0, 0.0, 0.0), bent];
+        let rest: [[f32; 3]; 3] =
+            std::array::from_fn(|r| std::array::from_fn(|c| if r == c { 1.0 } else { 0.0 }));
+        let heads = [[0.0f32, 0.0, 0.0], [0.0, 1.1, 0.0]];
+        let tails = [[0.0f32, 1.1, 0.0], [0.0, 1.1 + c, s]];
+        let lengths = [1.1f32, 1.0];
+        let (object, target, pole) = (identity, translate(0.4, 1.3, 0.6), translate(0.0, 1.0, 1.5));
+        let json = serde_json::json!({
+            "parent": parent, "object": object, "target": target, "pole": pole,
+            "poses": poses, "rests": [rest, rest], "heads": heads, "tails": tails,
+            "lengths": lengths, "iterations": 500,
+        });
+        let mut packed: Vec<f32> = Vec::new();
+        for m in [parent, object, target, pole] {
+            packed.extend(m.iter().flatten());
+        }
+        for i in 0..2 {
+            packed.extend(poses[i].iter().flatten());
+            packed.extend(rest.iter().flatten());
+            packed.extend(heads[i]);
+            packed.extend(tails[i]);
+            packed.push(lengths[i]);
+        }
+        let bytes = serde_json::to_vec(&json).unwrap();
+        unsafe {
+            let from_json = sub_ik_create_raw(bytes.as_ptr(), bytes.len());
+            let from_packed = sub_ik_create_packed(packed.as_ptr(), packed.len(), 2, 500, 0);
+            assert!(!from_json.is_null() && !from_packed.is_null());
+            for angle in [0.0f32, 0.7, -2.1] {
+                let mut a = [0.0f32; 32];
+                let mut b = [0.0f32; 32];
+                let sa = sub_ik_solve(from_json, angle, a.as_mut_ptr(), a.len());
+                let sb = sub_ik_solve(from_packed, angle, b.as_mut_ptr(), b.len());
+                assert_eq!(sa, sb);
+                assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits));
+            }
+            // Wrong length, bone count, backend and non-finite input are refused.
+            assert!(sub_ik_create_packed(packed.as_ptr(), packed.len() - 1, 2, 500, 0).is_null());
+            assert!(sub_ik_create_packed(packed.as_ptr(), packed.len(), 3, 500, 0).is_null());
+            assert!(sub_ik_create_packed(packed.as_ptr(), packed.len(), 2, 500, 7).is_null());
+            let mut bad = packed.clone();
+            bad[70] = f32::NAN;
+            assert!(sub_ik_create_packed(bad.as_ptr(), bad.len(), 2, 500, 0).is_null());
+            sub_ik_free(from_json);
+            sub_ik_free(from_packed);
+        }
     }
     #[test]
     fn search_rejects_malformed_requests() {
