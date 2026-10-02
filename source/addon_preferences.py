@@ -102,6 +102,16 @@ class SUB_AddonPreferences(AddonPreferences):
         update=lambda self, context: _auto_enable_smash_viewport_now(),
     )
 
+    use_anim_layers_integration: BoolProperty(
+        name="Animation Layers Integration",
+        description="Work with the Animation Layers add-on: show its layers in the Smash panels, "
+                    "import into a layer, export the combined layers, key pose and IK/FK tools "
+                    "into the active layer, and keep material/visibility animation layered too. "
+                    "Needs Animation Layers to be installed and enabled",
+        get=lambda self: _anim_layers_setting(),
+        set=lambda self, value: _set_anim_layers_setting(value),
+    )
+
     show_progress_badge: BoolProperty(
         name="Show Progress Badge",
         description="During long operations, show the percentage, the count out of the total "
@@ -158,6 +168,8 @@ class SUB_AddonPreferences(AddonPreferences):
         box.label(text="IK Matching")
         box.prop(self, "use_native_ik_accelerator")
 
+        draw_anim_layers_settings(layout.box(), self)
+
         box = layout.box()
         box.label(text="Armature Collection Presets")
         box.prop(self, "collection_preset_directory")
@@ -202,6 +214,34 @@ CLASSES = (
     SUB_OP_model_export_path,
     SUB_AddonPreferences,
 )
+
+
+def _anim_layers_setting():
+    from .extras.anim_layers_compat import integration_setting
+    return integration_setting()
+
+
+def _set_anim_layers_setting(value):
+    from .extras.anim_layers_compat import set_integration_setting
+    set_integration_setting(value)
+
+
+def draw_anim_layers_settings(box, prefs):
+    """Preferences section for the Animation Layers integration."""
+    from .extras import anim_layers_compat as layers
+    box.label(text="Animation Layers")
+    box.prop(prefs, "use_anim_layers_integration")
+    info = layers.detect()
+    col = box.column(align=True)
+    if info is None:
+        col.label(text="Animation Layers is not installed or not enabled.", icon='INFO')
+    else:
+        version = '.'.join(map(str, info.version)) if info.version else 'unknown version'
+        col.label(text=f"Animation Layers {version} found.", icon='CHECKMARK')
+        if not info.tested:
+            col.label(text="This version has not been tested with the Smash add-on.", icon='ERROR')
+    if not prefs.use_anim_layers_integration:
+        col.label(text="While off, layered objects are treated as single-action objects.")
 
 
 def _auto_enable_smash_viewport_now():

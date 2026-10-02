@@ -4,42 +4,17 @@ State that must survive add-on updates (the add-on folder is replaced on
 install) lives in a small JSON file in Blender's user config folder rather
 than in add-on preferences, which only persist when preferences are saved.
 """
-import json
-import os
-
 import bpy
 from bpy.types import Operator
 
 from . import version_check
 from .changelog import format_version, parse_version, sections_between
+from ..user_state import load_state, save_state
 
-_STATE_FILE = "updater_state.json"
 _prompted_this_session = False
 
 
 # --- Persistent state -------------------------------------------------------
-
-def _state_path():
-    folder = bpy.utils.user_resource('CONFIG', path="smash_ultimate_blender", create=True)
-    return os.path.join(folder, _STATE_FILE)
-
-
-def load_state():
-    try:
-        with open(_state_path(), encoding="utf-8") as f:
-            state = json.load(f)
-        return state if isinstance(state, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def save_state(state):
-    try:
-        with open(_state_path(), "w", encoding="utf-8") as f:
-            json.dump(state, f, indent=2)
-    except OSError as e:
-        print(f"Smash_ultimate_blender: Could not save updater state: {e}")
-
 
 def skipped_version():
     return parse_version(load_state().get("skipped_version", ""))

@@ -26,6 +26,7 @@ from . import fk_to_ik
 from . import bulk_ik
 from . import anim_layers_compat
 from . import data_layers
+from . import anim_layers_prompt
 from . import anim_rig_extras
 from . import user_poses
 
@@ -69,6 +70,7 @@ def register():
     collection_presets.register()
     ik_floor_contact.register()
     data_layers.register()
+    anim_layers_prompt.register()
     custom_ik.register()
     custom_components.register()
     viewport_capture.register()
@@ -101,6 +103,7 @@ def unregister():
     create_animation_rig.unregister()
     viewport_capture.unregister()
     ik_floor_contact.unregister()
+    anim_layers_prompt.unregister()
     data_layers.unregister()
     collection_presets.unregister()
     refresh_bone_drawing.unregister()

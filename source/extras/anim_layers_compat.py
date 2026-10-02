@@ -123,6 +123,58 @@ def available():
 
 
 # --------------------------------------------------------------------------
+# Opt-in setting
+# --------------------------------------------------------------------------
+# The integration is off until the user turns it on (Preferences, or the
+# one-time prompt). Off hides the layer features: layered objects are treated
+# as plain ones. The safety parts stay on whenever AL is enabled: pausing AL
+# around rebuilds (``paused``/``snapshot``) and exporting the evaluated NLA
+# stack (``needs_stack_eval``).
+#
+# The value lives in the add-on's JSON state file, not in add-on preferences,
+# so it survives unsaved preferences; the preference property reads and
+# writes it through ``integration_setting``/``set_integration_setting``.
+
+STATE_KEY = 'anim_layers_integration'
+PROMPTED_KEY = 'anim_layers_prompted'
+_setting = {'value': None}
+
+
+def integration_setting():
+    """The user's choice (default False), read from the state file once."""
+    if _setting['value'] is None:
+        from ..user_state import load_state
+        _setting['value'] = bool(load_state().get(STATE_KEY, False))
+    return _setting['value']
+
+
+def set_integration_setting(value):
+    from ..user_state import update_state
+    _setting['value'] = bool(value)
+    update_state(**{STATE_KEY: bool(value)})
+
+
+def integration_enabled():
+    """True when the user turned the integration on and AL is enabled."""
+    return integration_setting() and available()
+
+
+def should_prompt():
+    """Offer the integration once: AL is enabled and the user was never asked."""
+    from ..user_state import load_state
+    state = load_state()
+    if state.get(PROMPTED_KEY) or STATE_KEY in state:
+        return False
+    return available()
+
+
+def record_prompt_answer(enable):
+    from ..user_state import update_state
+    _setting['value'] = bool(enable)
+    update_state(**{PROMPTED_KEY: True, STATE_KEY: bool(enable)})
+
+
+# --------------------------------------------------------------------------
 # Layer state queries
 # --------------------------------------------------------------------------
 
@@ -157,8 +209,9 @@ def in_plain_scope(obj):
 
 def anim_layers_enabled(obj):
     """True when Animation Layers is on for this object with at least one layer
-    (and the object is not temporarily in plain mode, see ``plain_scope``)."""
-    if obj is None or in_plain_scope(obj):
+    (and the object is not temporarily in plain mode, see ``plain_scope``).
+    Always False while the integration is turned off."""
+    if obj is None or not integration_setting() or in_plain_scope(obj):
         return False
     als = getattr(obj, 'als', None)
     layers = getattr(obj, 'Anim_Layers', None)
@@ -692,7 +745,7 @@ def draw_layers_entry(layout, obj):
     """Smash-panel entry for AL: a summary line and a popover button opening
     the wide two-column layer popup (``SUB_PT_anim_layers_popup``)."""
     info = detect()
-    if info is None:
+    if info is None or not integration_setting():
         return None
     box = layout.box()
     row = box.row(align=True)

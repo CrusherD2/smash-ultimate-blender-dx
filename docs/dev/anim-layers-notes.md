@@ -84,3 +84,11 @@ These fail identically on the original commit `8813339`, with the same benchmark
   - `create_controls` now pauses that handler while it builds, never styles, and marks its controls `sub_ik_plain`.
   - `style_ik_controls` skips plain controls unless `include_plain`, which only Create Animation Rig and Add IK pass, clearing the mark.
   - Covered by `test_ik_tools_plain_controls_blender.py`.
+
+## Opt-in setting
+
+- **Off by default.** `anim_layers_compat.integration_setting()` gates the layer features. While it is off, `anim_layers_enabled()` is False, so tools, import and export treat layered objects as plain ones. The layer panel, popup and data-layer sync are hidden too, and `data_layers.sync()` leaves companion tracks untouched; export calls it, and it would otherwise strip them.
+- **What stays on regardless.** Pausing AL (`paused`, `maybe_paused`, `snapshot`) and stack-evaluated export (`needs_stack_eval`) depend only on AL being present, because AL's own tracks are unmuted NLA tracks either way.
+- **Where the value lives.** The choice is stored in the add-on's JSON state file (`source/user_state.py`, shared with the updater), not in add-on preferences, which persist only when Blender's preferences are saved. The preference property reads and writes it through get/set.
+- **One-time prompt.** `anim_layers_prompt.py` shows it at startup or on file load when AL is enabled and neither `anim_layers_prompted` nor a stored setting exists. Any answer, including closing the dialog, is remembered.
+- **Tests.** `F.register_anim_layers()` turns the integration on; pass `integration=False` to test the off state (`test_anim_layers_preference_blender.py`).
