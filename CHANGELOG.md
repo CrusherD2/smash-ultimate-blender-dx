@@ -17,6 +17,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Auto-import Default Eyelid is checked as soon as you browse to a model whose motion folder has a00defaulteyelid, without clicking the model first
 - IK Tools always creates plain IK controls, even on an armature that once had an Animation Rig; only Create Animation Rig and Add IK apply rig widgets
 - Importing onto a rig that already has IK works with Animation Layers on (it used to import nothing)
+- The Animation Layers integration is opt-in: turn it on in Preferences > Add-ons (off by default). The first time Blender finds Animation Layers enabled, a popup explains the integration and offers to turn it on. While it's off, crash protection and exporting what the viewport shows still apply
 - Works with the Animation Layers add-on (if you own it): exported animations combine every unmuted layer, so the file matches the viewport, including material, visibility and camera animation
 - Layered animation no longer exports just the layer you're editing, and IK/rig edits are protected from the Animation Layers crash again (the old integration relied on functions the released add-on doesn't have)
 - Material/visibility tracks and camera lens values get layers that follow Animation Layers; visibility on an upper layer overrides the layers below

@@ -164,7 +164,8 @@ def sync(obj, force=False, place=None):
     layer state is detected from a signature and skipped. ``place`` maps AL
     layer indices to data actions to put in those layers' companion tracks.
     """
-    if _busy or compat.in_plain_scope(obj):
+    # Integration off: leave companion tracks exactly as they are.
+    if _busy or not compat.integration_setting() or compat.in_plain_scope(obj):
         return False
     data = data_block(obj)
     if data is None:
@@ -638,7 +639,7 @@ class SUB_PT_anim_layers_popup(bpy.types.Panel):
 
     @classmethod
     def poll(cls, context):
-        return context.object is not None and compat.available()
+        return context.object is not None and compat.integration_enabled()
 
     def draw_header_preset(self, context):
         from ..ui_help import draw_panel_help
@@ -709,7 +710,7 @@ def in_sync(obj):
 
 @bpy.app.handlers.persistent
 def _depsgraph_post(scene, depsgraph=None):
-    if _busy or compat.is_paused() or not compat.available():
+    if _busy or compat.is_paused() or not compat.integration_enabled():
         return
     try:
         sync_all(scene)
@@ -719,7 +720,7 @@ def _depsgraph_post(scene, depsgraph=None):
 
 @bpy.app.handlers.persistent
 def _save_pre(*_args):
-    if compat.available():
+    if compat.integration_enabled():
         try:
             sync_all()
         except (ReferenceError, RuntimeError, AttributeError) as error:

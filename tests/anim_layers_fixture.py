@@ -142,8 +142,18 @@ def anim_layers_path():
     return path if (path / '__init__.py').is_file() else None
 
 
-def register_anim_layers():
-    """Enable a local Animation Layers copy in the isolated profile, or exit with SKIP."""
+def set_integration(enabled, module='sub_registration_test'):
+    """Turn the Smash add-on's Animation Layers integration on or off (it is off by default)."""
+    import importlib
+    compat = importlib.import_module(module + '.source.extras.anim_layers_compat')
+    compat.set_integration_setting(enabled)
+    return compat
+
+
+def register_anim_layers(integration=True):
+    """Enable a local Animation Layers copy in the isolated profile, or exit with SKIP.
+
+    With ``integration`` the Smash add-on's integration is turned on too."""
     path = anim_layers_path()
     if path is None:
         print('SKIP: set SUB_ANIM_LAYERS_PATH to an Animation Layers folder to run this test')
@@ -155,6 +165,8 @@ def register_anim_layers():
     module = addon_utils.enable(path.name, default_set=True,
                                 handle_error=lambda error: errors.append(repr(error)))
     assert module is not None and not errors, errors
+    if integration and 'sub_registration_test' in sys.modules:
+        set_integration(True)
     return module
 
 

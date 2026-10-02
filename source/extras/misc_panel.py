@@ -298,9 +298,9 @@ class SUB_PT_animation_tools(Panel):
             row = box.row(align=True)
             row.operator("sub.mirror_action", text="Mirror Animation")
 
-        # Animation Layers (only when that addon is available)
+        # Animation Layers (only when that addon is enabled and the integration is on)
         from . import anim_layers_compat
-        if anim_layers_compat.available():
+        if anim_layers_compat.integration_enabled():
             from . import data_layers
             layout.separator()
             data_layers.draw_layers_section(layout, context, context.object)
