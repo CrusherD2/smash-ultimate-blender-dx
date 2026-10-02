@@ -83,11 +83,36 @@ def _invoke_in_window(operator):
     return True
 
 
+def _other_prompt_pending():
+    """True while the splash screen is up, or while another startup dialog
+    that needs an answer is due or open.
+
+    That dialog reopens when clicked outside of, so ours waits instead of
+    opening on top of it and competing for the same clicks.
+    """
+    try:
+        from ..extras import anim_layers_prompt, startup_gate
+        return startup_gate.blocked() or anim_layers_prompt.pending()
+    except Exception:
+        return False
+
+
 def _on_check_finished():
     global _prompted_this_session
+    if _other_prompt_pending():
+        if not bpy.app.timers.is_registered(_on_check_finished_later):
+            bpy.app.timers.register(_on_check_finished_later, first_interval=0.5)
+        return
     if not bpy.app.background and should_prompt_for_update():
         _prompted_this_session = True
         _invoke_in_window(bpy.ops.sub.update_prompt)
+
+
+def _on_check_finished_later():
+    if _other_prompt_pending():
+        return 0.5
+    _on_check_finished()
+    return None
 
 
 _startup_attempts = 0
@@ -99,6 +124,8 @@ def _startup_timer():
     if bpy.context.window_manager is None or not bpy.context.window_manager.windows:
         _startup_attempts += 1
         return 1.0 if _startup_attempts < 30 else None
+    if _other_prompt_pending():
+        return 0.5
     sections = whats_new_sections()
     if sections:
         SUB_OP_whats_new.startup_sections = sections
@@ -116,8 +143,9 @@ def schedule_startup():
 
 
 def cancel_startup():
-    if bpy.app.timers.is_registered(_startup_timer):
-        bpy.app.timers.unregister(_startup_timer)
+    for timer in (_startup_timer, _on_check_finished_later):
+        if bpy.app.timers.is_registered(timer):
+            bpy.app.timers.unregister(timer)
 
 
 # --- Operators --------------------------------------------------------------

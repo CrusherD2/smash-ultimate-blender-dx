@@ -17,7 +17,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Auto-import Default Eyelid is checked as soon as you browse to a model whose motion folder has a00defaulteyelid, without clicking the model first
 - IK Tools always creates plain IK controls, even on an armature that once had an Animation Rig; only Create Animation Rig and Add IK apply rig widgets
 - Importing onto a rig that already has IK works with Animation Layers on (it used to import nothing)
-- The Animation Layers integration is opt-in: turn it on in Preferences > Add-ons (off by default). The first time Blender finds Animation Layers enabled, a popup explains the integration and offers to turn it on. While it's off, crash protection and exporting what the viewport shows still apply
+- The Animation Layers integration is opt-in: turn it on in Preferences > Add-ons (off by default). The first time Blender finds Animation Layers enabled, a popup explains the integration and asks whether to turn it on. It opens centered once the splash screen is closed, and stays until you choose. While it's off, crash protection and exporting what the viewport shows still apply
 - Works with the Animation Layers add-on (if you own it): exported animations combine every unmuted layer, so the file matches the viewport, including material, visibility and camera animation
 - Layered animation no longer exports just the layer you're editing, and IK/rig edits are protected from the Animation Layers crash again (the old integration relied on functions the released add-on doesn't have)
 - Material/visibility tracks and camera lens values get layers that follow Animation Layers; visibility on an upper layer overrides the layers below
@@ -27,6 +27,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Export Doctor lists the layers being combined, warns about layers that don't cover the exported frames, and can re-sync material/visibility layers
 - Behavior change: animation export now includes unmuted NLA tracks, since that's what the viewport shows. Mute reference tracks you don't want exported
 - Model export can now write a flip.prc: select the vanilla flip.prc (next to update.prc) and custom bones, FLIP meshes and left/right materials are added with the right flip axes, so the fighter mirrors properly when facing left. Swing bones are only included when "Include Swing Bones" is ticked
+- Startup popups (update available, What's New) wait until the splash screen is closed instead of opening on top of it
 - New Loop & Transition Lab panel: rates how well a loop joins up, colors the worst bones in the viewport, flags visibility and material jumps at the loop point, and can fix the ends and match tangents
 - Preview a loop repeated several times, or an A → B transition blended the way the game does it (or as a hard cut); exiting the preview restores your animation
 - Dash → Run previews switch where `game_dash` enables Dash → Run. **Read from ACMD** finds that frame in the moveset's scripts, or in the base fighter's dumped scripts when the moveset doesn't override it
