@@ -99,6 +99,10 @@ def register():
     from .source import drag_drop
     drag_drop.register()
 
+    # Blender 5.0 dropped its Collada importer; this puts .dae back on File > Import.
+    from .source import collada_import
+    collada_import.register()
+
     # Last, once every panel exists: Panel Presets owns both sidebar visibility
     # and sidebar order, and its registration applies the saved layout.
     from .source.extras import panel_presets
@@ -118,6 +122,9 @@ def unregister():
     # Unregister panel presets first (restores original panel polls)
     from .source.extras import panel_presets
     panel_presets.unregister()
+
+    from .source import collada_import
+    collada_import.unregister()
 
     from .source import drag_drop
     drag_drop.unregister()
