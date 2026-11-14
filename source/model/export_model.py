@@ -16,6 +16,7 @@ from bpy_extras.io_utils import ImportHelper
 from bpy.props import StringProperty, BoolProperty, EnumProperty, IntProperty
 from bpy.types import Operator, Panel, EditBone, Object, Context, EditBone, Mesh, MeshVertex, ShapeKey
 from mathutils import Vector, Matrix
+from itertools import chain
 
 from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
@@ -1622,41 +1623,52 @@ def make_mesh_object(operator, context, mesh: bpy.types.Object, group_name, i, m
     return ssbh_mesh_object
 
 
-def add_duplicate_uv_edges(edges_to_split, bm, uv_layer):
-    # Blender stores uvs per loop rather than per vertex.
-    # Find edges connected to vertices with more than one uv coord.
-    # This allows converting to per vertex later by splitting edges.
-    index_to_uv = {}
-    for face in bm.faces:
-        for loop in face.loops:
-            vertex_index = loop.vert.index
-            uv = loop[uv_layer].uv
+def should_separate_loop(bm, ref_loop, loop, normal_layer) -> bool:
+    # Small fluctuations in normal vectors are expected during processing.
+    # Check if the angle between normals is sufficiently large.
+    # Assume normal vectors are normalized to have length 1.0.
+    if normal_layer is not None:
+        normal1 = ref_loop[normal_layer]
+        normal2 = loop[normal_layer]
+        if not math.isclose(normal1.dot(normal2), 1.0, abs_tol=0.001, rel_tol=0.001):
+            return True
+
+    for layer_name, color_layer in chain(bm.loops.layers.color.items(), bm.loops.layers.float_color.items()):
+        # Custom normals need a less strict check performed above.
+        if layer_name == '_smush_blender_custom_normals':
+            continue
+
+        # Use strict equality since colors are unlikely to change unintentionally.
+        # TODO: Should color comparison use a tolerance instead?
+        color1 = ref_loop[color_layer]
+        color2 = loop[color_layer]
+        if color1 != color2:
+            return True
+
+    return False
+
+
+def is_uv_seam_edge(edge, uv_layers) -> bool:
+    # An edge is a UV island boundary if the faces sharing it disagree on
+    # the UV coordinates of either of its vertices in any UV map.
+    # This matches bpy.ops.uv.seams_from_islands without needing Edit Mode,
+    # and also checks every UV map instead of only the active one.
+    link_loops = edge.link_loops
+    if len(link_loops) < 2:
+        return False
+
+    ref = link_loops[0]
+    ref_a, ref_b = ref, ref.link_loop_next
+    for other in link_loops[1:]:
+        if other.vert == ref.vert:
+            other_a, other_b = other, other.link_loop_next
+        else:
+            other_a, other_b = other.link_loop_next, other
+        for uv_layer in uv_layers:
             # Use strict equality since UVs are unlikely to change unintentionally.
-            if vertex_index not in index_to_uv:
-                index_to_uv[vertex_index] = uv
-            elif uv != index_to_uv[vertex_index]:
-                edges_to_split.extend(loop.vert.link_edges)
-
-
-def add_duplicate_normal_edges(edges_to_split, bm):
-    # The original normals are preserved in a color attribute.
-    normal_layer = bm.loops.layers.float_color.get('_smush_blender_custom_normals')
-
-    # Find edges connected to vertices with more than one normal.
-    # This allows converting to per vertex later by splitting edges.
-    index_to_normal = {}
-    for face in bm.faces:
-        for loop in face.loops:
-            vertex_index = loop.vert.index
-            normal = loop[normal_layer]
-            # Small fluctuations in normal vectors are expected during processing.
-            # Check if the angle between normals is sufficiently large.
-            # Assume normal vectors are normalized to have length 1.0.
-            if vertex_index not in index_to_normal:
-                index_to_normal[vertex_index] = normal
-            elif not math.isclose(normal.dot(index_to_normal[vertex_index]), 1.0, abs_tol=0.001, rel_tol=0.001):
-                # Get any edges containing this vertex.
-                edges_to_split.extend(loop.vert.link_edges)
+            if ref_a[uv_layer].uv != other_a[uv_layer].uv or ref_b[uv_layer].uv != other_b[uv_layer].uv:
+                return True
+    return False
 
 
 def split_duplicate_loop_attributes(mesh: bpy.types.Object):
@@ -1666,28 +1678,41 @@ def split_duplicate_loop_attributes(mesh: bpy.types.Object):
     bm = bmesh.new()
     bm.from_mesh(me)
 
-    edges_to_split: list[bmesh.types.BMEdge] = []
-
-    add_duplicate_normal_edges(edges_to_split, bm)
-
-    for layer_name in bm.loops.layers.uv.keys():
-        uv_layer = bm.loops.layers.uv.get(layer_name)
-        add_duplicate_uv_edges(edges_to_split, bm, uv_layer)
-
-    # Duplicate edges cause problems with split_edges.
-    edges_to_split = list(set(edges_to_split))
+    # Split along UV island boundaries.
+    uv_layers = list(bm.loops.layers.uv.values())
+    edges_to_split = [edge for edge in bm.edges if is_uv_seam_edge(edge, uv_layers)] if uv_layers else []
 
     # Don't modify the mesh if no edges need to be split.
     # This check also seems to prevent a potential crash.
     if len(edges_to_split) > 0:
         bmesh.ops.split_edges(bm, edges=edges_to_split)
+
+    # The original normals are preserved in a color attribute.
+    normal_layer = bm.loops.layers.float_color.get('_smush_blender_custom_normals')
+
+    # Create new vertices for loops with different attribute values for the same vertex.
+    # Snapshot verts and loops since loop_separate adds vertices while iterating.
+    separated = False
+    for vert in list(bm.verts):
+        link_loops = list(vert.link_loops)
+        if len(link_loops) < 2:
+            continue
+
+        ref_loop = link_loops[0]
+        for loop in link_loops[1:]:
+            if should_separate_loop(bm, ref_loop, loop, normal_layer):
+                bmesh.utils.loop_separate(loop)
+                separated = True
+
+    changed = len(edges_to_split) > 0 or separated
+    if changed:
         bm.to_mesh(me)
         me.update()
 
     bm.free()
 
-    # Check if any edges were split.
-    return len(edges_to_split) > 0
+    # Check if the mesh was modified.
+    return changed
 
 
 def make_ssbh_modl_data(operator, context, group_name_to_unprocessed_meshes_to_export_meshes: dict[str, dict[Object, list[Object]]]):
