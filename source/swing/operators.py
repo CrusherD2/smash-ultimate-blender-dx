@@ -16,6 +16,7 @@ from ..param_labels import add_hash_label, load_param_labels
 from .sub_swing_data import *
 import os
 import importlib.util
+import re
 
 # Global variable to store the active mismatch operator instance
 _active_mismatch_operator = None
@@ -1926,111 +1927,267 @@ def get_swing_mesh_master_collection(context: Context, arma_obj: Object) -> Coll
         # Just spawn the new collection in one of the several possible ones the armature is in.
         return create_swing_mesh_master_collection(arma_collections.pop(), arma_obj)
 
+
+# Each collision is exported as a PRC name hash. References in Blender are
+# indices into one of these collections and must be resolved again on transfer.
+_COLLISION_FIELDS = {
+    'SPHERE': ('spheres', ('bone',), ('radius', 'offset')),
+    'OVAL': ('ovals', ('start_bone_name', 'end_bone_name'), ('radius', 'start_offset', 'end_offset')),
+    'ELLIPSOID': ('ellipsoids', ('bone_name',), ('offset', 'rotation', 'scale')),
+    'CAPSULE': ('capsules', ('start_bone_name', 'end_bone_name'),
+                ('start_radius', 'end_radius', 'start_offset', 'end_offset')),
+    'PLANE': ('planes', ('bone_name',), ('nx', 'ny', 'nz', 'distance')),
+}
+
+
+def _collision_name_hash(name):
+    if re.fullmatch(r'0x[\da-f]{10}', name):
+        return int(name, 16)
+    return pyprc.hash(name).value
+
+
+def _collision_values(shape, fields):
+    values = {}
+    for field in fields:
+        value = getattr(shape, field)
+        values[field] = tuple(value) if shape.bl_rna.properties[field].is_array else value
+    return values
+
+
+def _add_collision_preview(armature, shape, kind, index, master_props):
+    collection, bone_fields, _ = _COLLISION_FIELDS[kind]
+    bones = [armature.data.bones.get(getattr(shape, field)) for field in bone_fields]
+    if None in bones:
+        return
+    if kind == 'SPHERE':
+        obj = create_meshes.make_sphere_object_2(shape.name, shape.radius, shape.offset, bones[0])
+    elif kind == 'ELLIPSOID':
+        obj = create_meshes.make_ellipsoid_object(
+            shape.name, offset=Vector(shape.offset), rotation=Vector(shape.rotation),
+            scale=Vector(shape.scale), bone=bones[0],
+        )
+    elif kind == 'PLANE':
+        obj = create_meshes.make_plane_object(shape.name, bones[0], shape.nx, shape.ny, shape.nz, shape.distance)
+    else:
+        start_radius = shape.radius if kind == 'OVAL' else shape.start_radius
+        end_radius = shape.radius if kind == 'OVAL' else shape.end_radius
+        obj = create_meshes.make_capsule_object(
+            shape.name, start_radius, end_radius, Vector(shape.start_offset),
+            Vector(shape.end_offset), *bones,
+        )
+    shape.blender_object = obj
+    parent_swing_child_to_parent_obj_armature_deform(armature, obj, kind, index)
+    getattr(master_props, collection + '_collection').objects.link(obj)
+
+
+def _swing_bone_pairs(source, target, mode, source_chain):
+    if mode == 'SHAPES':
+        return []
+    if mode == 'CHAIN':
+        chain_index = target.active_swing_bone_chain_index
+        origin = source.swing_bone_chains.get(source_chain)
+        if origin is None or not 0 <= chain_index < len(target.swing_bone_chains):
+            raise ValueError('Choose a source chain and select a destination chain in Swing Data.')
+        destination = target.swing_bone_chains[chain_index]
+        if len(origin.swing_bones) != len(destination.swing_bones):
+            raise ValueError('The source and destination chain must have the same number of swing bones.')
+        return list(zip(origin.swing_bones, destination.swing_bones))
+    by_name = {}
+    for chain in source.swing_bone_chains:
+        for bone in chain.swing_bones:
+            by_name.setdefault(bone.name.lower(), []).append(bone)
+    pairs = []
+    for chain in target.swing_bone_chains:
+        for bone in chain.swing_bones:
+            candidates = by_name.get(bone.name.lower(), [])
+            if len(candidates) > 1:
+                raise ValueError(f'Multiple source swing bones match {bone.name}. Use the chain transfer mode.')
+            if candidates:
+                pairs.append((candidates[0], bone))
+    return pairs
+
+
+def transfer_swing_collisions(context, source, target, mode, source_chain=''):
+    source_data = source.data.sub_swing_data
+    target_data = target.data.sub_swing_data
+    pairs = _swing_bone_pairs(source_data, target_data, mode, source_chain)
+    if mode == 'MATCH_BONES' and not pairs:
+        raise ValueError('The armatures have no matching swing bone names.')
+    source_collections = {kind: getattr(source_data, fields[0]) for kind, fields in _COLLISION_FIELDS.items()}
+    target_collections = {kind: getattr(target_data, fields[0]) for kind, fields in _COLLISION_FIELDS.items()}
+    requested = {
+        (ref.collision_type, ref.collision_index)
+        for bone, _ in pairs for ref in bone.collisions
+    }
+    if mode == 'SHAPES':
+        requested = {(kind, index) for kind, shapes in source_collections.items() for index in range(len(shapes))}
+
+    by_hash = {}
+    for kind, shapes in target_collections.items():
+        for index, shape in enumerate(shapes):
+            by_hash.setdefault(_collision_name_hash(shape.name), []).append((kind, index))
+    target_bones = {}
+    for bone in target.data.bones:
+        target_bones.setdefault(bone.name.lower(), []).append(bone.name)
+
+    resolved = {}
+    skipped = []
+    new_shapes = []
+    next_index = {kind: len(shapes) for kind, shapes in target_collections.items()}
+    for kind, index in sorted(requested):
+        shapes = source_collections[kind]
+        if not 0 <= index < len(shapes):
+            skipped.append(f'{kind} index {index} is invalid')
+            continue
+        shape = shapes[index]
+        _, bone_fields, shape_fields = _COLLISION_FIELDS[kind]
+        values = _collision_values(shape, shape_fields)
+        for field in bone_fields:
+            name = getattr(shape, field)
+            candidates = target_bones.get(name.lower(), [])
+            if name in target.data.bones:
+                values[field] = name
+            elif len(candidates) == 1:
+                values[field] = candidates[0]
+            else:
+                skipped.append(f'{shape.name} needs an unambiguous destination bone for {name!r}')
+                break
+        else:
+            if not shape.name:
+                skipped.append(f'{kind} index {index} has no name')
+                continue
+            name_hash = _collision_name_hash(shape.name)
+            matches = by_hash.get(name_hash, [])
+            if matches:
+                if len(matches) == 1:
+                    match_kind, match_index = matches[0]
+                    if match_kind == kind and match_index < len(target_collections[kind]):
+                        other = target_collections[kind][match_index]
+                        if _collision_values(other, shape_fields) == _collision_values(shape, shape_fields) and all(
+                            getattr(other, field) == values[field] for field in bone_fields
+                        ):
+                            resolved[(kind, index)] = matches[0]
+                            continue
+                skipped.append(f'{shape.name} shares a PRC name with another collision')
+                continue
+            target_index = next_index[kind]
+            next_index[kind] += 1
+            by_hash[name_hash] = [(kind, target_index)]
+            resolved[(kind, index)] = kind, target_index
+            new_shapes.append((kind, target_index, shape.name, values))
+
+    if new_shapes:
+        master = get_swing_mesh_master_collection(context, target).sub_swing_collection_props
+        added = []
+        try:
+            for kind, index, name, values in new_shapes:
+                shapes = target_collections[kind]
+                shape = shapes.add()
+                added.append((shapes, index))
+                shape.name = name
+                for field, value in values.items():
+                    setattr(shape, field, value)
+                _add_collision_preview(target, shape, kind, index, master)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            for shapes, index in reversed(added):
+                obj = shapes[index].blender_object
+                if obj is not None:
+                    mesh = obj.data
+                    bpy.data.objects.remove(obj, do_unlink=True)
+                    if mesh.users == 0:
+                        bpy.data.meshes.remove(mesh)
+                shapes.remove(index)
+            raise
+
+    assignments = 0
+    for origin, destination in pairs:
+        existing = {(ref.collision_type, ref.collision_index) for ref in destination.collisions}
+        source_refs = [(ref.collision_type, ref.collision_index) for ref in origin.collisions]
+        for source_ref in source_refs:
+            match = resolved.get(source_ref)
+            if match is not None and match not in existing:
+                ref = destination.collisions.add()
+                ref.collision_type, ref.collision_index = match
+                existing.add(match)
+                assignments += 1
+    return len(new_shapes), assignments, skipped
+
+
+class SUB_OP_swing_transfer_collisions(Operator):
+    bl_idname = 'sub.swing_transfer_collisions'
+    bl_label = 'Transfer Swing Collisions'
+    bl_description = 'Add collision shapes or assignments from another armature or swing chain'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    source_armature: StringProperty(
+        name='Source Armature',
+        search=lambda self, context, query: [
+            obj.name for obj in context.scene.objects
+            if obj.type == 'ARMATURE' and query.casefold() in obj.name.casefold()
+        ],
+    )
+    mode: EnumProperty(
+        name='Transfer', default='MATCH_BONES', items=(
+            ('MATCH_BONES', 'Match Swing Bone Names', 'Add assignments to existing swing bones by name'),
+            ('CHAIN', 'Match Chain Order', 'Add assignments to the active destination chain by bone order'),
+            ('SHAPES', 'Shapes Only', 'Add collision shapes without assigning them to swing bones'),
+        ),
+    )
+    source_chain: StringProperty(name='Source Chain')
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.object
+        return obj is not None and obj.type == 'ARMATURE' and obj.mode == 'OBJECT' and obj.data.is_editable
+
+    def invoke(self, context, event):
+        candidates = [obj for obj in context.selected_objects if obj.type == 'ARMATURE' and obj != context.object]
+        if not self.source_armature and len(candidates) == 1:
+            self.source_armature = candidates[0].name
+        return context.window_manager.invoke_props_dialog(self)
+
+    def draw(self, context):
+        self.layout.prop(self, 'source_armature')
+        self.layout.prop(self, 'mode')
+        source = context.scene.objects.get(self.source_armature)
+        if self.mode == 'CHAIN' and source is not None and source.type == 'ARMATURE':
+            self.layout.prop_search(self, 'source_chain', source.data.sub_swing_data, 'swing_bone_chains')
+            data = context.object.data.sub_swing_data
+            if 0 <= data.active_swing_bone_chain_index < len(data.swing_bone_chains):
+                self.layout.label(text=f'Destination: {data.swing_bone_chains[data.active_swing_bone_chain_index].name}')
+
+    def execute(self, context):
+        source = context.scene.objects.get(self.source_armature)
+        target = context.object
+        if source is None or source.type != 'ARMATURE':
+            self.report({'ERROR'}, 'Choose a source armature.')
+            return {'CANCELLED'}
+        if source.data == target.data and self.mode != 'CHAIN':
+            self.report({'ERROR'}, 'Choose an armature with different data, or use Match Chain Order.')
+            return {'CANCELLED'}
+        try:
+            shapes, assignments, skipped = transfer_swing_collisions(context, source, target, self.mode, self.source_chain)
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        summary = f'Added {shapes} collision shapes and {assignments} assignments.'
+        if skipped:
+            for reason in skipped:
+                print(f'Swing collision transfer skipped: {reason}')
+            self.report({'WARNING'}, f'{summary} Skipped {len(skipped)} shapes or references. {skipped[0]}.')
+        else:
+            self.report({'INFO'}, summary)
+        return {'FINISHED'}
+
+
 def setup_bone_meshes(operator: Operator, context: Context, master_collection: Collection):
     ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
     master_collection_props: SUB_PG_sub_swing_master_collection_props = master_collection.sub_swing_collection_props
 
-    """
-    swing_master_collection: Collection = new_swing_collection(f'{context.object.name} Swing Objects')
-    swing_chains_collection: Collection = new_swing_collection('Swing Bone Chains')
-    collision_shapes_collection: Collection = new_swing_collection('Collision Shapes')
-    shape_collection_names = ('Spheres', 'Ovals', 'Ellipsoids', 'Capsules', 'Planes', 'Connections')
-    shape_name_to_collection: dict[str, Collection] = {}
-    for shape_collection_name in shape_collection_names:
-        shape_collection: Collection = new_swing_collection(shape_collection_name)
-        collision_shapes_collection.children.link(shape_collection)
-        shape_name_to_collection[shape_collection_name] = shape_collection
-    context.collection.children.link(swing_master_collection)
-    swing_master_collection.children.link(swing_chains_collection)
-    swing_master_collection.children.link(collision_shapes_collection)
-    """
-    
-    swing_sphere: SUB_PG_swing_sphere
-    for sphere_index, swing_sphere in enumerate(ssd.spheres):
-        blender_bone: bpy.types.Bone = context.object.data.bones.get(swing_sphere.bone)
-        if blender_bone is None:
-                continue
-        
-        sphere_obj = create_meshes.make_sphere_object_2(swing_sphere.name, swing_sphere.radius, swing_sphere.offset, blender_bone)
-        parent_swing_child_to_parent_obj_armature_deform(context.object, sphere_obj, 'SPHERE', sphere_index)
-        swing_sphere.blender_object = sphere_obj
-        """spheres_collection = shape_name_to_collection['Spheres']
-        spheres_collection.objects.link(sphere_obj)"""
-        master_collection_props.spheres_collection.objects.link(sphere_obj)
+    for kind, (collection, _, _) in _COLLISION_FIELDS.items():
+        for index, shape in enumerate(getattr(ssd, collection)):
+            _add_collision_preview(context.object, shape, kind, index, master_collection_props)
 
-    swing_oval: SUB_PG_swing_oval
-    for oval_index, swing_oval in enumerate(ssd.ovals):
-        start_bone: bpy.types.Bone = context.object.data.bones.get(swing_oval.start_bone_name)
-        end_bone: bpy.types.Bone = context.object.data.bones.get(swing_oval.end_bone_name)
-        oval_obj = create_meshes.make_capsule_object(
-            swing_oval.name, 
-            swing_oval.radius, 
-            swing_oval.radius, 
-            swing_oval.start_offset, 
-            swing_oval.end_offset,
-            start_bone,
-            end_bone)
-        swing_oval.blender_object = oval_obj
-        parent_swing_child_to_parent_obj_armature_deform(context.object, oval_obj, 'OVAL', oval_index)
-        """ovals_collection = shape_name_to_collection['Ovals']
-        ovals_collection.objects.link(oval_obj)"""
-        master_collection_props.ovals_collection.objects.link(oval_obj)
-
-    swing_ellipsoid: SUB_PG_swing_ellipsoid
-    for ellipsoid_index, swing_ellipsoid in enumerate(ssd.ellipsoids):
-        blender_bone: bpy.types.Bone = context.object.data.bones.get(swing_ellipsoid.bone_name)
-        s = Vector(swing_ellipsoid.scale)
-        r = Vector(swing_ellipsoid.rotation)
-        o = Vector(swing_ellipsoid.offset)
-        ellipsoid_obj: bpy.types.Object = create_meshes.make_ellipsoid_object(swing_ellipsoid.name, offset=o, rotation=r, scale=s, bone=blender_bone )
-        parent_swing_child_to_parent_obj_armature_deform(context.object, ellipsoid_obj, 'ELLIPSOID', ellipsoid_index)
-
-        swing_ellipsoid.blender_object = ellipsoid_obj
-        """ellipsoids_collection = shape_name_to_collection['Ellipsoids']
-        ellipsoids_collection.objects.link(ellipsoid_obj)"""
-        master_collection_props.ellipsoids_collection.objects.link(ellipsoid_obj)
-
-    swing_capsule: SUB_PG_swing_capsule
-    for capsule_index, swing_capsule in enumerate(ssd.capsules):
-        start_bone: bpy.types.Bone = context.object.data.bones.get(swing_capsule.start_bone_name)
-        end_bone: bpy.types.Bone = context.object.data.bones.get(swing_capsule.end_bone_name)
-        start_offset = Vector(swing_capsule.start_offset)
-        end_offset = Vector(swing_capsule.end_offset)
-        capsule_obj = create_meshes.make_capsule_object(
-            swing_capsule.name, 
-            start_radius=swing_capsule.start_radius, 
-            end_radius=swing_capsule.end_radius, 
-            start_offset=start_offset, 
-            end_offset=end_offset,
-            start_bone=start_bone,
-            end_bone=end_bone)
-        parent_swing_child_to_parent_obj_armature_deform(context.object, capsule_obj, 'CAPSULE', capsule_index)
-
-        swing_capsule.blender_object = capsule_obj
-
-        """capsules_collection = shape_name_to_collection['Capsules']
-        capsules_collection.objects.link(capsule_obj)"""
-        master_collection_props.capsules_collection.objects.link(capsule_obj)
-
-    swing_plane: SUB_PG_swing_plane
-    for plane_index, swing_plane in enumerate(ssd.planes):
-        blender_bone: bpy.types.Bone = context.object.data.bones.get(swing_plane.bone_name)
-        plane_obj = create_meshes.make_plane_object(
-            swing_plane.name,
-            blender_bone,
-            swing_plane.nx,
-            swing_plane.ny,
-            swing_plane.nz,
-            swing_plane.distance
-        )
-        parent_swing_child_to_parent_obj_armature_deform(context.object, plane_obj, 'PLANE', plane_index)
-
-        swing_plane.blender_object = plane_obj
-
-        """planes_collection = shape_name_to_collection['Planes']
-        planes_collection.objects.link(plane_obj)"""
-        master_collection_props.planes_collection.objects.link(plane_obj)
-        
     swing_connection: SUB_PG_swing_connection
     for connection_index, swing_connection in enumerate(ssd.connections):
         start_bone: bpy.types.Bone = context.object.data.bones.get(swing_connection.start_bone_name)

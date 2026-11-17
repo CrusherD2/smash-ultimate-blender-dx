@@ -263,7 +263,7 @@ def _import_animation_file(context, operator, obj, filepath, include_transform,
         if is_raw:
             operator.report({'ERROR'}, 'Raw animation import requires an armature.')
             return False
-        import_camera_anim(operator, context, filepath, first_frame)
+        import_camera_anim(operator, context, filepath, first_frame, camera=obj)
         refresh_smash_viewport()
         return True
 
@@ -2280,27 +2280,41 @@ Group: 'Camera'
         Track: 'NearClip'
 '''
 # TODO: Stages use additional anim layouts.
-def import_camera_anim(operator, context:bpy.types.Context, filepath, first_blender_frame):
-    camera: bpy.types.Object = context.object
+def import_camera_anim(operator, context: bpy.types.Context, filepath, first_blender_frame, *, camera=None):
+    camera = camera if camera is not None else context.object
     ssbh_anim_data = ssbh_data_py.anim_data.read_anim(filepath)
-    name_group_dict = {group.group_type.name : group for group in ssbh_anim_data.groups}
-    transform_group = name_group_dict.get('Transform')
-    camera_group = name_group_dict.get('Camera')
+    groups = {group.group_type.name: group.nodes for group in ssbh_anim_data.groups}
+    transform_nodes = groups.get('Transform', [])
+    transform_node = next((node for node in transform_nodes if node.name == 'gya_camera'),
+                          transform_nodes[0] if transform_nodes else None)
+    transform = []
+    if transform_node is not None:
+        tracks = transform_node.tracks
+        track = next((track for track in tracks if track.name == 'Transform'), tracks[0] if tracks else None)
+        if track is not None:
+            transform = track.values
+        if not transform:
+            operator.report({'WARNING'}, f'Camera node {transform_node.name} has no transform samples.')
+    camera_nodes = groups.get('Camera', [])
+    camera_node = next((node for node in camera_nodes if node.name == 'gya_cameraShape'),
+                       camera_nodes[0] if camera_nodes else None)
+    camera_tracks = {}
+    if camera_node is not None:
+        for track in camera_node.tracks:
+            if track.name in {'FieldOfView', 'NearClip', 'FarClip'}:
+                values = track.values
+                if values:
+                    camera_tracks[track.name] = values
+            else:
+                operator.report({'WARNING'}, f'Unsupported camera track {track.name}, skipping.')
 
-    # Ensure we're using integers for frame calculation
     frame_count = int(ssbh_anim_data.final_frame_index + 1)
     scene = context.scene
     scene.frame_start = first_blender_frame
     scene.frame_end = scene.frame_start + frame_count - 1
     scene.frame_set(scene.frame_start)
 
-    #try:
-    #    bpy.ops.object.mode_set(mode='OBJECT', toggle=False) # whatever object is currently selected, exit whatever mode its in
-    #except RuntimeError: # There may not have been any active or selected object
-    #    pass
     context.view_layer.objects.active = camera
-
-    from pathlib import Path
     imported_name = format_animation_name_on_import(Path(filepath).stem, '.nuanmb', context)
     action_name = camera.name + ' ' + imported_name
     if camera.animation_data is None:
@@ -2308,59 +2322,35 @@ def import_camera_anim(operator, context:bpy.types.Context, filepath, first_blen
     action = bpy.data.actions.new(action_name)
     ensure_action_slot(action, camera)
     assign_action(camera.animation_data, action)
-    camera.matrix_local.identity()
-    camera.rotation_mode = 'QUATERNION'
+    if transform:
+        camera.rotation_mode = 'QUATERNION'
+    if camera_tracks:
+        camera_data_animation = camera.data.animation_data_create()
+        previous = camera_data_animation.action
+        if previous is not None and previous.is_editable:
+            previous.use_fake_user = True
+        camera_action = bpy.data.actions.new(f'{action.name} Camera Data')
+        ensure_action_slot(camera_action, camera.data)
+        assign_action(camera_data_animation, camera_action)
+    if 'FieldOfView' in camera_tracks:
+        camera.data.sensor_fit = 'VERTICAL'
 
-    for index, frame in enumerate(range(scene.frame_start, scene.frame_end+1)):
+    for index, frame in enumerate(range(scene.frame_start, scene.frame_end + 1)):
         scene.frame_set(frame)
-        if camera_group is not None:
-            update_camera_properties(operator, camera, camera_group, index, frame)
-        if transform_group is not None:
-            update_camera_transforms(camera, transform_group, index, frame)
+        for name, attribute, key_path in (
+            ('FieldOfView', 'angle_y', 'lens'),
+            ('NearClip', 'clip_start', 'clip_start'),
+            ('FarClip', 'clip_end', 'clip_end'),
+        ):
+            if (values := camera_tracks.get(name)) is not None and index < len(values):
+                setattr(camera.data, attribute, values[index])
+                camera.data.keyframe_insert(data_path=key_path, frame=frame)
+        if transform:
+            update_camera_transforms(camera, transform[min(index, len(transform) - 1)], frame)
+    scene.frame_set(scene.frame_current)
 
-def update_camera_properties(operator: bpy.types.Operator, camera:bpy.types.Object, camera_group, index, frame):
-    node: ssbh_data_py.anim_data.NodeData = None
-    # Imported anim should always have at least one node under the camera group
-    if len(camera_group.nodes) == 0:
-        message = f'The camera anim has no Nodes in the Camera group! Skipping setting camera properties'
-        operator.report({'WARNING'}, message)
-        return
-    # The standard behavior
-    if len(camera_group.nodes) == 1:
-        node = camera_group.nodes[0]
-    # If the camera group has multiple nodes instead of just 'gya_cameraShape', just use the 'gya_cameraShape' one
-    if len(camera_group.nodes) > 1:
-        message = f'The camera anim has multiple Camera Property Nodes! Will use the one called "gya_camera_Shape", but will not be able to export the other Node!'
-        operator.report({'WARNING'}, message)
-        for n in camera_group.nodes:
-            if n.name == 'gya_cameraShape':
-                node = n
-        if node is None:
-            node = camera_group.nodes[0]
-    for track in node.tracks:
-        if track.name == 'FieldOfView':
-            if index < len(track.values):
-                #scp.field_of_view = track.values[index]
-                #cam_keyframe_insert(camera, 'field_of_view', frame)
-                camera.data.angle_y = track.values[index]
-                camera.data.keyframe_insert(data_path = 'lens', frame=frame)
-        elif track.name == 'FarClip':
-            if index < len(track.values):
-                #scp.far_clip = track.values[index]
-                #cam_keyframe_insert(camera, 'far_clip', frame)
-                camera.data.clip_end= track.values[index]
-                camera.data.keyframe_insert(data_path = 'clip_end', frame=frame)
-        elif track.name == 'NearClip':
-            if index < len(track.values):
-                #scp.near_clip = track.values[index]
-                #cam_keyframe_insert(camera, 'near_clip', frame)
-                camera.data.clip_start = track.values[index]
-                camera.data.keyframe_insert(data_path = 'clip_start', frame=frame)
-        else:
-            operator.report({'WARNING'}, f'Unsupported track {track.name} in camera group, skipping!')
 
-def update_camera_transforms(camera: bpy.types.Object, transform_group, index, frame):
-    value = transform_group.nodes[0].tracks[0].values[index]
+def update_camera_transforms(camera: bpy.types.Object, value, frame):
     translation =  Matrix.Translation(value.translation)
     quaternion = Quaternion([value.rotation[3], value.rotation[0], value.rotation[1], value.rotation[2]])
     rotation = Matrix.Rotation(quaternion.angle, 4, quaternion.axis)

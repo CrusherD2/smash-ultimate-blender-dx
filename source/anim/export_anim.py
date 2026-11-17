@@ -1874,10 +1874,20 @@ def _export_camera_anim_steps(context, operator, camera: bpy.types.Object, filep
         override_scale=transform_override_scale,
         override_compensate_scale=transform_override_compensate_scale
     )
+    scene = context.scene
     for index, frame in enumerate(range(first_blender_frame, last_blender_frame + 1)):
         yield
-        context.scene.frame_set(frame)
-        track_name_to_track['FieldOfView'].values.append(camera.data.angle_y)
+        scene.frame_set(frame)
+        if camera.data.type == 'PERSP':
+            render = scene.render
+            projection = camera.calc_matrix_camera(
+                context.evaluated_depsgraph_get(), x=render.resolution_x, y=render.resolution_y,
+                scale_x=render.pixel_aspect_x, scale_y=render.pixel_aspect_y,
+            )
+            vertical_fov = 2 * math.atan(1 / projection[1][1])
+        else:
+            vertical_fov = camera.data.angle_y
+        track_name_to_track['FieldOfView'].values.append(vertical_fov)
         track_name_to_track['FarClip'].values.append(camera.data.clip_end)
         track_name_to_track['NearClip'].values.append(camera.data.clip_start)
         fixed_matrix = camera.matrix_local.copy()
