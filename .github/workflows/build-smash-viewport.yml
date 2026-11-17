@@ -3,7 +3,7 @@ name: Build Smash Viewport plugins
 on:
   workflow_dispatch:
   push:
-    branches: [animation-workflow]
+    branches: [dev]
     paths:
       - native/ssbh_blender_preview/**
       - native/ssbh_editor.rev
@@ -128,7 +128,7 @@ jobs:
   publish:
     needs: [windows, linux, macos]
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/dev'
     steps:
       - uses: actions/checkout@v4
         with:

@@ -61,8 +61,13 @@ def refresh_idle_poses(ssp):
     ssp.idle_pose_list_index = next(
         (i for i, pose in enumerate(ssp.idle_pose_list) if pose.name == selected), 0)
 
-def apply_pose_with_options(context, pose_data_str, include_trans=True, mirrored=False, rotate_180=False, ik_enabled=False):
-    """Apply pose data with the specified options"""
+def apply_pose_with_options(context, pose_data_str, include_trans=True, mirrored=False, rotate_180=False, ik_enabled=None):
+    """Apply pose data with the specified options.
+
+    ik_enabled=None matches IK controls whenever the rig has them; an explicit
+    True/False is kept for scripts and tests. Finger and custom-component
+    controls on an animation rig are always matched to the idle pose.
+    """
     # Animation Layers' depsgraph handler re-syncs the NLA during the per-bone
     # updates below, which re-evaluates the animation over the pose being set.
     from . import anim_layers_compat
@@ -70,7 +75,7 @@ def apply_pose_with_options(context, pose_data_str, include_trans=True, mirrored
         return _apply_pose_with_options(context, pose_data_str, include_trans, mirrored, rotate_180, ik_enabled)
 
 
-def _apply_pose_with_options(context, pose_data_str, include_trans=True, mirrored=False, rotate_180=False, ik_enabled=False):
+def _apply_pose_with_options(context, pose_data_str, include_trans=True, mirrored=False, rotate_180=False, ik_enabled=None):
     armature = context.active_object
     current_frame = context.scene.frame_current
     
@@ -167,13 +172,40 @@ def _apply_pose_with_options(context, pose_data_str, include_trans=True, mirrore
         if rotate_180 and armature.animation_data and armature.animation_data.action:
             rotate_hip_180(armature, 'Y', only_active_frame=True, current_frame=current_frame)
         
-        if ik_enabled:
-            from . import ik_channels
-            from . import create_animation_rig as rig
-            if list(ik_channels.chains(armature)):
-                ik_channels.match(context, armature, entire=False, key=True)
-                rig._key_use_ik(armature, current_frame, limbs='BOTH', enabled=True)
-                rig._set_ik_enabled(context, armature, True, limbs='BOTH')
+        has_ik = bool(list(ik_channels.chains(armature)))
+        if has_ik and (ik_enabled is None or ik_enabled):
+            from . import finger_sliders, ik_floor_contact
+            # Keep stale component poses out of the IK source sample, as
+            # animation import does. Live Floor Contact would also bake its
+            # offset into the match, so it is off for the solve.
+            muted_components = [(con, con.mute) for pb in armature.pose.bones for con in pb.constraints
+                                if con.name.startswith('SUB Component ') or con.name.startswith(finger_sliders.FINGER_CON_PREFIX)]
+            try:
+                for con, _ in muted_components:
+                    con.mute = True
+                context.view_layer.update()
+                with ik_floor_contact.suspended(context, armature):
+                    ik_channels.match(context, armature, entire=False, key=True)
+            finally:
+                for con, state in muted_components:
+                    try:
+                        con.mute = state
+                    except ReferenceError:
+                        pass
+                context.view_layer.update()
+            rig._key_use_ik(armature, current_frame, limbs='BOTH', enabled=True)
+            rig._set_ik_enabled(context, armature, True, limbs='BOTH')
+
+        if rig.armature_has_animation_rig(armature):
+            from . import component_matching, component_workflow, finger_sliders
+            has_fingers = finger_sliders.has_finger_slider_constraints(armature)
+            has_components = component_workflow.has_components(armature)
+            if has_fingers or has_components:
+                driving, _slot = anim_layers_compat.viewport_driving_action(armature)
+                if driving is not None:
+                    component_matching.match_animation(
+                        context, armature, current_frame, current_frame,
+                        include_fingers=has_fingers, match_ik=False)
 
         # Update the view
         for area in context.screen.areas:
@@ -333,7 +365,7 @@ class SUB_OP_apply_idle_pose(Operator):
         pose_data_str = context.scene["idle_pose_data"]
         
         # Apply the pose using the helper function
-        result, message = apply_pose_with_options(context, pose_data_str, include_trans, mirrored, rotate_180, ssp.idle_pose_ik_enabled)
+        result, message = apply_pose_with_options(context, pose_data_str, include_trans, mirrored, rotate_180)
         
         if result == {'FINISHED'}:
             self.report({'INFO'}, message)
@@ -443,7 +475,7 @@ class SUB_OP_apply_idle_pose_from_list(Operator):
         rotate_180 = ssp.idle_pose_180_rotate
         
         # Apply the pose using the helper function
-        result, message = apply_pose_with_options(context, pose_data_str, include_trans, mirrored, rotate_180, ssp.idle_pose_ik_enabled)
+        result, message = apply_pose_with_options(context, pose_data_str, include_trans, mirrored, rotate_180)
         
         if result == {'FINISHED'}:
             self.report({'INFO'}, f"Applied '{selected_pose.name}' pose - {message.split('-')[-1].strip()}")

@@ -89,6 +89,52 @@ for _kind, names, target, _pole in ik.chains(obj, 'ARMS'):
     assert offsets[1] > offsets[0]
     assert offsets[-1] > offsets[0]
 
+# Legs get the same per-pole pull, on their own property and leg stretch gates.
+leg_obj = rig((('LegL', 'KneeL', 'FootL'), ('LegR', 'KneeR', 'FootR')))
+assert ik.create_controls(bpy.context, leg_obj, 'LEGS') == 2
+leg_jobs = list(ik.chains(leg_obj, 'LEGS'))
+leg_poles = [leg_obj.pose.bones[pole] for _, _, _, pole in leg_jobs]
+assert len(leg_poles) == 2
+leg_driver_paths = {pole.bone.path_from_id() + '.sub_ik_leg_pull' for pole in leg_poles}
+leg_pull_driver_paths = set()
+for fcurve in leg_obj.animation_data.drivers:
+    if 'SUB IK Leg Pull' not in fcurve.data_path:
+        continue
+    assert fcurve.driver.is_valid, fcurve.data_path
+    targets = {variable.name: variable.targets[0].data_path for variable in fcurve.driver.variables}
+    assert targets['stretch'] == 'sub_ik_stretch_legs', targets
+    assert targets['chain'] == 'sub_ik_stretch_chain_legs', targets
+    leg_pull_driver_paths.add(targets['pull'])
+assert leg_pull_driver_paths == leg_driver_paths, leg_pull_driver_paths
+assert not any('SUB IK Arm Pull' in fc.data_path for fc in leg_obj.animation_data.drivers)
+
+
+def knee_offset(obj, kind_names):
+    path = ik.limb_path(obj, kind_names)
+    middle = ik.bend_name(obj, kind_names)
+    evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    return (evaluated.pose.bones[middle].head - evaluated.pose.bones[ik.PREFIX + middle].head).length
+
+
+leg_obj.data.sub_ik_stretch_legs = True
+leg_obj.data.sub_ik_stretch_chain_legs = True
+for _kind, _names, _target, pole in leg_jobs:
+    leg_obj.pose.bones[pole].location.z += 1.5
+bpy.context.view_layer.update()
+unpulled = [knee_offset(leg_obj, names) for _, names, _, _ in leg_jobs]
+leg_poles[0].bone.sub_ik_leg_pull = 1.0
+# A script assignment does not tag the armature the way a UI slider edit does.
+leg_obj.data.update_tag()
+bpy.context.view_layer.update()
+pulled = [knee_offset(leg_obj, names) for _, names, _, _ in leg_jobs]
+assert pulled[0] > unpulled[0] + 1e-3, (pulled, unpulled)
+assert abs(pulled[1] - unpulled[1]) < 1e-5, (pulled, unpulled)
+# Pull is gated on Stretch + Chain, exactly like the arms.
+leg_obj.data.sub_ik_stretch_chain_legs = False
+leg_obj.data.update_tag()
+bpy.context.view_layer.update()
+assert abs(knee_offset(leg_obj, leg_jobs[0][1]) - unpulled[0]) < 1e-5
+
 # A user-defined chain creates, participates in removal, and leaves no record.
 custom_obj = rig((('A', 'B', 'C', 'D'),))
 settings = bpy.context.scene.sub_custom_ik

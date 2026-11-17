@@ -1,13 +1,11 @@
 import base64
-import ctypes
-import ctypes.wintypes
 import json
 import math
 import os
 import re
-import sys
 import traceback
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import blf
 import bpy
@@ -111,9 +109,16 @@ def track_part_keys(name):
 
 
 def expression_part_keys(expression):
+    return visibility_part_keys(getattr(track, "name", "") for track in getattr(expression, "tracks", ()) or ())
+
+
+def visibility_part_keys(track_names):
     keys = set()
-    for track in getattr(expression, "tracks", []) or []:
-        keys |= track_part_keys(getattr(track, "name", ""))
+    for name in track_names:
+        parts = track_part_keys(name)
+        if "baseform" in tokenize_track_name(name) or not parts:
+            return set()
+        keys |= parts
     return keys
 
 
@@ -129,6 +134,10 @@ def vis_track_names_for_parts(sap, part_keys):
 
 
 def get_armature(context):
+    if _is_picker_screen(getattr(context, "screen", None)):
+        pinned = bpy.data.objects.get(_picker_armature_name)
+        if pinned is not None and pinned.type == "ARMATURE":
+            return pinned
     obj = getattr(context, "object", None)
     if obj is not None and obj.type == "ARMATURE":
         return obj
@@ -144,12 +153,6 @@ def get_armature(context):
 
 _suppress_apply = False
 FACE_PICKER_SCREEN_KEY = "sub_face_picker_window"
-FACE_PICKER_HWND_KEY = "sub_face_picker_hwnd"
-_topmost_timer_running = False
-_HWND_TOPMOST = -1
-_SWP_NOSIZE = 0x0001
-_SWP_NOMOVE = 0x0002
-_SWP_NOACTIVATE = 0x0010
 
 
 def get_picker(arma):
@@ -646,13 +649,7 @@ def apply_vis_expression(context, arma, expression, insert_keyframes=False):
         return 0, []
     enable = [track.name for track in expression.tracks if track.name]
     missing = [name for name in enable if vis_entry_by_name(sap, name) is None]
-    part_keys = expression_part_keys(expression)
-    if part_keys:
-        # Partial expressions only swap the face parts they name, e.g. Mouth.
-        managed = vis_track_names_for_parts(sap, part_keys)
-        managed.update(enable)
-    else:
-        managed = managed_track_names(picker, enable)
+    managed = visibility_scope(sap, picker, enable)
     should_key = insert_keyframes or context.scene.tool_settings.use_keyframe_insert_auto
     changed = set_visibility_tracks(arma, set(enable), managed, insert_keyframes=should_key)
     picker.active_expression_id = expression.expression_id
@@ -669,6 +666,14 @@ def apply_vis_expression(context, arma, expression, insert_keyframes=False):
     return changed, missing
 
 
+def visibility_scope(sap, picker, enabled):
+    part_keys = visibility_part_keys(enabled)
+    if part_keys and part_keys != {"face"}:
+        # Partial expressions only swap the face parts they name, e.g. Mouth.
+        return vis_track_names_for_parts(sap, part_keys) | set(enabled)
+    return managed_track_names(picker, enabled)
+
+
 def apply_bone_expression(context, arma, expression, insert_keyframes=False):
     global _suppress_apply
     picker = get_picker(arma)
@@ -682,6 +687,12 @@ def apply_bone_expression(context, arma, expression, insert_keyframes=False):
     should_key = insert_keyframes or context.scene.tool_settings.use_keyframe_insert_auto
     if should_key and applied:
         keyframe_pose_bones(applied, context.scene.frame_current)
+    if picker.select_affected_bones and applied:
+        from ..blender_compat import set_pose_bone_select
+        affected = {bone.name for bone in applied}
+        for bone in arma.pose.bones:
+            set_pose_bone_select(bone, bone.name in affected)
+        arma.data.bones.active = applied[0].bone
     picker.active_expression_id = expression.expression_id
     new_index = next(
         (i for i, expr in enumerate(picker.expressions) if expr.expression_id == expression.expression_id),
@@ -703,7 +714,7 @@ def apply_expression(context, arma, expression, insert_keyframes=False):
 
 
 def _on_active_expression_index_update(self, context):
-    if _suppress_apply:
+    if _suppress_apply or self.updating_expression_id:
         return
     if not self.expressions:
         return
@@ -798,7 +809,28 @@ def picker_mode_to_expression_mode(picker_mode):
 
 def expressions_for_mode(picker, picker_mode):
     target_mode = picker_mode_to_expression_mode(picker_mode)
-    return [expr for expr in picker.expressions if expression_mode(expr) == target_mode]
+    visible = [expr for expr in picker.expressions if expression_mode(expr) == target_mode]
+    return sorted(visible, key=lambda expr: expression_sort_key(expr.name, picker.organize_by))
+
+
+def expression_sort_key(name: str, organize_by: str) -> tuple[str, ...]:
+    side = name[-1] if name.endswith(('L', 'R')) else ''
+    move = name[:-1] if side else name
+    alphabetical = (name.casefold(), name)
+    if organize_by == 'SIDE':
+        return (side, move.casefold(), *alphabetical)
+    if organize_by == 'MOVE':
+        return (move.casefold(), side, *alphabetical)
+    return alphabetical
+
+
+def _update_expression_order(self, context):
+    global _picker_scroll
+    _picker_scroll = 0.0
+    for window in context.window_manager.windows:
+        for area in window.screen.areas:
+            area.tag_redraw()
+
 
 
 def bone_pose_data_from_expression(expression):
@@ -823,6 +855,102 @@ def find_expression(picker, expression_id):
     return None
 
 
+def expression_setup_mode(picker):
+    return picker.updating_mode or picker.active_mode
+
+
+def reset_expression_update(picker):
+    picker.updating_expression_id = ""
+    picker.updating_armature = None
+    picker.updating_mode = ""
+    picker.update_thumbnail = False
+    picker.update_restore = ""
+
+
+def restore_visibility_values(arma, values):
+    sap = get_sap(arma)
+    if sap is None:
+        return
+    for entry in sap.vis_track_entries:
+        if entry.name in values:
+            entry.value = values[entry.name]
+
+
+def snapshot_pose_channels(bone):
+    rotation_mode = bone.rotation_mode
+    if rotation_mode == "QUATERNION":
+        rotation_path = "rotation_quaternion"
+    elif rotation_mode == "AXIS_ANGLE":
+        rotation_path = "rotation_axis_angle"
+    else:
+        rotation_path = "rotation_euler"
+    return {
+        "rotation_mode": rotation_mode,
+        "location": list(bone.location),
+        "scale": list(bone.scale),
+        rotation_path: list(getattr(bone, rotation_path)),
+    }
+
+
+def cancel_expression_update(picker):
+    if not picker.update_restore:
+        # Older picker versions stored an edit ID without a restorable draft.
+        reset_expression_update(picker)
+        return
+    restore = json.loads(picker.update_restore)
+    arma = picker.updating_armature
+    if arma is not None and arma.data == picker.id_data:
+        restore_visibility_values(arma, restore.get("visibility", {}))
+        for name, channels in restore.get("pose", {}).items():
+            bone = arma.pose.bones.get(name)
+            if bone is not None:
+                for attr, value in channels.items():
+                    setattr(bone, attr, value)
+    picker.new_expression_name = restore["name"]
+    picker.active_mode = restore["mode"]
+    for item in picker.track_choices:
+        item.selected = item.name in restore["tracks"]
+    for item in picker.bone_choices:
+        item.selected = item.name in restore["bones"]
+    picker.active_expression_index = restore["index"]
+    picker.active_expression_id = restore["active_id"]
+    reset_expression_update(picker)
+
+
+@bpy.app.handlers.persistent
+def _discard_loaded_expression_updates(_):
+    for armature in bpy.data.armatures:
+        picker = armature.sub_face_picker
+        if armature.library is None and picker.updating_expression_id:
+            cancel_expression_update(picker)
+
+
+def preview_expression_update(arma, picker, tracks):
+    sap = get_sap(arma)
+    managed = visibility_scope(sap, picker, tracks)
+    restore = json.loads(picker.update_restore)
+    previous = restore.setdefault("visibility", {})
+    managed_folded = {name.casefold() for name in managed}
+    for entry in sap.vis_track_entries:
+        if entry.name.casefold() in managed_folded:
+            previous.setdefault(entry.name, entry.value)
+    picker.update_restore = json.dumps(restore)
+    set_visibility_tracks(arma, set(tracks), managed, insert_keyframes=False)
+
+
+def load_expression_assignments(arma, picker, expression):
+    if expression_mode(expression) == EXPRESSION_MODE_BONE:
+        ensure_bone_choices(arma)
+        pose = bone_pose_data_from_expression(expression)
+        for item in picker.bone_choices:
+            item.selected = item.name in pose
+    else:
+        refresh_track_choices(arma)
+        tracks = {track.name.casefold() for track in expression.tracks}
+        for item in picker.track_choices:
+            item.selected = item.name.casefold() in tracks
+
+
 def capture_thumbnail(context, arma, filepath, size):
     picker = get_picker(arma)
     camera = picker.camera if picker is not None else None
@@ -844,9 +972,11 @@ def capture_thumbnail(context, arma, filepath, size):
     space = area.spaces.active if area is not None else None
     old_view = None
     old_overlays = None
+    old_gizmos = None
     if space is not None:
         old_view = space.region_3d.view_perspective
         old_overlays = space.overlay.show_overlays
+        old_gizmos = space.show_gizmo
 
     try:
         render.filepath = str(path)
@@ -859,12 +989,21 @@ def capture_thumbnail(context, arma, filepath, size):
         render.image_settings.file_format = "PNG"
         if camera is not None:
             scene.camera = camera
-        if space is not None and camera is not None:
-            space.region_3d.view_perspective = "CAMERA"
+        if space is not None:
+            if camera is not None:
+                space.region_3d.view_perspective = "CAMERA"
             space.overlay.show_overlays = False
+            space.show_gizmo = False
         if area is not None and region is not None:
             with context.temp_override(window=context.window, area=area, region=region):
-                bpy.ops.render.opengl(write_still=True)
+                from . import smash_viewport, viewport_capture
+                if viewport_capture._should_use_smash_capture(context, area):
+                    captured = smash_viewport.capture_rgba_frame(context, wait=True, camera=camera, size=size)
+                    if captured is None:
+                        raise RuntimeError("Smash Viewport could not capture the expression")
+                    viewport_capture.save_png(str(path), *captured)
+                else:
+                    bpy.ops.render.opengl(write_still=True)
         else:
             bpy.ops.render.render(write_still=True)
     finally:
@@ -881,6 +1020,8 @@ def capture_thumbnail(context, arma, filepath, size):
                 space.region_3d.view_perspective = old_view
             if old_overlays is not None:
                 space.overlay.show_overlays = old_overlays
+            if old_gizmos is not None:
+                space.show_gizmo = old_gizmos
 
     if not path.exists():
         raise RuntimeError("Thumbnail was not written")
@@ -888,12 +1029,36 @@ def capture_thumbnail(context, arma, filepath, size):
 
 
 def capture_expression_thumbnail(context, arma, expression_id, camera_size):
-    filepath = Path(bpy.app.tempdir) / f"{expression_id}.png"
-    capture_thumbnail(context, arma, filepath, camera_size or DEFAULT_CAMERA_SIZE)
-    return load_preview_image(filepath, expression_image_name(arma, expression_id))
+    # Use a fresh file so an unsuccessful render cannot reuse an old thumbnail.
+    with TemporaryDirectory(dir=bpy.app.tempdir or None) as folder:
+        filepath = Path(folder) / "expression.png"
+        capture_thumbnail(context, arma, filepath, camera_size or DEFAULT_CAMERA_SIZE)
+        image = bpy.data.images.load(str(filepath), check_existing=False)
+        try:
+            if not all(image.size):
+                raise RuntimeError("Could not decode the expression thumbnail")
+            image.pack()
+            if image.packed_file is None:
+                raise RuntimeError("Could not pack the expression thumbnail")
+        except Exception:
+            bpy.data.images.remove(image)
+            raise
+    image.name = expression_image_name(arma, expression_id)
+    return image
+
+
+def replace_expression_thumbnail(expr, image, arma):
+    previous = expr.image
+    expr.image = image
+    expr.image_path = ""
+    if previous is not None and previous != image and previous.users == 0:
+        bpy.data.images.remove(previous)
+    if image is not None:
+        image.name = expression_image_name(arma, expr.expression_id)
 
 
 def clear_expressions(picker):
+    reset_expression_update(picker)
     for expr in list(picker.expressions):
         if expr.image is not None:
             image = expr.image
@@ -1037,166 +1202,6 @@ def configure_square_camera(cam_data, ortho_scale):
         cam_data.ortho_scale = ortho_scale
 
 
-def _win32_user32():
-    if sys.platform != "win32":
-        return None
-    return ctypes.windll.user32
-
-
-def _win32_process_hwnds():
-    user32 = _win32_user32()
-    if user32 is None:
-        return []
-    pid = os.getpid()
-    hwnds = []
-
-    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-    def _enum(hwnd, _lparam):
-        if not user32.IsWindowVisible(hwnd):
-            return True
-        process_id = ctypes.c_ulong(0)
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
-        if process_id.value == pid:
-            hwnds.append(int(hwnd))
-        return True
-
-    user32.EnumWindows(_enum, 0)
-    return hwnds
-
-
-def _hwnd_is_valid(hwnd):
-    user32 = _win32_user32()
-    return bool(hwnd) and user32 is not None and bool(user32.IsWindow(hwnd))
-
-
-def _hwnd_from_screen(window):
-    screen = getattr(window, "screen", None)
-    if screen is None:
-        return 0
-    try:
-        hwnd = int(screen.get(FACE_PICKER_HWND_KEY, 0) or 0)
-    except Exception:
-        return 0
-    return hwnd if _hwnd_is_valid(hwnd) else 0
-
-
-def _store_hwnd(window, hwnd):
-    screen = getattr(window, "screen", None)
-    if screen is None or not hwnd:
-        return
-    try:
-        screen[FACE_PICKER_HWND_KEY] = str(int(hwnd))
-    except Exception:
-        pass
-
-
-def _hwnd_window_size(hwnd):
-    user32 = _win32_user32()
-    if user32 is None:
-        return 0, 0
-    rect = ctypes.wintypes.RECT()
-    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-        return 0, 0
-    return rect.right - rect.left, rect.bottom - rect.top
-
-
-def _match_hwnd_to_blender_window(window, candidates=None):
-    user32 = _win32_user32()
-    if user32 is None or window is None:
-        return 0
-    hwnds = list(candidates) if candidates is not None else _win32_process_hwnds()
-    best = 0
-    best_score = None
-    max_width = max(int(window.width * 1.8), window.width + 80)
-    max_height = max(int(window.height * 1.8), window.height + 80)
-    for hwnd in hwnds:
-        if not _hwnd_is_valid(hwnd):
-            continue
-        width, height = _hwnd_window_size(hwnd)
-        if width > max_width or height > max_height:
-            continue
-        score = abs(width - window.width) + abs(height - window.height)
-        if best_score is None or score < best_score:
-            best = hwnd
-            best_score = score
-    if best_score is None or best_score > 280:
-        return 0
-    return best
-
-
-def _set_hwnd_always_on_top(hwnd):
-    user32 = _win32_user32()
-    if user32 is None or not _hwnd_is_valid(hwnd):
-        return False
-    user32.SetWindowPos(
-        ctypes.c_void_p(hwnd),
-        ctypes.c_void_p(_HWND_TOPMOST),
-        0,
-        0,
-        0,
-        0,
-        _SWP_NOSIZE | _SWP_NOMOVE | _SWP_NOACTIVATE,
-    )
-    return True
-
-
-def _pin_picker_window(window, new_hwnds=None):
-    if window is None or sys.platform != "win32":
-        return
-    hwnd = _hwnd_from_screen(window)
-    if not hwnd and new_hwnds:
-        user32 = _win32_user32()
-        foreground = int(user32.GetForegroundWindow() or 0) if user32 else 0
-        if foreground in new_hwnds:
-            hwnd = foreground
-        elif len(new_hwnds) == 1:
-            hwnd = next(iter(new_hwnds))
-        else:
-            hwnd = _match_hwnd_to_blender_window(window, candidates=new_hwnds)
-    if not hwnd:
-        hwnd = _match_hwnd_to_blender_window(window)
-    if hwnd:
-        _store_hwnd(window, hwnd)
-        _set_hwnd_always_on_top(hwnd)
-
-
-def _keep_picker_on_top():
-    global _topmost_timer_running, _canvas_modal_running
-    try:
-        window = find_face_picker_window(bpy.context)
-        if window is None:
-            _topmost_timer_running = False
-            _canvas_modal_running = False
-            return None
-        _pin_picker_window(window)
-    except Exception:
-        pass
-    return 0.25
-
-
-def _ensure_topmost_timer():
-    global _topmost_timer_running
-    if sys.platform != "win32":
-        return
-    if _topmost_timer_running:
-        return
-    try:
-        bpy.app.timers.register(_keep_picker_on_top, first_interval=0.05, persistent=True)
-        _topmost_timer_running = True
-    except Exception:
-        _topmost_timer_running = False
-
-
-def _stop_topmost_timer():
-    global _topmost_timer_running
-    _topmost_timer_running = False
-    try:
-        if bpy.app.timers.is_registered(_keep_picker_on_top):
-            bpy.app.timers.unregister(_keep_picker_on_top)
-    except Exception:
-        pass
-
-
 def find_face_picker_window(context):
     for window in context.window_manager.windows:
         screen = window.screen
@@ -1207,11 +1212,14 @@ def find_face_picker_window(context):
 
 def register():
     _ensure_draw_handler()
+    if _discard_loaded_expression_updates not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_discard_loaded_expression_updates)
 
 
 def unregister():
     _remove_draw_handler()
-    _stop_topmost_timer()
+    if _discard_loaded_expression_updates in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_discard_loaded_expression_updates)
 
 
 _picker_armature_name = ""
@@ -1372,10 +1380,18 @@ def _draw_picker_overlay():
 def _draw_picker_canvas(context, region, picker):
     global _picker_hits, _picker_scroll
     _picker_hits = []
-    ui = context.preferences.system.ui_scale
+    ui = context.preferences.system.ui_scale or 1.0
+    theme = context.preferences.themes[0]
+    widgets = theme.user_interface
+    background = (*theme.image_editor.space.back, 1.0)
+    button = tuple(widgets.wcol_toggle.inner)
+    selected = tuple(widgets.wcol_toggle.inner_sel)
+    text = (*widgets.wcol_toggle.text, 1.0)
+    text_selected = (*widgets.wcol_toggle.text_sel, 1.0)
+    border = tuple(widgets.wcol_toggle.outline)
     width = region.width
     height = region.height
-    _draw_rect(0, 0, width, height, (0.18, 0.18, 0.18, 1.0))
+    _draw_rect(0, 0, width, height, background)
 
     pad = 10.0 * ui
     gap = 8.0 * ui
@@ -1392,14 +1408,14 @@ def _draw_picker_canvas(context, region, picker):
     tab_w = max((width - pad * 2 - gap) * 0.5, 80.0 * ui)
     vis_active = picker is None or picker.active_mode == "VIS"
     bone_active = picker is not None and picker.active_mode == "BONE"
-    vis_color = (0.33, 0.55, 0.85, 1.0) if vis_active else (0.28, 0.28, 0.28, 1.0)
-    bone_color = (0.33, 0.55, 0.85, 1.0) if bone_active else (0.28, 0.28, 0.28, 1.0)
+    vis_color = selected if vis_active else button
+    bone_color = selected if bone_active else button
     vis_x = pad
     bone_x = pad + tab_w + gap
     _draw_rect(vis_x, y - tab_h, tab_w, tab_h, vis_color)
     _draw_rect(bone_x, y - tab_h, tab_w, tab_h, bone_color)
-    _draw_label("VIS Mesh", vis_x, y - tab_h, tab_w, tab_h, font_size)
-    _draw_label("Bone Based", bone_x, y - tab_h, tab_w, tab_h, font_size)
+    _draw_label("VIS Mesh", vis_x, y - tab_h, tab_w, tab_h, font_size, text)
+    _draw_label("Bone Based", bone_x, y - tab_h, tab_w, tab_h, font_size, text)
     _picker_hits.append({"kind": "tab_vis", "x": vis_x, "y": y - tab_h, "w": tab_w, "h": tab_h})
     _picker_hits.append({"kind": "tab_bone", "x": bone_x, "y": y - tab_h, "w": tab_w, "h": tab_h})
     y -= tab_h + gap
@@ -1408,12 +1424,29 @@ def _draw_picker_canvas(context, region, picker):
     key_x = pad
     key_y = y - bar_h + (bar_h - check) * 0.5
     keyframes = bool(picker.insert_keyframes) if picker is not None else True
-    _draw_rect(key_x, key_y, check, check, (0.12, 0.12, 0.12, 1.0))
-    _draw_outline(key_x, key_y, check, check, (0.45, 0.45, 0.45, 1.0), 1.5)
-    if keyframes:
-        _draw_rect(key_x + 3.0 * ui, key_y + 3.0 * ui, check - 6.0 * ui, check - 6.0 * ui, (0.33, 0.55, 0.85, 1.0))
-    _draw_label("Keyframes", key_x + check + 6.0 * ui, y - bar_h, 90.0 * ui, bar_h, font_size, (0.85, 0.85, 0.85, 1.0))
-    _picker_hits.append({"kind": "keyframes", "x": key_x, "y": y - bar_h, "w": check + 96.0 * ui, "h": bar_h})
+    def checkbox(x, label, enabled, hit_kind, label_width):
+        _draw_rect(x, key_y, check, check, (0.12, 0.12, 0.12, 1.0))
+        _draw_outline(x, key_y, check, check, border, 1.5)
+        if enabled:
+            _draw_rect(x + ui, key_y + ui, check - 2 * ui, check - 2 * ui, selected)
+            shader = _ui_shader()
+            shader.bind()
+            shader.uniform_float("color", text_selected)
+            batch_for_shader(shader, "LINE_STRIP", {"pos": [
+                (x + 3 * ui, key_y + 8 * ui),
+                (x + 7 * ui, key_y + 4 * ui),
+                (x + 13 * ui, key_y + 12 * ui),
+            ]}).draw(shader)
+        _draw_label(label, x + check + 6 * ui, y - bar_h, label_width, bar_h, font_size, text)
+        _picker_hits.append({"kind": hit_kind, "x": x, "y": y - bar_h,
+                             "w": check + 6 * ui + label_width, "h": bar_h})
+
+    checkbox(key_x, "Keyframes", keyframes, "keyframes", 90 * ui)
+    if picker is not None and picker.active_mode == "BONE":
+        select_x = key_x + check + 110 * ui
+        checkbox(select_x, "Select Affected Bones", picker.select_affected_bones,
+                 "select_affected_bones", 160 * ui)
+    y -= bar_h + gap
 
     columns = picker.columns if picker is not None else 3
     plus_w = 22.0 * ui
@@ -1422,20 +1455,31 @@ def _draw_picker_canvas(context, region, picker):
     plus_x = right - plus_w
     num_x = plus_x - col_w
     minus_x = num_x - plus_w
-    _draw_rect(minus_x, y - bar_h, plus_w, bar_h, (0.28, 0.28, 0.28, 1.0))
-    _draw_rect(plus_x, y - bar_h, plus_w, bar_h, (0.28, 0.28, 0.28, 1.0))
-    _draw_label("-", minus_x, y - bar_h, plus_w, bar_h, font_size)
-    _draw_label(str(columns), num_x, y - bar_h, col_w, bar_h, font_size)
-    _draw_label("+", plus_x, y - bar_h, plus_w, bar_h, font_size)
-    _draw_label("Columns", minus_x - 78.0 * ui, y - bar_h, 74.0 * ui, bar_h, font_size, (0.75, 0.75, 0.75, 1.0))
+    _draw_rect(minus_x, y - bar_h, plus_w, bar_h, button)
+    _draw_rect(plus_x, y - bar_h, plus_w, bar_h, button)
+    _draw_label("-", minus_x, y - bar_h, plus_w, bar_h, font_size, text)
+    _draw_label(str(columns), num_x, y - bar_h, col_w, bar_h, font_size, text)
+    _draw_label("+", plus_x, y - bar_h, plus_w, bar_h, font_size, text)
+    _draw_label("Columns", minus_x - 78.0 * ui, y - bar_h, 74.0 * ui, bar_h, font_size, text)
     _picker_hits.append({"kind": "columns_minus", "x": minus_x, "y": y - bar_h, "w": plus_w, "h": bar_h})
     _picker_hits.append({"kind": "columns_plus", "x": plus_x, "y": y - bar_h, "w": plus_w, "h": bar_h})
 
     y -= bar_h + gap
+    sort_x = pad + 100 * ui
+    sort_w = max(width - pad - sort_x, 1)
+    sort_labels = {"MOVE": "Move", "ALPHABETICAL": "Alphabetical", "SIDE": "Side"}
+    _draw_label("Organize by:", pad, y - bar_h, 96 * ui, bar_h, font_size, text)
+    _draw_rect(sort_x, y - bar_h, sort_w, bar_h, button)
+    _draw_label(sort_labels[picker.organize_by] if picker else "Move", sort_x,
+                y - bar_h, sort_w - 20 * ui, bar_h, font_size, text)
+    _draw_label("v", sort_x + sort_w - 20 * ui, y - bar_h, 20 * ui, bar_h, font_size, text)
+    _picker_hits.append({"kind": "organize_by", "x": sort_x, "y": y - bar_h,
+                         "w": sort_w, "h": bar_h})
+    y -= bar_h + gap
     clip_top = y
     clip_bottom = pad
     if picker is None:
-        _draw_label("Select an imported armature", pad, height * 0.5, width - pad * 2, 24.0 * ui, font_size)
+        _draw_label("Select an imported armature", pad, height * 0.5, width - pad * 2, 24.0 * ui, font_size, text)
         return
     visible_expressions = expressions_for_mode(picker, picker.active_mode)
     if not visible_expressions:
@@ -1444,7 +1488,7 @@ def _draw_picker_canvas(context, region, picker):
             if picker.active_mode == "VIS"
             else "No bone expressions yet. Use Setup in the Ultimate tab first."
         )
-        _draw_label(empty_text, pad, height * 0.5, width - pad * 2, 24.0 * ui, font_size)
+        _draw_label(empty_text, pad, height * 0.5, width - pad * 2, 24.0 * ui, font_size, text)
         return
 
     cols = max(int(picker.columns), 1)
@@ -1460,43 +1504,53 @@ def _draw_picker_canvas(context, region, picker):
     _picker_scroll = min(max(_picker_scroll, 0.0), max_scroll)
     content_top = clip_top + _picker_scroll
 
-    for index, expr in enumerate(visible_expressions):
-        row, col = divmod(index, cols)
-        cell_x = pad + col * (cell_w + gap)
-        cell_top = content_top - row * (cell_h + gap)
-        cell_y = cell_top - cell_h
-        if cell_top < clip_bottom or cell_y > clip_top:
-            continue
-        is_active = expr.expression_id == picker.active_expression_id
-        is_hover = _picker_hover == expr.expression_id
-        name_y = cell_y
-        img_y = name_y + name_h
-        if is_active:
-            _draw_outline(cell_x - 2.0, img_y - 2.0, cell_w + 4.0, img_h + 4.0, (0.33, 0.55, 0.85, 1.0), 2.5)
-        elif is_hover:
-            _draw_outline(cell_x - 1.0, img_y - 1.0, cell_w + 2.0, img_h + 2.0, (0.55, 0.55, 0.55, 1.0), 1.5)
-        image = expr.image
-        if image is not None:
-            try:
-                texture = gpu.texture.from_image(image)
-                _draw_texture_2d_compat(texture, (cell_x, img_y), cell_w, img_h)
-            except Exception:
+    _draw_outline(pad - 1, clip_bottom - 1, inner_w + 2,
+                  max(clip_top - clip_bottom, 0) + 2, border, 1)
+    previous_scissor = gpu.state.scissor_get()
+    gpu.state.scissor_test_set(True)
+    gpu.state.scissor_set(int(pad), int(clip_bottom), int(inner_w),
+                          max(int(clip_top) - int(clip_bottom), 0))
+    try:
+        for index, expr in enumerate(visible_expressions):
+            row, col = divmod(index, cols)
+            cell_x = pad + col * (cell_w + gap)
+            cell_top = content_top - row * (cell_h + gap)
+            cell_y = cell_top - cell_h
+            if cell_top < clip_bottom or cell_y > clip_top:
+                continue
+            is_active = expr.expression_id == picker.active_expression_id
+            is_hover = _picker_hover == expr.expression_id
+            name_y = cell_y
+            img_y = name_y + name_h
+            if is_active:
+                _draw_outline(cell_x - 2.0, img_y - 2.0, cell_w + 4.0, img_h + 4.0, selected, 2.5)
+            elif is_hover:
+                _draw_outline(cell_x - 1.0, img_y - 1.0, cell_w + 2.0, img_h + 2.0, (0.55, 0.55, 0.55, 1.0), 1.5)
+            image = expr.image
+            if image is not None:
+                try:
+                    texture = gpu.texture.from_image(image)
+                    _draw_texture_2d_compat(texture, (cell_x, img_y), cell_w, img_h)
+                except Exception:
+                    _draw_rect(cell_x, img_y, cell_w, img_h, (0.1, 0.1, 0.1, 1.0))
+            else:
                 _draw_rect(cell_x, img_y, cell_w, img_h, (0.1, 0.1, 0.1, 1.0))
-        else:
-            _draw_rect(cell_x, img_y, cell_w, img_h, (0.1, 0.1, 0.1, 1.0))
-        button_color = (0.25, 0.47, 0.75, 1.0) if is_active else (0.27, 0.27, 0.27, 1.0)
-        _draw_rect(cell_x, name_y, cell_w, name_h, button_color)
-        _draw_label(expr.name, cell_x, name_y, cell_w, name_h, font_size)
-        _picker_hits.append(
-            {
-                "kind": "expression",
-                "id": expr.expression_id,
-                "x": cell_x,
-                "y": cell_y,
-                "w": cell_w,
-                "h": cell_h,
-            }
-        )
+            button_color = selected if is_active else button
+            _draw_rect(cell_x, name_y, cell_w, name_h, button_color)
+            _draw_label(expr.name, cell_x, name_y, cell_w, name_h, font_size, text)
+            _picker_hits.append(
+                {
+                    "kind": "expression",
+                    "id": expr.expression_id,
+                    "x": cell_x,
+                    "y": max(cell_y, clip_bottom),
+                    "w": cell_w,
+                    "h": min(cell_top, clip_top) - max(cell_y, clip_bottom),
+                }
+            )
+    finally:
+        gpu.state.scissor_set(*previous_scissor)
+        gpu.state.scissor_test_set(False)
 
 
 def _apply_picker_hit(context, hit):
@@ -1509,6 +1563,12 @@ def _apply_picker_hit(context, hit):
     if kind == "keyframes":
         picker.insert_keyframes = not picker.insert_keyframes
         return True
+    if kind == "select_affected_bones":
+        picker.select_affected_bones = not picker.select_affected_bones
+        return True
+    if kind == "organize_by":
+        bpy.ops.sub.face_picker_organize("INVOKE_DEFAULT")
+        return True
     if kind == "columns_minus":
         picker.columns = max(picker.columns - 1, 1)
         return True
@@ -1516,14 +1576,20 @@ def _apply_picker_hit(context, hit):
         picker.columns = min(picker.columns + 1, 6)
         return True
     if kind == "tab_vis":
+        if picker.updating_expression_id:
+            return False
         picker.active_mode = "VIS"
         _picker_scroll = 0.0
         return True
     if kind == "tab_bone":
+        if picker.updating_expression_id:
+            return False
         picker.active_mode = "BONE"
         _picker_scroll = 0.0
         return True
     if kind == "expression":
+        if picker.updating_expression_id:
+            return False
         expression = find_expression(picker, hit.get("id"))
         if expression is None:
             return False
@@ -1558,31 +1624,14 @@ def _configure_picker_area(area, window=None):
     if area.type != "IMAGE_EDITOR":
         area.type = "IMAGE_EDITOR"
     space = area.spaces.active
-    if space.type != "IMAGE_EDITOR":
-        return
-    try:
-        space.image = None
-    except Exception:
-        pass
-    for attr in (
-        "show_region_header",
-        "show_region_tool_header",
-        "show_region_ui",
-        "show_region_toolbar",
-        "show_region_hud",
-        "show_region_footer",
-    ):
-        if hasattr(space, attr):
-            setattr(space, attr, False)
-    _hide_area_regions(
-        area,
-        window,
-        ("HEADER", "TOOL_HEADER", "TOOLS", "UI", "HUD", "FOOTER", "NAVIGATION_BAR"),
-    )
-    try:
-        area.tag_redraw()
-    except Exception:
-        pass
+    space.image = None
+    for name in ("show_region_header", "show_region_tool_header", "show_region_ui",
+                 "show_region_toolbar", "show_region_hud", "show_region_footer"):
+        if hasattr(space, name):
+            setattr(space, name, False)
+    _hide_area_regions(area, window,
+                       ("HEADER", "TOOL_HEADER", "TOOLS", "UI", "HUD", "FOOTER", "NAVIGATION_BAR"))
+    area.tag_redraw()
 
 
 _configure_retries_left = 0
@@ -1610,8 +1659,6 @@ def _deferred_configure_picker_window():
         for area in window.screen.areas:
             if area.type not in {"TOPBAR", "STATUSBAR"}:
                 _configure_picker_area(area, window)
-        _pin_picker_window(window)
-        _ensure_topmost_timer()
         _start_picker_canvas(context, window)
     except Exception:
         pass
@@ -1640,50 +1687,21 @@ def open_face_picker_window(context):
             if candidate.type not in {"TOPBAR", "STATUSBAR"}:
                 _configure_picker_area(candidate, existing)
                 break
-        _pin_picker_window(existing)
-        _ensure_topmost_timer()
         _start_picker_canvas(context, existing, force=True)
         return existing, False
 
     wm = context.window_manager
-    picker = get_picker(arma)
-    columns = picker.columns if picker is not None else 3
-    window_width = max(460, int(columns) * 170)
-    window_height = 820
-
-    render = context.scene.render
-    old_x = render.resolution_x
-    old_y = render.resolution_y
-    old_pct = render.resolution_percentage
-
-    before_hwnds = set(_win32_process_hwnds())
     before = {window.as_pointer() for window in wm.windows}
-    new_window = None
+    # Blender creates and tracks a child of the invoking window. Its native
+    # backend handles ownership and close/minimize behavior for that window.
     try:
-        render.resolution_x = window_width
-        render.resolution_y = window_height
-        render.resolution_percentage = 100
-        bpy.ops.render.view_show("INVOKE_DEFAULT")
-        new_window = _new_window_after(before, wm)
-        if new_window is None:
-            bpy.ops.render.view_show("INVOKE_DEFAULT")
-            new_window = _new_window_after(before, wm)
-    except Exception:
-        new_window = None
-    finally:
-        render.resolution_x = old_x
-        render.resolution_y = old_y
-        render.resolution_percentage = old_pct
-
-    if new_window is None:
-        before = {window.as_pointer() for window in wm.windows}
         bpy.ops.wm.window_new()
-        new_window = _new_window_after(before, wm) or wm.windows[-1]
-
-    try:
-        new_window.screen[FACE_PICKER_SCREEN_KEY] = True
-    except Exception:
-        pass
+    except RuntimeError:
+        return None, False
+    new_window = _new_window_after(before, wm)
+    if new_window is None:
+        return None, False
+    new_window.screen[FACE_PICKER_SCREEN_KEY] = True
 
     for candidate in new_window.screen.areas:
         if candidate.type not in {"TOPBAR", "STATUSBAR"}:
@@ -1692,9 +1710,6 @@ def open_face_picker_window(context):
 
     _schedule_picker_configure()
 
-    new_hwnds = set(_win32_process_hwnds()) - before_hwnds
-    _pin_picker_window(new_window, new_hwnds=new_hwnds)
-    _ensure_topmost_timer()
     _start_picker_canvas(context, new_window, force=True)
     return new_window, True
 
@@ -1752,6 +1767,11 @@ class SUB_PG_face_picker_data(PropertyGroup):
     backup_resolution_x: IntProperty(default=0)
     backup_resolution_y: IntProperty(default=0)
     backup_resolution_stored: BoolProperty(default=False)
+    updating_armature: PointerProperty(type=bpy.types.Object, options={"HIDDEN", "SKIP_SAVE"})
+    updating_expression_id: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+    updating_mode: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+    update_restore: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+    update_thumbnail: BoolProperty(name="Update Thumbnail", default=False, options={"SKIP_SAVE"})
     new_expression_name: StringProperty(name="Expression Name", default="")
     track_choices: CollectionProperty(type=SUB_PG_face_picker_track_choice)
     track_choices_index: IntProperty(name="Track Choice Index", default=0)
@@ -1761,6 +1781,21 @@ class SUB_PG_face_picker_data(PropertyGroup):
         name="Insert Keyframes",
         description="Insert keyframes when applying an expression. Also happens when Auto Key is enabled",
         default=True,
+    )
+    select_affected_bones: BoolProperty(
+        name="Select Affected Bones",
+        description="Select only the bones affected when applying a bone-based pose",
+        default=False,
+    )
+    organize_by: EnumProperty(
+        name="Organize by",
+        items=(
+            ("MOVE", "Move", "Keep matching names together, ignoring a trailing L or R"),
+            ("ALPHABETICAL", "Alphabetical", "Sort by the full expression name"),
+            ("SIDE", "Side", "Group left expressions together and right expressions together"),
+        ),
+        default="MOVE",
+        update=_update_expression_order,
     )
     columns: IntProperty(name="Columns", default=3, min=1, max=6)
     setup_expanded: BoolProperty(name="Setup Expanded", default=True)
@@ -1830,7 +1865,8 @@ class SUB_OP_face_picker_apply(Operator):
 
     @classmethod
     def poll(cls, context):
-        return get_armature(context) is not None
+        picker = get_picker(get_armature(context))
+        return picker is not None and not picker.updating_expression_id
 
     def execute(self, context):
         arma = get_armature(context)
@@ -1850,6 +1886,24 @@ class SUB_OP_face_picker_apply(Operator):
                 self.report({"WARNING"}, f"Missing vis tracks: {', '.join(missing)}")
         else:
             self.report({"INFO"}, f"Applied {expression.name}")
+        return {"FINISHED"}
+
+
+class SUB_OP_face_picker_organize(Operator):
+    bl_idname = "sub.face_picker_organize"
+    bl_label = "Organize by"
+    bl_description = "Choose how expression thumbnails are grouped"
+    bl_options = {"INTERNAL"}
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_popup(self, width=180)
+
+    def draw(self, context):
+        picker = get_picker(get_armature(context))
+        if picker is not None:
+            self.layout.prop(picker, "organize_by", expand=True)
+
+    def execute(self, context):
         return {"FINISHED"}
 
 
@@ -2241,16 +2295,16 @@ class SUB_OP_face_picker_preview(Operator):
     def poll(cls, context):
         arma = get_armature(context)
         picker = get_picker(arma)
-        if picker is None:
+        if picker is None or (picker.updating_expression_id and picker.updating_armature != arma):
             return False
-        if picker.active_mode == "BONE":
+        if expression_setup_mode(picker) == "BONE":
             return any(item.selected for item in picker.bone_choices)
         return any(item.selected for item in picker.track_choices)
 
     def execute(self, context):
         arma = get_armature(context)
         picker = get_picker(arma)
-        if picker.active_mode == "BONE":
+        if expression_setup_mode(picker) == "BONE":
             bones = selected_bone_names(picker)
             apply_smash_pose_data(
                 arma,
@@ -2260,8 +2314,11 @@ class SUB_OP_face_picker_preview(Operator):
             self.report({"INFO"}, f"Previewing {len(bones)} bones")
             return {"FINISHED"}
         enable = selected_track_names(picker)
-        managed = managed_track_names(picker, enable)
-        set_visibility_tracks(arma, set(enable), managed, insert_keyframes=False)
+        if picker.updating_expression_id:
+            preview_expression_update(arma, picker, enable)
+        else:
+            managed = managed_track_names(picker, enable)
+            set_visibility_tracks(arma, set(enable), managed, insert_keyframes=False)
         self.report({"INFO"}, f"Previewing {len(enable)} tracks")
         return {"FINISHED"}
 
@@ -2276,7 +2333,7 @@ class SUB_OP_face_picker_add(Operator):
     def poll(cls, context):
         arma = get_armature(context)
         picker = get_picker(arma)
-        return picker is not None
+        return picker is not None and not picker.updating_expression_id
 
     def execute(self, context):
         arma = get_armature(context)
@@ -2346,7 +2403,7 @@ class SUB_OP_face_picker_remove(Operator):
     def poll(cls, context):
         arma = get_armature(context)
         picker = get_picker(arma)
-        return picker is not None and len(picker.expressions) > 0
+        return picker is not None and not picker.updating_expression_id and len(picker.expressions) > 0
 
     def execute(self, context):
         arma = get_armature(context)
@@ -2377,7 +2434,7 @@ class SUB_OP_face_picker_load_selected(Operator):
     def poll(cls, context):
         arma = get_armature(context)
         picker = get_picker(arma)
-        return picker is not None and len(picker.expressions) > 0
+        return picker is not None and not picker.updating_expression_id and len(picker.expressions) > 0
 
     def execute(self, context):
         arma = get_armature(context)
@@ -2388,20 +2445,150 @@ class SUB_OP_face_picker_load_selected(Operator):
         expr = picker.expressions[index]
         picker.new_expression_name = expr.name
         picker.active_expression_id = expr.expression_id
+        load_expression_assignments(arma, picker, expr)
         if expression_mode(expr) == EXPRESSION_MODE_BONE:
             picker.active_mode = "BONE"
-            ensure_bone_choices(arma)
-            assigned = set(bone_pose_data_from_expression(expr).keys())
-            for item in picker.bone_choices:
-                item.selected = item.name in assigned
             apply_bone_expression(context, arma, expr, insert_keyframes=False)
             return {"FINISHED"}
         picker.active_mode = "VIS"
-        refresh_track_choices(arma)
         assigned = {track.name.casefold() for track in expr.tracks}
-        for item in picker.track_choices:
-            item.selected = item.name.casefold() in assigned
         set_visibility_tracks(arma, assigned, managed_track_names(picker, assigned), insert_keyframes=False)
+        return {"FINISHED"}
+
+
+class SUB_OP_face_picker_begin_update(Operator):
+    bl_idname = "sub.face_picker_begin_update"
+    bl_label = "Update Controlled Expressions"
+    bl_description = "Edit the selected saved expression in place"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return SUB_OP_face_picker_load_selected.poll(context)
+
+    def execute(self, context):
+        arma = get_armature(context)
+        picker = get_picker(arma)
+        index = picker.active_expression_index
+        if not 0 <= index < len(picker.expressions):
+            return {"CANCELLED"}
+        expr = picker.expressions[index]
+        if not expr.expression_id:
+            self.report({"ERROR"}, "The selected expression has no ID")
+            return {"CANCELLED"}
+        mode = "BONE" if expression_mode(expr) == EXPRESSION_MODE_BONE else "VIS"
+        restore = {
+            "name": picker.new_expression_name,
+            "mode": picker.active_mode,
+            "tracks": selected_track_names(picker),
+            "bones": selected_bone_names(picker),
+            "index": index,
+            "active_id": picker.active_expression_id,
+        }
+        if mode == "BONE":
+            pose = bone_pose_data_from_expression(expr)
+            restore["pose"] = {
+                name: snapshot_pose_channels(arma.pose.bones[name])
+                for name in pose if name in arma.pose.bones
+            }
+        picker.updating_armature = arma
+        picker.updating_expression_id = expr.expression_id
+        picker.updating_mode = mode
+        picker.update_restore = json.dumps(restore)
+        picker.update_thumbnail = False
+        picker.active_mode = mode
+        picker.setup_expanded = True
+        picker.new_expression_name = expr.name
+        load_expression_assignments(arma, picker, expr)
+        if mode == "BONE":
+            apply_smash_pose_data(arma, pose)
+        else:
+            preview_expression_update(arma, picker, [track.name for track in expr.tracks])
+        return {"FINISHED"}
+
+
+class SUB_OP_face_picker_finish_update(Operator):
+    bl_idname = "sub.face_picker_finish_update"
+    bl_label = "Save Expression Changes"
+    bl_description = "Finish editing the existing expression"
+    bl_options = {"REGISTER", "UNDO"}
+
+    cancel_update: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    @classmethod
+    def poll(cls, context):
+        arma = get_armature(context)
+        picker = get_picker(arma)
+        return (picker is not None and bool(picker.updating_expression_id)
+                and picker.updating_armature in (None, arma))
+
+    def execute(self, context):
+        arma = get_armature(context)
+        picker = get_picker(arma)
+        if self.cancel_update:
+            cancel_expression_update(picker)
+            return {"FINISHED"}
+
+        if picker.updating_armature is None:
+            self.report({"ERROR"}, "The rig used to start this edit was removed. Cancel the edit.")
+            return {"CANCELLED"}
+        expr = find_expression(picker, picker.updating_expression_id)
+        mode = picker.updating_mode
+        if expr is None or expression_mode(expr) != picker_mode_to_expression_mode(mode):
+            self.report({"ERROR"}, "The expression changed during editing. Cancel and reopen it.")
+            return {"CANCELLED"}
+        name = picker.new_expression_name.strip()
+        if not name:
+            self.report({"ERROR"}, "Enter an expression name first")
+            return {"CANCELLED"}
+        if mode == "BONE":
+            bones = {name for name in selected_bone_names(picker) if name in arma.pose.bones}
+            if not bones:
+                self.report({"ERROR"}, "Assign at least one bone")
+                return {"CANCELLED"}
+            pose = json.dumps(smash_pose_data_from_armature(arma, bone_filter=bones))
+        else:
+            ensure_track_choices(arma)
+            tracks = selected_track_names(picker)
+            if not tracks:
+                self.report({"ERROR"}, "Assign at least one visibility track")
+                return {"CANCELLED"}
+
+        image = None
+        if picker.update_thumbnail:
+            before_capture = {}
+            try:
+                if mode == "VIS":
+                    sap = get_sap(arma)
+                    managed = visibility_scope(sap, picker, tracks)
+                    managed_folded = {name.casefold() for name in managed}
+                    before_capture = {entry.name: entry.value for entry in sap.vis_track_entries
+                                      if entry.name.casefold() in managed_folded}
+                    set_visibility_tracks(arma, set(tracks), managed, insert_keyframes=False)
+                image = capture_expression_thumbnail(context, arma, expr.expression_id, picker.camera_size)
+                if image is None:
+                    raise RuntimeError("No image was captured")
+            except Exception as exc:
+                self.report({"ERROR"}, f"Thumbnail update failed: {exc}")
+                return {"CANCELLED"}
+            finally:
+                if before_capture:
+                    restore_visibility_values(arma, before_capture)
+
+        expr.name = name
+        if mode == "BONE":
+            expr.tracks.clear()
+            expr.bone_pose_json = pose
+        else:
+            set_expression_vis_data(expr, tracks)
+        if image is not None:
+            replace_expression_thumbnail(expr, image, arma)
+        picker.active_mode = mode
+        picker.active_expression_id = expr.expression_id
+        picker.active_expression_index = next(i for i, item in enumerate(picker.expressions) if item == expr)
+        picker.new_expression_name = ""
+        reset_expression_update(picker)
+        self.report({"INFO"}, f"Updated expression '{name}'")
         return {"FINISHED"}
 
 
@@ -2415,7 +2602,7 @@ class SUB_OP_face_picker_recapture(Operator):
     def poll(cls, context):
         arma = get_armature(context)
         picker = get_picker(arma)
-        return picker is not None and len(picker.expressions) > 0
+        return picker is not None and not picker.updating_expression_id and len(picker.expressions) > 0
 
     def execute(self, context):
         arma = get_armature(context)
@@ -2452,12 +2639,13 @@ class SUB_OP_face_picker_recapture(Operator):
             expr.name = picker.new_expression_name.strip()
 
         try:
-            expr.image = capture_expression_thumbnail(
+            image = capture_expression_thumbnail(
                 context,
                 arma,
                 expr.expression_id,
                 picker.camera_size or DEFAULT_CAMERA_SIZE,
             )
+            replace_expression_thumbnail(expr, image, arma)
         except Exception as exc:
             self.report({"WARNING"}, f"Updated setup, but thumbnail failed: {exc}")
             return {"FINISHED"}
@@ -2500,7 +2688,8 @@ class SUB_OP_face_picker_load(Operator):
 
     @classmethod
     def poll(cls, context):
-        return get_armature(context) is not None
+        picker = get_picker(get_armature(context))
+        return picker is not None and not picker.updating_expression_id
 
     def execute(self, context):
         arma = get_armature(context)
@@ -2543,9 +2732,7 @@ def draw_expression_grid(layout, picker, columns, scale=6.0, picker_mode=None):
     )
     for expr in visible:
         is_active = expr.expression_id == picker.active_expression_id
-        cell = grid.column(align=True)
-        if is_active:
-            cell = cell.box()
+        cell = grid.box().column(align=True)
         icon_id = preview_icon(expr.image)
         if icon_id:
             cell.template_icon(icon_value=icon_id, scale=scale)
@@ -2567,7 +2754,12 @@ def draw_popup_picker_layout(layout, context):
     row.prop(picker, "active_mode", expand=True)
     row = layout.row(align=True)
     row.prop(picker, "insert_keyframes", text="Keyframes")
+    if picker.active_mode == "BONE":
+        row.prop(picker, "select_affected_bones", text="Select Affected Bones")
+    row = layout.row(align=True)
     row.prop(picker, "columns", text="Columns")
+    row.prop(picker, "organize_by", text="Organize by")
+    layout.separator()
     visible = expressions_for_mode(picker, picker.active_mode)
     if not visible:
         if picker.active_mode == "BONE":
@@ -2576,7 +2768,11 @@ def draw_popup_picker_layout(layout, context):
             layout.label(text="No VIS expressions yet.")
         layout.label(text="Use Setup in the Ultimate tab first.")
         return
-    draw_expression_grid(layout, picker, picker.columns, scale=7.0, picker_mode=picker.active_mode)
+    region = getattr(context, "region", None)
+    ui_scale = context.preferences.system.ui_scale or 1.0
+    width = region.width if region is not None else 460 * ui_scale
+    thumbnail_scale = max(1.0, min(10.0, (width / ui_scale - 40) / picker.columns / 20))
+    draw_expression_grid(layout, picker, picker.columns, scale=thumbnail_scale, picker_mode=picker.active_mode)
     if picker.active_expression_id:
         active = find_expression(picker, picker.active_expression_id)
         if active is not None:
@@ -2591,20 +2787,29 @@ def draw_face_picker_layout(layout, context, show_grid=True):
         layout.label(text="Select an armature to use Easy Facial Animation")
         return picker
 
+    editing = bool(picker.updating_expression_id)
+    if editing and picker.updating_armature not in (None, arma):
+        owner = picker.updating_armature
+        layout.label(text=f"Select {owner.name} to finish editing", icon="INFO")
+        return picker
+    mode = expression_setup_mode(picker)
     header = layout.row(align=True)
     header.operator(SUB_OP_face_picker_popup.bl_idname, icon="IMAGE_DATA", text="Open Expression Window")
     header.prop(picker, "insert_keyframes", text="Keyframes")
+    if mode == "BONE":
+        header.prop(picker, "select_affected_bones", text="Select Affected Bones")
 
     tab_row = layout.row(align=True)
+    tab_row.enabled = not editing
     tab_row.prop(picker, "active_mode", expand=True)
 
     if show_grid:
-        visible = expressions_for_mode(picker, picker.active_mode)
+        visible = expressions_for_mode(picker, mode)
         if visible:
             box = layout.box()
             row = box.row()
             row.prop(picker, "columns", text="Columns")
-            draw_expression_grid(box, picker, picker.columns, scale=5.5, picker_mode=picker.active_mode)
+            draw_expression_grid(box, picker, picker.columns, scale=5.5, picker_mode=mode)
 
     setup = layout.box()
     header_row = setup.row()
@@ -2615,7 +2820,8 @@ def draw_face_picker_layout(layout, context, show_grid=True):
         icon_only=True,
         emboss=False,
     )
-    header_row.label(text="Setup")
+    expression = find_expression(picker, picker.updating_expression_id) if editing else None
+    header_row.label(text=f"Editing {expression.name}" if expression is not None else "Setup")
     if not picker.setup_expanded:
         return picker
 
@@ -2639,7 +2845,7 @@ def draw_face_picker_layout(layout, context, show_grid=True):
     col.separator()
     col.prop(picker, "new_expression_name", text="Name")
 
-    if picker.active_mode == "BONE":
+    if mode == "BONE":
         col.label(text="Assigned Bones")
         ensure_bone_choices(arma)
         row = col.row()
@@ -2682,12 +2888,18 @@ def draw_face_picker_layout(layout, context, show_grid=True):
         track_col.operator(SUB_OP_face_picker_select_facial.bl_idname, icon="HIDE_OFF", text="")
         track_col.operator(SUB_OP_face_picker_clear_tracks.bl_idname, icon="X", text="")
 
-    col.operator(SUB_OP_face_picker_preview.bl_idname, icon="HIDE_OFF" if picker.active_mode == "VIS" else "BONE_DATA")
-    col.operator(SUB_OP_face_picker_add.bl_idname, icon="ADD")
+    col.operator(SUB_OP_face_picker_preview.bl_idname, icon="HIDE_OFF" if mode == "VIS" else "BONE_DATA")
+    if editing:
+        col.prop(picker, "update_thumbnail")
+        row = col.row(align=True)
+        row.operator(SUB_OP_face_picker_finish_update.bl_idname, icon="CHECKMARK", text="Save Changes").cancel_update = False
+        row.operator(SUB_OP_face_picker_finish_update.bl_idname, text="Cancel").cancel_update = True
+    else:
+        col.operator(SUB_OP_face_picker_add.bl_idname, icon="ADD")
 
     col.separator()
     col.label(text="Saved Expressions")
-    visible_expressions = expressions_for_mode(picker, picker.active_mode)
+    visible_expressions = expressions_for_mode(picker, mode)
     row = col.row()
     row.template_list(
         "SUB_UL_face_picker_expressions",
@@ -2701,12 +2913,13 @@ def draw_face_picker_layout(layout, context, show_grid=True):
     )
     expr_col = row.column(align=True)
     expr_col.operator(SUB_OP_face_picker_remove.bl_idname, icon="REMOVE", text="")
+    expr_col.operator(SUB_OP_face_picker_begin_update.bl_idname, icon="GREASEPENCIL", text="")
     expr_col.operator(SUB_OP_face_picker_load_selected.bl_idname, icon="IMPORT", text="")
     expr_col.operator(SUB_OP_face_picker_recapture.bl_idname, icon="RENDER_STILL", text="")
 
     if visible_expressions and 0 <= picker.active_expression_index < len(picker.expressions):
         expr = picker.expressions[picker.active_expression_index]
-        if expression_mode(expr) == picker_mode_to_expression_mode(picker.active_mode):
+        if expression_mode(expr) == picker_mode_to_expression_mode(mode):
             if expression_mode(expr) == EXPRESSION_MODE_BONE:
                 names = ", ".join(bone_pose_data_from_expression(expr).keys()) or "(no bones)"
             else:
@@ -2741,6 +2954,7 @@ class SUB_PT_face_picker_window(Panel):
     bl_region_type = "WINDOW"
     bl_context = "scene"
     bl_label = "Easy Facial Animation"
+    bl_options = {"HIDE_HEADER"}
     bl_order = 0
 
     @classmethod

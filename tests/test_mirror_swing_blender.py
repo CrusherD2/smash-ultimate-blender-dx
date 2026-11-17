@@ -2,10 +2,11 @@
 
 Requires the Shy Guy import (.tests/benchmarks/shyguy-export/imported.blend);
 skips when it is absent. Swing chains (S_Cap, S_Skirt*_L/R) are keyed on top
-of a real animation, then mirrored with the Smash Y flip. The check is that
-the mesh deformation is mirrored: a vertex skinned to the source maps to its
-mirror image skinned to the target. Shy Guy's skirt bones are placed slightly
-asymmetrically, so this is stricter than mirroring each bone about its own rest.
+of a real animation, then mirrored left / right. The check is that the mesh
+deformation is mirrored for every bone: a vertex skinned to the source maps to
+its mirror image skinned to the target. Shy Guy's skirt bones are placed
+slightly asymmetrically, so this is stricter than mirroring each bone about
+its own rest.
 """
 from pathlib import Path
 import os
@@ -62,24 +63,15 @@ for frame in frames:
     bpy.context.scene.frame_set(frame)
     before[frame] = {p.name: p.matrix.copy() for p in obj.pose.bones}
 
-ok, used_smash = mirror.apply_mirror_to_action(
-    bpy.context, obj, action, 'Y', smash_y_anim_flip=True, include_fingers=True)
-assert ok and used_smash
+assert mirror.apply_mirror_to_action(bpy.context, obj, action, 'Y', include_fingers=True)
 
-Y = Matrix.Diagonal((1, -1, 1, 1))
 X = Matrix.Diagonal((-1, 1, 1, 1))
-D = Matrix.Diagonal((1, 1, -1, 1))
 worst = {}
 for frame in frames:
     bpy.context.scene.frame_set(frame)
     for src, dst in PAIRS:
-        if src in custom:
-            # Extra and swing bones: the mesh deformation is mirrored.
-            expected = (Y @ before[frame][src] @ obj.data.bones[src].matrix_local.inverted()
-                        @ X @ obj.data.bones[dst].matrix_local)
-        else:
-            # Smash bones follow anim_flip exactly.
-            expected = Y @ before[frame][src] @ D
+        expected = (X @ before[frame][src] @ obj.data.bones[src].matrix_local.inverted()
+                    @ X @ obj.data.bones[dst].matrix_local)
         got = obj.pose.bones[dst].matrix
         error = max((got.translation - expected.translation).length,
                     max(abs(got[r][c] - expected[r][c]) for r in range(3) for c in range(3)))

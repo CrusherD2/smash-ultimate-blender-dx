@@ -186,7 +186,6 @@ class SUB_PT_animation_tools(Panel):
             # Checkboxes
             row = box.row(align=True)
             row.prop(ssp, "idle_pose_include_trans", text="Include Trans Bone")
-            box.prop(ssp, "idle_pose_ik_enabled")
 
             row = box.row(align=True)
             row.prop(ssp, "idle_pose_mirrored", text="Mirrored")
@@ -260,7 +259,6 @@ class SUB_PT_animation_tools(Panel):
 
             # Mirror space option
             col.prop(ssp, "mirror_space", text="Space")
-            col.prop(ssp, "mirror_smash_y_anim_flip", text="Smash Y Anim Flip")
 
             col.separator()
             col.operator("sub.find_custom_mirror_bones", text="Find Custom Bones")
@@ -366,6 +364,10 @@ class SUB_PT_model_tools(Panel):
 
         row = layout.row(align=True)
         row.operator("sub.limit_weights", text="Limit Weights to 4")
+
+        row = layout.row()
+        row.enabled = bool(context.mode == 'EDIT_ARMATURE' and context.selected_bones)
+        row.operator("sub.mirror_bone", text="Mirror Selected Bones")
 
         row = layout.row(align=True)
         if context.mode == 'OBJECT':
@@ -501,6 +503,8 @@ class SUB_PT_misc_utilities(Panel):
         header.label(text="Smash Viewport", icon="SHADING_RENDERED")
         if ssp.smash_viewport_expanded:
             draw_smash_viewport_ui(viewport_box, context)
+            from . import performance_probe
+            performance_probe.draw(viewport_box)
         layout.separator()
         eye_box = layout.box()
         header = eye_box.row()
@@ -594,14 +598,8 @@ class SUB_PT_misc_utilities(Panel):
 class SUB_OP_mirror_vertex_groups(bpy.types.Operator):
     bl_idname = "sub.mirror_vertex_groups"
     bl_label = "Mirror Vertex Groups"
-    bl_description = "Swap L and R in vertex group names (e.g., ClavicleR to ClavicleL), avoiding certain words/numbers."
+    bl_description = "Swap left and right vertex group names, including custom groups such as SwordL"
     bl_options = {'REGISTER', 'UNDO'}
-
-    keywords = [
-        'Clavicle', 'Shoulder', 'Arm', 'Hand', 'Finger', 'Leg', 'Knee', 'Foot', 'Toe',
-        '10', '11', '12', '13', '20', '21', '22', '23', '30', '31', '32', '33',
-        '40', '41', '42', '43', '51', '52', '53'
-    ]
 
     @classmethod
     def poll(cls, context):
@@ -609,39 +607,18 @@ class SUB_OP_mirror_vertex_groups(bpy.types.Operator):
         return obj and obj.type == 'MESH' and context.mode == 'OBJECT'
 
     def execute(self, context):
+        from .mirror_bone import mirrored_vertex_group_map
+
         obj = context.active_object
         vgs = obj.vertex_groups
-        keywords = tuple(self.keywords)
-        rename_map = {}
-
-        # Find all groups to rename
-        for vg in vgs:
-            name = vg.name
-            if not any(k in name for k in keywords):
-                continue
-            # Swap L <-> R before digits at the end or at the very end
-            import re
-            m = re.match(r'^(.*?)(L|R)(\d*)$', name)
-            if m:
-                base, side, digits = m.group(1), m.group(2), m.group(3)
-                new_side = 'R' if side == 'L' else 'L'
-                new_name = f"{base}{new_side}{digits}"
-                rename_map[name] = new_name
-            else:
-                # Also handle ...L or ...R at the end
-                if name.endswith('L'):
-                    new_name = name[:-1] + 'R'
-                    rename_map[name] = new_name
-                elif name.endswith('R'):
-                    new_name = name[:-1] + 'L'
-                    rename_map[name] = new_name
-
-        # To avoid collisions, use temp names
-        temp_map = {old: f"__temp__{i}__" for i, old in enumerate(rename_map)}
-        for old, temp in temp_map.items():
-            vgs[old].name = temp
-        for old, temp in temp_map.items():
-            vgs[temp].name = rename_map[old]
+        armature = obj.find_armature()
+        bone_names = armature.data.bones.keys() if armature is not None else ()
+        rename_map = mirrored_vertex_group_map((vg.name for vg in vgs), bone_names)
+        groups = [(vgs[old], new) for old, new in rename_map.items()]
+        for index, (group, _) in enumerate(groups):
+            group.name = f"__sub_mirror_weight_{index}__"
+        for group, name in groups:
+            group.name = name
 
         self.report({'INFO'}, f"Renamed {len(rename_map)} vertex groups.")
         return {'FINISHED'}

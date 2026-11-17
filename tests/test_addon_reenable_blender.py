@@ -84,9 +84,67 @@ def disable(errors):
 before_properties = addon_properties()
 before_handlers = handler_counts()
 
+# A failed enable must release every completed step, even when the failing
+# feature has already registered some of its own classes.
+preferences = importlib.import_module(MODULE + '.source.addon_preferences')
+original_register_class = bpy.utils.register_class
+def fail_preferences(cls):
+    if cls is preferences.CLASSES[1]:
+        raise RuntimeError('injected preferences failure')
+    original_register_class(cls)
+bpy.utils.register_class = fail_preferences
+try:
+    errors = []
+    assert enable(errors) is None
+    assert len(errors) == 1 and 'injected preferences failure' in errors[0]
+finally:
+    bpy.utils.register_class = original_register_class
+# addon_utils removes a failed module from sys.modules. Our synthetic test
+# module has no installed folder to import, so restore its loader entry.
+sys.modules[MODULE] = addon
+assert not any(cls.is_registered for cls in preferences.CLASSES)
+assert not addon._registration_steps
+
+extras = importlib.import_module(MODULE + '.source.extras')
+original_timeline_register = extras.timeline_fps.register
+def fail_timeline():
+    original_timeline_register()
+    raise RuntimeError('injected extras failure')
+extras.timeline_fps.register = fail_timeline
+try:
+    errors = []
+    assert enable(errors) is None
+    assert len(errors) == 1 and 'injected extras failure' in errors[0], errors
+finally:
+    extras.timeline_fps.register = original_timeline_register
+sys.modules[MODULE] = addon
+assert addon_properties() == before_properties
+assert handler_counts() == before_handlers
+assert not extras._registration_modules
+
+doctor = importlib.import_module(MODULE + '.source.doctor')
+original_doctor_register = doctor.register
+def fail_doctor():
+    original_doctor_register()
+    raise RuntimeError('injected late registration failure')
+doctor.register = fail_doctor
+try:
+    errors = []
+    assert enable(errors) is None
+    assert len(errors) == 1 and 'injected late registration failure' in errors[0], errors
+finally:
+    doctor.register = original_doctor_register
+sys.modules[MODULE] = addon
+assert addon_properties() == before_properties
+assert handler_counts() == before_handlers
+assert not any(cls.is_registered for cls in preferences.CLASSES)
+
 assert run(enable) is addon
 first_handlers = handler_counts()
 assert addon_properties(), 'expected the add-on to add properties'
+# Direct repeated calls are harmless too.
+addon.register()
+assert handler_counts() == first_handlers
 
 run(disable)
 leftover = {owner: [name for name in names if name not in before_properties.get(owner, [])]
@@ -106,5 +164,32 @@ for idname in ('SUB_CSN_ultimate_sampler', 'SUB_CSN_ultimate_uv_transform', 'SUB
     assert node.bl_idname == idname
 
 run(disable)
+
+# Installing a differently named archive must replace the active instance,
+# rather than colliding on the first shared PropertyGroup class.
+assert run(enable) is addon
+SECOND = 'sub_reenable_other_copy'
+other_spec = importlib.util.spec_from_file_location(SECOND, ROOT / '__init__.py',
+                                                   submodule_search_locations=[str(ROOT)])
+other = importlib.util.module_from_spec(other_spec)
+sys.modules[SECOND] = other
+other_spec.loader.exec_module(other)
+other.__time__ = (ROOT / '__init__.py').stat().st_mtime
+importlib.import_module(SECOND + '.source.updater.version_check').check_for_newer_version = lambda: None
+other_labels = importlib.import_module(SECOND + '.source.param_labels')
+other_labels.ensure_param_labels = lambda: ROOT / 'ParamLabels.csv'
+other_labels.load_param_labels = lambda: ROOT / 'ParamLabels.csv'
+importlib.import_module(SECOND + '.expy_kit.preset_handler').install_presets = lambda: None
+errors = []
+assert addon_utils.enable(SECOND, default_set=False, handle_error=errors.append) is other, errors
+assert not addon.__addon_enabled__
+assert not addon._registration_steps
+assert bpy.types.PropertyGroup.bl_rna_get_subclass_py('SUB_PG_param_labels_path').__module__.startswith(SECOND + '.')
+addon_utils.disable(SECOND, default_set=False, handle_error=errors.append)
+assert not errors, errors
+assert handler_counts() == before_handlers
+assert addon_properties() == before_properties
+other.unregister()
+assert handler_counts() == before_handlers
 print('ADDON RE-ENABLE TEST PASSED')
 profile.cleanup()

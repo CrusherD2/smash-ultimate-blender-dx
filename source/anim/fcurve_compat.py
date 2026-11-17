@@ -18,12 +18,26 @@ from ..blender_compat import (
     assign_action,
     id_type_for_id_data,
     slot_display_name,
+    slot_has_channels,
     slot_id_type,
     uses_legacy_action_fcurves,
 )
 
 _POSE_BONE_NAME = re.compile(r'^pose\.bones\[["\']([^"\']+)["\']')
 _DUP_SUFFIX = re.compile(r'(?:\.\d{3})+$')
+
+
+_PLACEHOLDER_SLOT_NAMES = {"Slot", "Legacy Slot", ""}
+
+
+def _preferred_slot(action: bpy.types.Action, matches):
+    """Pick a fallback for callers without an animated ID, preferring keyed slots."""
+    named = [slot for slot in matches if slot_display_name(slot) not in _PLACEHOLDER_SLOT_NAMES]
+    ordered = named + [slot for slot in matches if slot not in named]
+    for slot in ordered:
+        if slot_has_channels(action, slot):
+            return slot
+    return ordered[0] if ordered else None
 
 
 def _get_or_create_first_slot(action: bpy.types.Action, id_type: str = 'OBJECT', slot_name: str | None = None):
@@ -33,14 +47,9 @@ def _get_or_create_first_slot(action: bpy.types.Action, id_type: str = 'OBJECT',
             if slot_display_name(slot) == slot_name:
                 return slot
         return action.slots.new(id_type, name=slot_name)
-    # Prefer a named slot over Blender's generic / legacy placeholders so
-    # keyframes land on the same slot assign_action() binds to the ID.
-    for slot in matches:
-        name = slot_display_name(slot)
-        if name not in {"Slot", "Legacy Slot", ""}:
-            return slot
-    if matches:
-        return matches[0]
+    slot = _preferred_slot(action, matches)
+    if slot is not None:
+        return slot
     return action.slots.new(id_type, name=slot_name or "Slot")
 
 
@@ -61,13 +70,7 @@ def _get_or_create_channelbag(
                     slot = candidate
                     break
         else:
-            for candidate in matches:
-                name = slot_display_name(candidate)
-                if name not in {"Slot", "Legacy Slot", ""}:
-                    slot = candidate
-                    break
-            if slot is None and matches:
-                slot = matches[0]
+            slot = _preferred_slot(action, matches)
         if slot is None:
             slot = action.slots[0]
         strip = action.layers[0].strips[0]

@@ -3179,6 +3179,11 @@ class SUB_OP_bake_and_remove_rig(Operator):
         description="Bake IK limb poses onto the Smash arm/leg bones and mute IK",
         default=True,
     )
+    bake_exo: bpy.props.BoolProperty(
+        name="Exo Bones",
+        description="Key the helper-constraint pose of the H_Exo_ bones, then mute those constraints",
+        default=False,
+    )
 
     @classmethod
     def poll(cls, context):
@@ -3195,6 +3200,8 @@ class SUB_OP_bake_and_remove_rig(Operator):
         self.bake_ik = armature_has_ik(armature_obj)
         from .component_workflow import has_components
         self.bake_custom_components = has_components(armature_obj)
+        from .exo_bake import has_exo_bones
+        self.bake_exo = self.bake_exo and has_exo_bones(armature_obj)
         return context.window_manager.invoke_props_dialog(self, width=320)
 
     def draw(self, context):
@@ -3204,6 +3211,8 @@ class SUB_OP_bake_and_remove_rig(Operator):
         layout.prop(self, "bake_eyes")
         layout.prop(self, "bake_ik")
         layout.prop(self, "bake_custom_components")
+        from .exo_bake import draw_exo_toggle
+        draw_exo_toggle(layout, self, find_target_armature(context))
         layout.separator()
         layout.label(text="Then the extra rig controls will be removed.")
 
@@ -3217,6 +3226,13 @@ class SUB_OP_bake_and_remove_rig(Operator):
             bpy.ops.object.mode_set(mode='POSE')
 
         parts = []
+        from . import exo_bake
+        if self.bake_exo and exo_bake.has_exo_bones(armature_obj):
+            # First, while every rig control still drives the Smash bones.
+            from .apply_ik_animation import _action_frame_range
+            start, end = _action_frame_range(armature_obj, context.scene)
+            exo_bake.bake_exo_bones(context, armature_obj, start, end)
+            parts.append(f"{len(exo_bake.exo_bone_names(armature_obj))} exo bones")
         if self.bake_custom_components:
             from .component_workflow import bake_remove
             count = bake_remove(context, armature_obj, True)
@@ -3564,6 +3580,11 @@ def _apply_pose_tool(context):
     if getattr(context, "mode", None) != "POSE":
         _last_pose_tool_bone = None
         return
+    from ..addon_preferences import auto_switch_control_tool
+    if not auto_switch_control_tool(context):
+        # Opt-in only; forget the last bone so turning it on applies right away
+        _last_pose_tool_bone = None
+        return
     if _is_transforming(context):
         return
     pose_bone = _active_pose_bone(context)
@@ -3653,6 +3674,9 @@ def _pose_tool_depsgraph(_scene, _depsgraph):
             return
         if _pose_tool_busy or _file_browser_open(context):
             return
+        from ..addon_preferences import auto_switch_control_tool
+        if not auto_switch_control_tool(context):
+            return
         pose_bone = _active_pose_bone(context)
         if pose_bone is None:
             if _last_pose_tool_bone != ("", ""):
@@ -3719,7 +3743,7 @@ def _unregister_ik_fk_props():
         for name in ("sub_use_ik", "sub_use_ik_arms", "sub_use_ik_legs",
                      "sub_ik_stretch_arms", "sub_ik_stretch_legs",
                      "sub_ik_stretch_chain_arms", "sub_ik_stretch_chain_legs",
-                     "sub_ik_arm_pull", "sub_ik_progressive_scale_arms", "sub_ik_progressive_scale_legs"):
+                     "sub_ik_arm_pull", "sub_ik_leg_pull", "sub_ik_progressive_scale_arms", "sub_ik_progressive_scale_legs"):
             if hasattr(cls, name):
                 try:
                     delattr(cls, name)
@@ -3732,6 +3756,15 @@ def register():
     bpy.types.Bone.sub_ik_arm_pull = bpy.props.FloatProperty(
         name='ArmIK Pull',
         description='Pull this arm chain toward its ArmIK control without scaling',
+        default=0.0,
+        min=0.0,
+        max=1.0,
+        subtype='FACTOR',
+        options={'ANIMATABLE'},
+    )
+    bpy.types.Bone.sub_ik_leg_pull = bpy.props.FloatProperty(
+        name='KneeIK Pull',
+        description='Pull this leg chain toward its KneeIK control without scaling',
         default=0.0,
         min=0.0,
         max=1.0,

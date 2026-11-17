@@ -62,10 +62,12 @@ def ensure_override_bone_list_populated(context: bpy.types.Context):
     if not obj or obj.type != 'ARMATURE':
         return
     # Populate if empty or if switching to a different armature than last time
-    if len(ssp.anim_override_bone_list) == 0 or getattr(ssp, 'anim_override_armature_name', '') != obj.name:
+    if (len(ssp.anim_override_bone_list) == 0 and not ssp.anim_export_keep_list_only) or getattr(ssp, 'anim_override_armature_name', '') != obj.name:
         # Perform changes outside of draw; this function is called from invoke
         ssp.anim_override_bone_list.clear()
         for bone in obj.data.bones:
+            if ssp.anim_export_keep_list_only and bone.name.lower() not in THROWN_KEEP_BONES:
+                continue
             item = ssp.anim_override_bone_list.add()
             item.name = bone.name
         ssp.anim_override_armature_name = obj.name
@@ -150,10 +152,18 @@ class SUB_OP_populate_override_from_armature(Operator):
         ssp.anim_override_armature_name = arma.name
         return {'FINISHED'}
 
+# Exact common-body names: helpers, fingers, and character extras stay out.
+THROWN_KEEP_BONES = frozenset({'hip', 'waist', 'bust', 'neck', 'head'} | {
+    part + side
+    for part in ('clavicle', 'shoulder', 'arm', 'elbow', 'wrist', 'hand', 'leg', 'knee', 'foot', 'toe')
+    for side in ('l', 'r')
+})
+
+
 class SUB_OP_apply_override_preset_thrown(Operator):
     bl_idname = 'sub.apply_override_preset_thrown'
     bl_label = 'Apply Preset: Thrown'
-    bl_description = 'Preset: set Include List to bones containing trans/hip/throw/rot'
+    bl_description = 'Export only keep-list rotation and scale; remove every location channel and all other bone tracks'
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
@@ -170,16 +180,13 @@ class SUB_OP_apply_override_preset_thrown(Operator):
         # Use include list behavior for this preset
         ssp.anim_override_use_exclude_list = False
 
-        # Keywords to match for the thrown preset
-        keywords = ("trans", "hip", "throw", "rot")
-
-        # Rebuild the list with all bones EXCEPT those that match the keywords
+        # Rebuild an explicit keep list rather than matching broad substrings.
         ssp.anim_override_bone_list.clear()
         kept = []
         removed = []
         for bone in arma.data.bones:
             name_lower = bone.name.lower()
-            if any(k in name_lower for k in keywords):
+            if name_lower not in THROWN_KEEP_BONES:
                 removed.append(bone.name)
             else:
                 kept.append(bone.name)
@@ -188,8 +195,8 @@ class SUB_OP_apply_override_preset_thrown(Operator):
             item.name = name
 
         ssp.anim_override_armature_name = arma.name
-        # Ensure translation override is on for next export
-        ssp.anim_preset_force_override_translation = True
+        ssp.anim_export_keep_list_only = True
+        ssp.anim_preset_force_override_translation = False
         self.report({'INFO'}, f"Applied 'Thrown' preset: removed {len(removed)}; kept {len(kept)} in Include List")
         return {'FINISHED'}
 
@@ -432,9 +439,11 @@ class AnimationExport:
             for owner, had_animation, action, slot in actions:
                 def restore_action():
                     if had_animation:
-                        owner.animation_data.action = action
-                        if slot is not None:
-                            owner.animation_data.action_slot = slot
+                        anim = owner.animation_data
+                        if anim.action != action:
+                            anim.action = action
+                        if slot is not None and anim.action_slot != slot:
+                            anim.action_slot = slot
                     elif owner.animation_data:
                         owner.animation_data_clear()
                 restore(restore_action)
@@ -560,7 +569,7 @@ class SUB_OP_batch_export_anim(AnimationExport, Operator):
             self.transform_override_translation = True
         box = layout.box()
         row = box.row()
-        row.label(text="Transform Override Bone Filter")
+        row.label(text="Transform Keep List" if ssp.anim_export_keep_list_only else "Transform Override Bone Filter")
         if hasattr(ssp, "anim_override_use_exclude_list"):
             use_exclude = getattr(ssp, "anim_override_use_exclude_list", True)
             row.prop(ssp, "anim_override_use_exclude_list", text=("Exclude List" if use_exclude else "Include List"))
@@ -578,6 +587,7 @@ class SUB_OP_batch_export_anim(AnimationExport, Operator):
             row = box.row(align=True)
             row.label(text="Presets")
             row.operator(SUB_OP_apply_override_preset_thrown.bl_idname, text="Thrown")
+            box.prop(ssp, "anim_export_keep_list_only")
         else:
             row.label(text="(reload addon to enable list)")
         # Transform Flags
@@ -640,12 +650,19 @@ class SUB_OP_batch_export_anim(AnimationExport, Operator):
         from ..progress import Progress
         from contextlib import nullcontext
         from ..extras import anim_layers_compat as layers, data_layers
+        from . import data_overlay
         layered = layers.anim_layers_enabled(obj)
         apply_layers = bool(getattr(context.scene.sub_scene_properties, 'anim_batch_apply_layers', False))
         nla = obj.animation_data is not None and layers.unmuted_track_count(obj.animation_data) > 0
         # Layered objects get every NLA/AL field restored after the batch.
-        guard = layers.snapshot(obj, context) if (layered or nla) else nullcontext()
+        native_overlays = data_overlay.overlay_tracks(obj.data.animation_data)
+        guard = layers.snapshot(obj, context) if (layered or nla or native_overlays) else nullcontext()
         with Progress(context, total=total_count, label='Exporting animations', cancellable=True) as progress, guard:
+            if not apply_layers:
+                for track in native_overlays:
+                    track.mute = True
+                if native_overlays:
+                    data_overlay.mute_defaults(obj.data.animation_data)
             for index, item in enumerate(selected_actions):
                 if not item.export:
                     continue
@@ -674,6 +691,8 @@ class SUB_OP_batch_export_anim(AnimationExport, Operator):
                     data_layers.set_layer_data_action(obj, 0, expected_sap_action)
                     if expected_sap_action is None:
                         data_layers.set_base_muted(obj, True)
+                elif native_overlays:
+                    data_overlay.set_base_action(obj.data.animation_data, expected_sap_action)
                 elif expected_sap_action or obj.data.animation_data:
                     # Clear a previous clip's SAP action when this clip has none.
                     # Ensure animation_data exists on the armature data
@@ -710,7 +729,10 @@ class SUB_OP_batch_export_anim(AnimationExport, Operator):
                             self.transform_override_scale,
                             self.transform_override_compensate_scale,
                             [i.name for i in ssp.anim_override_bone_list],
-                            ssp.anim_override_use_exclude_list)
+                            ssp.anim_override_use_exclude_list,
+                            transform_keep_bone_names=([i.name for i in ssp.anim_override_bone_list]
+                                if ssp.anim_export_keep_list_only else None),
+                            strip_translation=ssp.anim_export_keep_list_only)
                     else:
                         # Camera export
                         yield from export_camera_anim_steps(context, self, obj, filepath,
@@ -734,7 +756,7 @@ class SUB_OP_batch_export_anim(AnimationExport, Operator):
         # Restore original action and frame
         if layered:
             data_layers.sync(obj, force=True)
-        elif current_action and not nla:
+        elif current_action and not nla and not native_overlays:
             obj.animation_data.action = current_action
         context.scene.frame_set(current_frame)
         
@@ -806,6 +828,9 @@ def export_raw_animation_for_object(
         frame_start,
         frame_end,
         operator,
+        transform_keep_bone_names=([i.name for i in context.scene.sub_scene_properties.anim_override_bone_list]
+            if context.scene.sub_scene_properties.anim_export_keep_list_only else None),
+        strip_translation=context.scene.sub_scene_properties.anim_export_keep_list_only,
     ):
         return False
 
@@ -1023,7 +1048,7 @@ class SUB_OP_anim_export(AnimationExport, Operator):
             self.transform_override_translation = True
         box = layout.box()
         row = box.row()
-        row.label(text="Transform Override Bone Filter")
+        row.label(text="Transform Keep List" if ssp.anim_export_keep_list_only else "Transform Override Bone Filter")
         if hasattr(ssp, "anim_override_use_exclude_list"):
             use_exclude = getattr(ssp, "anim_override_use_exclude_list", True)
             row.prop(ssp, "anim_override_use_exclude_list", text=("Exclude List" if use_exclude else "Include List"))
@@ -1041,6 +1066,7 @@ class SUB_OP_anim_export(AnimationExport, Operator):
             row = box.row(align=True)
             row.label(text="Presets")
             row.operator(SUB_OP_apply_override_preset_thrown.bl_idname, text="Thrown")
+            box.prop(ssp, "anim_export_keep_list_only")
         else:
             row.label(text="(reload addon to enable list)")
         # Transform Flags
@@ -1118,7 +1144,10 @@ class SUB_OP_anim_export(AnimationExport, Operator):
                 self.transform_override_scale,
                 self.transform_override_compensate_scale,
                 [i.name for i in ssp.anim_override_bone_list],
-                ssp.anim_override_use_exclude_list)
+                ssp.anim_override_use_exclude_list,
+                transform_keep_bone_names=([i.name for i in ssp.anim_override_bone_list]
+                    if ssp.anim_export_keep_list_only else None),
+                strip_translation=ssp.anim_export_keep_list_only)
         else:
         # Camera export
             yield from export_camera_anim_steps(context, self, obj, filepath,
@@ -1355,10 +1384,11 @@ def export_model_anim_fast(*args, **kwargs):
         pass
 
 
-def export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: bpy.types.Object, filepath, include_transform_track, include_material_track, include_visibility_track, first_blender_frame, last_blender_frame, transform_compensate_scale: bool = False, transform_override_translation: bool = False, transform_override_rotation: bool = False, transform_override_scale: bool = False, transform_override_compensate_scale: bool = False, override_bone_names: list[str] | None = None, use_exclude_list: bool = True):
+def export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: bpy.types.Object, filepath, include_transform_track, include_material_track, include_visibility_track, first_blender_frame, last_blender_frame, transform_compensate_scale: bool = False, transform_override_translation: bool = False, transform_override_rotation: bool = False, transform_override_scale: bool = False, transform_override_compensate_scale: bool = False, override_bone_names: list[str] | None = None, use_exclude_list: bool = True, transform_keep_bone_names: list[str] | None = None, strip_translation: bool = False):
     from contextlib import nullcontext
     from ..extras.apply_ik_animation import temporary_export_bake
     from ..extras import data_layers, anim_layers_compat as layers
+    from .throw_preview import without_link
     data_layers.sync(arma)
     if include_transform_track and layers.needs_stack_eval(arma):
         # The stack bake copies the base action, where the exporter warns about
@@ -1373,15 +1403,17 @@ def export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: bp
                 break
     include_sap = include_material_track or include_visibility_track
     bake = temporary_export_bake(context, arma, first_blender_frame, last_blender_frame, include_transform_track, include_material_track, include_sap) if include_transform_track or include_sap else nullcontext()
-    with bake:
-        yield from _export_model_anim_fast_steps(context, operator, arma, filepath, include_transform_track, include_material_track, include_visibility_track, first_blender_frame, last_blender_frame, transform_compensate_scale, transform_override_translation, transform_override_rotation, transform_override_scale, transform_override_compensate_scale, override_bone_names, use_exclude_list)
+    with without_link(context, arma), bake:
+        yield from _export_model_anim_fast_steps(context, operator, arma, filepath, include_transform_track, include_material_track, include_visibility_track, first_blender_frame, last_blender_frame, transform_compensate_scale, transform_override_translation, transform_override_rotation, transform_override_scale, transform_override_compensate_scale, override_bone_names, use_exclude_list, transform_keep_bone_names, strip_translation)
 
 
-def _export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: bpy.types.Object, filepath, include_transform_track, include_material_track, include_visibility_track, first_blender_frame, last_blender_frame, transform_compensate_scale: bool = False, transform_override_translation: bool = False, transform_override_rotation: bool = False, transform_override_scale: bool = False, transform_override_compensate_scale: bool = False, override_bone_names: list[str] | None = None, use_exclude_list: bool = True):
+def _export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: bpy.types.Object, filepath, include_transform_track, include_material_track, include_visibility_track, first_blender_frame, last_blender_frame, transform_compensate_scale: bool = False, transform_override_translation: bool = False, transform_override_rotation: bool = False, transform_override_scale: bool = False, transform_override_compensate_scale: bool = False, override_bone_names: list[str] | None = None, use_exclude_list: bool = True, transform_keep_bone_names: list[str] | None = None, strip_translation: bool = False):
     if last_blender_frame < first_blender_frame:
         raise ValueError('End frame must be greater than or equal to start frame')
     from ..extras.rig_export import export_bone_names
     export_names = set(export_bone_names(arma))
+    transform_keep_names = (set(transform_keep_bone_names)
+                            if transform_keep_bone_names is not None else None)
     # SSBH Anim Setup
     ssbh_anim_data =  ssbh_data_py.anim_data.AnimData()
     final_frame_index = last_blender_frame - first_blender_frame
@@ -1448,7 +1480,11 @@ def _export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: b
             bone_name = matches.groups()[0]
             if bone_name not in export_names:
                 continue
+            if transform_keep_names is not None and bone_name not in transform_keep_names:
+                continue
             transform_subtype = matches.groups()[1]
+            if strip_translation and transform_subtype == 'location':
+                continue
             if transform_subtype == 'location':
                 for index, frame in enumerate(range(first_blender_frame, last_blender_frame+1)):
                     yield
@@ -1560,6 +1596,10 @@ def _export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: b
                     override_scale=transform_override_scale,
                     override_compensate_scale=transform_override_compensate_scale
                 )
+            if strip_translation:
+                flags = track.transform_flags
+                flags.override_translation = True
+                track.transform_flags = flags
             node.tracks.append(track)
             trans_group.nodes.append(node)
 
@@ -1615,7 +1655,7 @@ def _export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: b
                         transform = ssbh_data_py.anim_data.Transform(
                             [s.x, s.y, s.z],
                             [q.x, q.y, q.z, q.w],
-                            [t.x, t.y, t.z]
+                            [0.0, 0.0, 0.0] if strip_translation else [t.x, t.y, t.z]
                         )
                         node.tracks[0].values.append(transform)
                         # Check for quaternion interpolation issues

@@ -30,6 +30,8 @@ TOE_OUTPUT = 'SUB IK Toe'
 PULL_TARGET = 'SUB IK Pull Target'
 PULL_END = 'SUB IK Pull End'
 ARM_PULL_PROPERTY = 'sub_ik_arm_pull'
+LEG_PULL_PROPERTY = 'sub_ik_leg_pull'
+PULL_PROPERTIES = {'ARMS': ARM_PULL_PROPERTY, 'LEGS': LEG_PULL_PROPERTY}
 
 
 def _toe_roots_under(foot_bone):
@@ -203,9 +205,9 @@ def bend_name(obj, names):
     return names[len(names) // 2]
 
 
-def arm_pull_value(obj, pole):
+def pole_pull_value(obj, pole, kind='ARMS'):
     pole_bone = obj.pose.bones.get(pole)
-    return float(getattr(pole_bone.bone, ARM_PULL_PROPERTY, 0.0)) if pole_bone else 0.0
+    return float(getattr(pole_bone.bone, PULL_PROPERTIES[kind], 0.0)) if pole_bone else 0.0
 
 
 def solve_bone(obj, names):
@@ -258,8 +260,10 @@ def _create_controls(context, obj, limbs, jobs, fresh_controls):
             root, mid, end = [bones[n] for n in (names[0], bend_name(obj, names), names[-1])]
             if target not in bones:
                 control = bones.new(target)
-                control.matrix = end.matrix.copy()
-                control.length = max(end.length * 1.5, .1)
+                # Assigning a matrix to a new zero-length bone loses its direction.
+                control.head = end.head.copy()
+                control.tail = end.head + end.vector.normalized() * max(end.length * 2.0, .1)
+                control.roll = end.roll
                 control.parent = None
                 control.use_deform = False
             if pole not in bones:
@@ -636,7 +640,7 @@ def wire(obj):
                     setattr(con, 'to_max_' + axis, sign * weight)
                 _stretch_chain_driver(obj, con, kind, index == len(path) - 1)
                 con.mute = False
-    wire_arm_pulls(obj)
+    wire_pole_pulls(obj)
     for kind, names, target, _pole in chains(obj):
         path = limb_path(obj, names)
         distances = [0.0]
@@ -703,16 +707,17 @@ def _endpoint_stretch_driver(obj, constraint, kind):
     driver.expression = 'stretch * (1-chain)' if len(props) == 2 else 'stretch'
 
 
-def _arm_pull_driver(obj, constraint, pole):
+def _pole_pull_driver(obj, constraint, pole, kind):
     driver = constraint.driver_add('influence').driver
     driver.type = 'SCRIPTED'
     for variable in list(driver.variables):
         driver.variables.remove(variable)
+    suffix = kind.lower()
     for variable_name, id_type, target_id, data_path in (
             ('pull', 'ARMATURE', obj.data,
-             obj.data.bones[pole].path_from_id() + '.' + ARM_PULL_PROPERTY),
-            ('stretch', 'ARMATURE', obj.data, 'sub_ik_stretch_arms'),
-            ('chain', 'ARMATURE', obj.data, 'sub_ik_stretch_chain_arms')):
+             obj.data.bones[pole].path_from_id() + '.' + PULL_PROPERTIES[kind]),
+            ('stretch', 'ARMATURE', obj.data, 'sub_ik_stretch_' + suffix),
+            ('chain', 'ARMATURE', obj.data, 'sub_ik_stretch_chain_' + suffix)):
         variable = driver.variables.new()
         variable.name, variable.type = variable_name, 'SINGLE_PROP'
         variable.targets[0].id_type = id_type
@@ -721,9 +726,9 @@ def _arm_pull_driver(obj, constraint, pole):
     driver.expression = 'pull * stretch * chain'
 
 
-def wire_arm_pulls(obj):
-    """Distribute each arm pole's independently controlled positional pull."""
-    for _kind, names, target, pole in chains(obj, 'ARMS'):
+def wire_pole_pulls(obj):
+    """Distribute each arm / leg pole's independently controlled positional pull."""
+    for kind, names, target, pole in chains(obj):
         path = limb_path(obj, names)
         middle = bend_name(obj, names)
         if middle not in path or pole not in obj.pose.bones:
@@ -745,14 +750,16 @@ def wire_arm_pulls(obj):
                 span = total - bend_distance
                 u = (total - distances[index]) / span if span > 1e-8 else 0.0
             weight = u * u * (3.0 - 2.0 * u)
+            prefix, target_label = (('SUB IK Arm Pull ', 'Hand') if kind == 'ARMS'
+                                    else ('SUB IK Leg Pull ', 'Foot'))
             terms = (
                 ('Pole', pole, weight),
                 ('Bend', PREFIX + middle, -weight),
-                ('Hand', endpoint_target(obj, names, target), -weight * bend_fraction),
+                (target_label, endpoint_target(obj, names, target), -weight * bend_fraction),
                 ('End', PREFIX + path[-1], weight * bend_fraction),
             )
             for suffix, subtarget, factor in terms:
-                label = 'SUB IK Arm Pull ' + suffix
+                label = prefix + suffix
                 if abs(factor) < 1e-8:
                     old = pull.constraints.get(label)
                     if old:
@@ -771,7 +778,7 @@ def wire_arm_pulls(obj):
                     setattr(con, 'from_max_' + axis, 1.0)
                     setattr(con, 'to_min_' + axis, 0.0)
                     setattr(con, 'to_max_' + axis, factor)
-                _arm_pull_driver(obj, con, pole)
+                _pole_pull_driver(obj, con, pole, kind)
                 con.mute = False
 
 
@@ -968,8 +975,8 @@ def _dependency_audit(obj, jobs, separate):
              'sub_ik_stretch_arms', 'sub_ik_stretch_legs',
              'sub_ik_stretch_chain_arms', 'sub_ik_stretch_chain_legs',
              'sub_ik_progressive_scale_arms', 'sub_ik_progressive_scale_legs'}
-    props.update(obj.data.bones[pole].path_from_id() + '.' + ARM_PULL_PROPERTY
-                 for kind, _, _, pole in chains(obj, 'ARMS'))
+    props.update(obj.data.bones[pole].path_from_id() + '.' + PULL_PROPERTIES[kind]
+                 for kind, _, _, pole in chains(obj))
     if obj.data.animation_data and obj.data.animation_data.drivers:
         return diag.reject(guard, 'armature_data_driver')
     if obj.animation_data and obj.animation_data.action:
@@ -1244,8 +1251,9 @@ def _match_chain_steps(obj, job, matrices, frame, key, writer, entry, previous_p
         yield
         current = pole_pb.matrix.copy()
     placed = current.copy()
-    if kind == 'ARMS' and arm_pull_value(obj, pole) > 0.0 \
-            and obj.data.sub_ik_stretch_arms and obj.data.sub_ik_stretch_chain_arms:
+    if pole_pull_value(obj, pole, kind) > 0.0 \
+            and getattr(obj.data, 'sub_ik_stretch_' + kind.lower()) \
+            and getattr(obj.data, 'sub_ik_stretch_chain_' + kind.lower()):
         placed.translation = mid
     else:
         placed.translation = mid + bend * max((mid-root).length + (end-mid).length, 0.5)

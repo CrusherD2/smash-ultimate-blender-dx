@@ -1,10 +1,21 @@
 import bpy
 import os
-from bpy.props import BoolProperty, CollectionProperty, IntProperty, StringProperty
+from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatVectorProperty, IntProperty, StringProperty
 from bpy.types import AddonPreferences, PropertyGroup
 
 
 ADDON_MODULE_NAME = (__package__ or "").split(".")[0]
+
+
+def _get_update_channel(_self):
+    from .updater import version_check
+    return int(version_check.selected_update_channel() == version_check.DEV_CHANNEL)
+
+
+def _set_update_channel(_self, value):
+    from .updater import version_check
+    channel = version_check.DEV_CHANNEL if value == 1 else version_check.STABLE_CHANNEL
+    version_check.select_update_channel(channel)
 
 
 class SUB_PG_param_labels_path(PropertyGroup):
@@ -15,6 +26,24 @@ class SUB_PG_param_labels_path(PropertyGroup):
         default="",
         subtype="FILE_PATH",
     )
+
+
+class SUB_PG_toolbar_button(PropertyGroup):
+    label: StringProperty(name="Label", default="", description='Text shown on this Smash Toolbar button')
+    idname: StringProperty(name="Operator", default="", description='Tool this button runs')
+    props: StringProperty(name="Settings", default="{}", description='Button settings saved when it was added')
+    icon: StringProperty(name="Icon", default="", description='Icon shown when this button is displayed as an icon')
+    show_icon: BoolProperty(name="Display as Icon", default=False, description='Show this Smash Toolbar button as an icon instead of text')
+    is_group: BoolProperty(name="Group", default=False, description='This entry is a group that holds other Smash Toolbar buttons')
+    uid: StringProperty(name="Group ID", default="", description='Stable name buttons use to refer to this group')
+    group: StringProperty(name="In Group", default="", description='Group this button belongs to; empty when it sits on the bar itself')
+    color: FloatVectorProperty(name="Color", subtype='COLOR_GAMMA', size=3, min=0.0, max=1.0,
+                               default=(0.27, 0.52, 0.92), description='Color mark shown on this group')
+    expanded: BoolProperty(name="Open", default=False, description="Show this group's buttons on the bar")
+    prop_owner: StringProperty(name="Setting Owner", default="",
+                               description='Where a setting button reads from: SCENE, OBJECT, OBJECT_DATA or WINDOW_MANAGER')
+    prop_base: StringProperty(name="Setting Path", default="", description='Path from the owner to the data holding the setting')
+    prop_name: StringProperty(name="Setting", default="", description='Setting shown by this button')
 
 
 class SUB_PG_model_export_path(PropertyGroup):
@@ -52,6 +81,7 @@ class SUB_AddonPreferences(AddonPreferences):
     default_model_export_folder: StringProperty(name="Default Model Export Folder", subtype='DIR_PATH',
         description='Initial model export destination when no per-model folder is configured')
     model_export_paths: CollectionProperty(type=SUB_PG_model_export_path)
+    toolbar_buttons: CollectionProperty(type=SUB_PG_toolbar_button)
 
     param_labels_paths: CollectionProperty(type=SUB_PG_param_labels_path)
     param_labels_paths_index: IntProperty(default=0)
@@ -112,6 +142,15 @@ class SUB_AddonPreferences(AddonPreferences):
         set=lambda self, value: _set_anim_layers_setting(value),
     )
 
+    auto_switch_control_tool: BoolProperty(
+        name="Auto-Switch Tool for Rig Controls",
+        description="In Pose Mode, change the active tool when an Animation Rig control is "
+                    "selected: Transform for IK targets, Move with Local orientation for poles, "
+                    "sliders and the eye control, and Select Box when nothing is selected. "
+                    "Off keeps whatever tool and orientation you chose",
+        default=False,
+    )
+
     show_progress_badge: BoolProperty(
         name="Show Progress Badge",
         description="During long operations, show the percentage, the count out of the total "
@@ -119,6 +158,16 @@ class SUB_AddonPreferences(AddonPreferences):
         default=True,
     )
 
+    update_channel: EnumProperty(
+        name="Update Channel",
+        description="Choose which branch the updater checks",
+        items=(
+            ("main", "Stable (main)", "Get reviewed releases when their version increases", 0),
+            ("dev", "Development (dev)", "Get experimental builds as commits land on dev", 1),
+        ),
+        get=_get_update_channel,
+        set=_set_update_channel,
+    )
     show_update_popup: BoolProperty(
         name="Show Update Popup",
         description="When Blender starts and a newer compatible version of the plugin is "
@@ -176,14 +225,22 @@ class SUB_AddonPreferences(AddonPreferences):
 
         box = layout.box()
         box.label(text="Plugin Updates")
+        from .updater import version_check
+        from .updater.prompt import skipped_update_label
+        row = box.row()
+        row.enabled = version_check.UPDATE_STATUS not in {"downloading", "installing", "ready_to_restart"}
+        row.prop(self, "update_channel")
         box.prop(self, "show_update_popup")
-        from .updater.prompt import skipped_version
-        from .updater.changelog import format_version
-        skipped = skipped_version()
-        if skipped is not None:
+        skipped = skipped_update_label()
+        if skipped:
             row = box.row()
-            row.label(text=f"Skipped version: v{format_version(skipped)}", icon='CANCEL')
+            row.label(text=skipped, icon='CANCEL')
             row.operator("sub.update_clear_skipped", text="Clear", icon='X')
+        if version_check.update_is_available():
+            row = box.row()
+            row.enabled = version_check.UPDATE_STATUS == "idle" and version_check.UPDATE_BLENDER_COMPATIBLE
+            text = "Install Stable" if version_check.RETURNING_TO_STABLE else "Download & Install Update"
+            row.operator("sub.download_update", text=text, icon='IMPORT')
         row = box.row(align=True)
         row.operator("sub.check_for_updates", text="Check for Updates", icon='FILE_REFRESH')
         row.operator("sub.update_whats_new", text="What's New in This Version", icon='TEXT')
@@ -196,6 +253,7 @@ class SUB_AddonPreferences(AddonPreferences):
         box.label(text="Interface")
         box.prop(self, "show_panel_help_buttons")
         box.prop(self, "show_progress_badge")
+        box.prop(self, "auto_switch_control_tool")
 
         box = layout.box()
         box.label(text="Additional ParamLabels Files")
@@ -211,6 +269,7 @@ class SUB_AddonPreferences(AddonPreferences):
 CLASSES = (
     SUB_PG_param_labels_path,
     SUB_PG_model_export_path,
+    SUB_PG_toolbar_button,
     SUB_OP_model_export_path,
     SUB_AddonPreferences,
 )
@@ -314,11 +373,19 @@ def show_panel_help_buttons(context=None):
     return True if prefs is None else prefs.show_panel_help_buttons
 
 
+def auto_switch_control_tool(context=None):
+    """Default to leaving the user's tool alone when preferences are unavailable."""
+    prefs = get_addon_preferences(context)
+    return False if prefs is None else prefs.auto_switch_control_tool
+
+
 def register():
     for cls in CLASSES:
-        bpy.utils.register_class(cls)
+        if not cls.is_registered:
+            bpy.utils.register_class(cls)
 
 
 def unregister():
     for cls in reversed(CLASSES):
-        bpy.utils.unregister_class(cls)
+        if cls.is_registered:
+            bpy.utils.unregister_class(cls)

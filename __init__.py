@@ -17,7 +17,62 @@ def check_unsupported_blender_versions():
     if bpy.app.version < (4, 4):
         raise ImportError('This addon requires Blender 4.4 or newer (Blender 4.4+ and 5.x are supported)')
     
+# Keep the cleanup callbacks across a Blender reload of this module.
+_registration_steps = globals().get('_registration_steps', [])
+_registration_complete = globals().get('_registration_complete', False)
+_registration_managed = globals().get('_registration_managed', False)
+
+
+def _register_step(enable, disable):
+    # Include the current step in rollback even if it only registers halfway.
+    _registration_steps.append(disable)
+    enable()
+
+
+def _cleanup_registration():
+    import traceback
+    global _registration_complete
+    _registration_complete = False
+    while _registration_steps:
+        disable = _registration_steps.pop()
+        try:
+            disable()
+        except Exception:
+            # A partially initialized feature must not prevent the remaining
+            # features (especially preferences) from releasing their classes.
+            traceback.print_exc()
+
+
 def register():
+    import sys
+    import bpy
+    global _registration_complete, _registration_managed
+    if _registration_complete:
+        return
+    check_unsupported_blender_versions()
+    # Source archives may have different folder names. Blender treats those as
+    # different add-ons, but their RNA class names are shared process-wide.
+    previous = bpy.types.PropertyGroup.bl_rna_get_subclass_py('SUB_PG_param_labels_path')
+    if previous is not None:
+        owner_name = previous.__module__.rpartition('.source.')[0]
+        owner = sys.modules.get(owner_name)
+        if owner_name != __name__ and owner is not None and hasattr(owner, 'unregister'):
+            import addon_utils
+            errors = []
+            addon_utils.disable(owner_name, default_set=True, handle_error=errors.append)
+            if errors or bpy.types.PropertyGroup.bl_rna_get_subclass_py('SUB_PG_param_labels_path') is not None:
+                raise RuntimeError(f'Could not disable the previous Smash add-on ({owner_name}); '
+                                   'restart Blender and enable only one copy')
+    _registration_managed = True
+    try:
+        _register_impl()
+    except BaseException:
+        _cleanup_registration()
+        raise
+    _registration_complete = True
+
+
+def _register_impl():
     import bpy
     print('Loading Smash Ultimate Blender Tools...')
 
@@ -28,7 +83,7 @@ def register():
 
     # Preferences are needed by ParamLabels and Timeline tools.
     from .source import addon_preferences
-    addon_preferences.register()
+    _register_step(addon_preferences.register, addon_preferences.unregister)
 
     from .source import blender_property_extensions, new_classes_to_register
     from .source.extras import set_linear_vertex_color
@@ -37,24 +92,29 @@ def register():
 
     # Register extras first to ensure the reset_animation operator is available
     from .source import extras
-    extras.register()
+    _register_step(extras.register, extras.unregister)
 
     # Register swing module
-    swing.register()
+    _register_step(swing.register, swing.unregister)
 
-    new_classes_to_register.register()
+    _register_step(new_classes_to_register.register, new_classes_to_register.unregister)
 
-    blender_property_extensions.register()
+    _register_step(blender_property_extensions.register, blender_property_extensions.unregister)
     
-    bpy.types.VIEW3D_MT_paint_vertex.append(set_linear_vertex_color.menu_func)
+    _register_step(
+        lambda: bpy.types.VIEW3D_MT_paint_vertex.append(set_linear_vertex_color.menu_func),
+        lambda: bpy.types.VIEW3D_MT_paint_vertex.remove(set_linear_vertex_color.menu_func))
 
-    from .source.blender_compat import register_node_categories
+    from .source.blender_compat import register_node_categories, unregister_node_categories
     if getattr(shader_nodes.node_categories, 'HAS_NODEITEMS', True) and shader_nodes.node_categories.node_categories:
-        register_node_categories('CUSTOM_ULTIMATE_NODES', shader_nodes.node_categories.node_categories)
+        _register_step(
+            lambda: register_node_categories('CUSTOM_ULTIMATE_NODES', shader_nodes.node_categories.node_categories),
+            lambda: unregister_node_categories('CUSTOM_ULTIMATE_NODES'))
     
     # Register texture conversion tools
-    from .source.model.material import texture
-    texture.register()
+    from .source.model.material import solid_preview, texture
+    _register_step(texture.register, texture.unregister)
+    _register_step(solid_preview.register, solid_preview.unregister)
 
     # User-level ParamLabels.csv (%APPDATA%/Smash Ultimate Labels)
     try:
@@ -67,7 +127,7 @@ def register():
 
     # Register updater components
     from .source import updater
-    updater.register()
+    _register_step(updater.register, updater.unregister)
 
     # Show post-update notes, then check GitHub off the main thread; an
     # available update opens a popup unless the user turned it off.
@@ -76,41 +136,51 @@ def register():
 
     # Register anim_data module (includes handlers and timers)
     from .source.anim import anim_data
-    anim_data.register()
+    _register_step(anim_data.register, anim_data.unregister)
     
     # Initialize SAP action auto-sync system
-    from .source.anim.anim_data import init_sap_auto_sync
-    init_sap_auto_sync()
+    from .source.anim.anim_data import init_sap_auto_sync, cleanup_sap_auto_sync
+    _register_step(init_sap_auto_sync, cleanup_sap_auto_sync)
 
     # Register retargeting module (expy_kit integration)
     from .source import retargeting
-    retargeting.register()
+    _register_step(retargeting.register, retargeting.unregister)
 
     # Export Doctor owns its own Scene property, so it registers itself.
     from .source import doctor
-    doctor.register()
+    _register_step(doctor.register, doctor.unregister)
 
     from .source.anim import motion_list_ui
-    motion_list_ui.register()
+    _register_step(motion_list_ui.register, motion_list_ui.unregister)
 
     from .source.anim.loop_lab import ui as loop_lab_ui
-    loop_lab_ui.register()
+    _register_step(loop_lab_ui.register, loop_lab_ui.unregister)
 
     from .source import drag_drop
-    drag_drop.register()
+    _register_step(drag_drop.register, drag_drop.unregister)
 
     # Blender 5.0 dropped its Collada importer; this puts .dae back on File > Import.
     from .source import collada_import
-    collada_import.register()
+    _register_step(collada_import.register, collada_import.unregister)
 
     # Last, once every panel exists: Panel Presets owns both sidebar visibility
     # and sidebar order, and its registration applies the saved layout.
     from .source.extras import panel_presets
-    panel_presets.register()
+    _register_step(panel_presets.register, panel_presets.unregister)
 
     print('Loaded Smash Ultimate Blender Tools!')
 
 def unregister():
+    if _registration_steps:
+        _cleanup_registration()
+        return
+    if _registration_managed:
+        return
+    # Compatibility with instances enabled before this lifecycle was added.
+    _unregister_legacy()
+
+
+def _unregister_legacy():
     import bpy
     print('Unloading Smash Ultimate Blender Tools...')
 

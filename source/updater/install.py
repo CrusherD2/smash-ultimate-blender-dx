@@ -20,7 +20,7 @@ NEW_SUFFIX = '.sub-update-new'
 OLD_SUFFIX = '.sub-update-old'
 
 # Left alone in the installed folder, and never installed from the archive.
-PROTECTED_NAMES = {'.git', '.venv', '__pycache__', '.current_commit', '.DS_Store', 'Thumbs.db'}
+PROTECTED_NAMES = {'.git', '.venv', '__pycache__', '.current_commit', '.current_update_channel', '.DS_Store', 'Thumbs.db'}
 _BINARY_SUFFIXES = ('.pyd', '.so', '.dll', '.dylib')
 
 

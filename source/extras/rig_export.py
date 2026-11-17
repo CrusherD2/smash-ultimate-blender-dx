@@ -39,6 +39,7 @@ def export_bone_names(obj):
 
 
 def needs_bake(obj):
+    from ..anim.throw_preview import is_preview_constraint
     from .create_animation_rig import armature_has_animation_rig, armature_has_ik
 
     return (
@@ -46,7 +47,7 @@ def needs_bake(obj):
         or anim_layers_compat.needs_stack_eval(obj.data)
         or armature_has_animation_rig(obj)
         or armature_has_ik(obj)
-        or any(pb.constraints for pb in obj.pose.bones)
+        or any(not is_preview_constraint(con) for pb in obj.pose.bones for con in pb.constraints)
         or bool(obj.animation_data and obj.animation_data.drivers)
     )
 

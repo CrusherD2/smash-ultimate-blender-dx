@@ -49,6 +49,8 @@ def is_sap_auto_sync_enabled() -> bool:
 def _install_sap_auto_sync_handlers():
     if sync_sap_action_handler not in bpy.app.handlers.frame_change_post:
         bpy.app.handlers.frame_change_post.append(sync_sap_action_handler)
+    if _restore_overlay_sap_sync_state not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_restore_overlay_sap_sync_state)
     # Do not use depsgraph_update_post here. It fires continuously and is enough
     # to keep EEVEE/Cycles Rendered sampling from ever finishing. Frame change,
     # msgbus, and a slow timer are enough to catch action switches.
@@ -64,6 +66,8 @@ def _uninstall_sap_auto_sync_handlers():
         bpy.app.handlers.frame_change_post.remove(sync_sap_action_handler)
     if sync_sap_action_depsgraph_handler in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(sync_sap_action_depsgraph_handler)
+    if _restore_overlay_sap_sync_state in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_restore_overlay_sap_sync_state)
     if bpy.app.timers.is_registered(sync_sap_timer):
         bpy.app.timers.unregister(sync_sap_timer)
     unsubscribe_from_action_changes()
@@ -98,6 +102,8 @@ def sync_sap_action_handler(scene):
     if not _sap_auto_sync_enabled:
         return
     global _last_known_actions
+    from ..extras import anim_layers_compat, data_layers
+    from . import data_overlay
     
     for obj in bpy.data.objects:
         if obj.type != 'ARMATURE':
@@ -117,10 +123,13 @@ def sync_sap_action_handler(scene):
         if not obj.data.animation_data:
             continue
         # Companion data layers (Animation Layers) own the data action.
-        from ..extras import data_layers
-        if data_layers.managed(obj):
+        if anim_layers_compat.in_plain_scope(obj):
             continue
-        current_sap_action = obj.data.animation_data.action
+        if data_layers.managed(obj) and (
+            anim_layers_compat.anim_layers_enabled(obj) or not data_overlay.base_track(obj.data.animation_data)
+        ):
+            continue
+        current_sap_action = data_overlay.base_action(obj.data.animation_data)
         
         # Check if the action has changed since last time
         last_action = _last_known_actions.get(obj.name)
@@ -136,8 +145,7 @@ def sync_sap_action_handler(scene):
         
         # If we found a matching SAP action and it's different from current, switch to it
         if expected_sap_action and expected_sap_action != current_sap_action:
-            from ..blender_compat import assign_action
-            assign_action(obj.data.animation_data, expected_sap_action)
+            data_overlay.set_base_action(obj.data.animation_data, expected_sap_action)
             current_sap_action = expected_sap_action
             try:
                 from ..extras.eye_rig import ensure_eye_live_preview, match_eye_look_from_material
@@ -155,6 +163,16 @@ def mark_sap_sync_known(armature_object: bpy.types.Object):
     global _last_known_actions
     if armature_object.animation_data and armature_object.animation_data.action:
         _last_known_actions[armature_object.name] = armature_object.animation_data.action
+
+
+@bpy.app.handlers.persistent
+def _restore_overlay_sap_sync_state(_):
+    from .data_overlay import base_track
+    _last_known_actions.clear()
+    # Keep the base stored in the blend until the user switches motions.
+    for obj in bpy.data.objects:
+        if obj.type == 'ARMATURE' and base_track(obj.data.animation_data) is not None:
+            mark_sap_sync_known(obj)
 
 # Additional handler for depsgraph updates (more frequent)
 @bpy.app.handlers.persistent  
@@ -329,13 +347,18 @@ class SUB_OP_sync_sap_action(Operator):
             self.report({'WARNING'}, "No SAP animation data found")
             return {'CANCELLED'}
             
-        current_action = obj.animation_data.action
+        from ..extras import anim_layers_compat, data_layers
+        using_layers = anim_layers_compat.anim_layers_enabled(obj)
+        current_action = anim_layers_compat.base_action(obj) if using_layers else obj.animation_data.action
         expected_sap_action_name = f"{obj.name} {current_action.name} SAP Data"
         expected_sap_action = bpy.data.actions.get(expected_sap_action_name)
         
         if expected_sap_action:
-            from ..blender_compat import assign_action
-            assign_action(obj.data.animation_data, expected_sap_action)
+            if using_layers:
+                data_layers.set_layer_data_action(obj, 0, expected_sap_action)
+            else:
+                from .data_overlay import set_base_action
+                set_base_action(obj.data.animation_data, expected_sap_action)
             self.report({'INFO'}, f"Synced SAP action to: {expected_sap_action_name}")
         else:
             self.report({'WARNING'}, f"No matching SAP action found: {expected_sap_action_name}")
@@ -519,14 +542,14 @@ class SUB_PT_sub_smush_anim_data_mat_tracks(Panel):
                         c.prop(ap, "custom_vector", text="", index=2)
                         c.prop(ap, "custom_vector", text="", index=3)
                     elif ap.sub_type == 'FLOAT':
-                        c.prop(ap, "custom_float", text="", emboss=False)
+                        c.prop(ap, "custom_float", text="")
                     elif ap.sub_type == 'BOOL':
                         icon = 'CHECKBOX_HLT' if ap.custom_bool == True else 'CHECKBOX_DEHLT'
                         c.prop(ap, "custom_bool", text="", icon=icon, emboss=False)
                     elif ap.sub_type == 'PATTERN':
-                        c.prop(ap, "pattern_index", text="", emboss=False)
+                        c.prop(ap, "pattern_index", text="")
                     elif ap.sub_type == 'TEXTURE':
-                        c.prop(ap, "texture_transform", text="", emboss=False)
+                        c.prop(ap, "texture_transform", text="")
                     c.enabled = True
         # Bottom Row, composed of 3 Sub Rows algined with the above columns
         row = layout.row()
@@ -1179,15 +1202,36 @@ class SUB_MT_mat_entry_context_menu(Menu):
         layout.operator(SUB_OP_mat_drivers_refresh.bl_idname, icon='FILE_REFRESH', text='Refresh Material Drivers')
         layout.operator(SUB_OP_mat_drivers_remove.bl_idname, icon='X', text='Remove Material Drivers')
 
+# Track names and values are drawn embossed: Blender treats a non-embossed
+# text field in a list row as the row's label, so editing it took a
+# double-click (or Ctrl+click) and Enter did nothing. The leading icon is a
+# plain label, so clicking it still just selects the row.
+
 class SUB_UL_vis_track_entries(UIList):
+    def filter_items(self, _context, data, propname):
+        from .visibility_tracks import is_excluded_visibility_name
+        items = getattr(data, propname)
+        helper = bpy.types.UI_UL_list
+        if self.filter_name:
+            flags = helper.filter_items_by_name(self.filter_name, self.bitflag_filter_item, items, "name",
+                                                reverse=self.use_filter_invert)
+        else:
+            flags = [self.bitflag_filter_item] * len(items)
+        # Placeholder meshes (GamemodelShape) are never visibility tracks, even
+        # when an older file still has an entry for one.
+        for index, item in enumerate(items):
+            if is_excluded_visibility_name(item.name):
+                flags[index] = 0
+        order = helper.sort_items_by_name(items, "name") if self.use_filter_sort_alpha else []
+        return flags, order
+
     def draw_item(self, _context, layout, _data, item, icon, active_data, _active_propname, index):
-        # assert(isinstance(item, bpy.types.ShapeKey))
-        obj = active_data
-        # key = data
         entry = item
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             split = layout.split(factor=0.66, align=False)
-            split.prop(entry, "name", text="", emboss=False, icon='HIDE_OFF')
+            name_row = split.row(align=True)
+            name_row.label(text="", icon='HIDE_OFF')
+            name_row.prop(entry, "name", text="")
             row = split.row(align=True)
             row.emboss = 'NONE_OR_STATUS'
             row.label(text="")
@@ -1199,22 +1243,22 @@ class SUB_UL_vis_track_entries(UIList):
 
 class SUB_UL_mat_tracks(UIList):
     def draw_item(self, _context, layout, _data, item, icon, active_data, _active_propname, index):
-        obj = active_data
         entry = item
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
-            row = layout.row()
-            row.prop(entry, "name", text="", emboss=False, icon='MATERIAL')
+            row = layout.row(align=True)
+            row.label(text="", icon='MATERIAL')
+            row.prop(entry, "name", text="")
         elif self.layout_type == 'GRID':
             layout.alignment = 'CENTER'
             layout.label(text="", icon_value=icon)
 
 class SUB_UL_mat_properties(UIList):
     def draw_item(self, _context, layout, _data, item, icon, active_data, _active_propname, index):
-        obj = active_data
         entry = item
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
-            row = layout.row()
-            row.prop(entry, "name", text="", emboss=False)
+            row = layout.row(align=True)
+            row.label(text="", icon='PROPERTIES')
+            row.prop(entry, "name", text="")
         elif self.layout_type == 'GRID':
             layout.alignment = 'CENTER'
             layout.label(text="", icon_value=icon)
@@ -1226,15 +1270,15 @@ class SUB_UL_mat_property_values(UIList):
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             row = layout.row()
             if entry.sub_type == 'VECTOR':
-                row.prop(entry, "custom_vector", text="", emboss=False)
+                row.prop(entry, "custom_vector", text="")
             elif entry.sub_type == 'FLOAT':
-                row.prop(entry, "custom_float", text="", emboss=False)
+                row.prop(entry, "custom_float", text="")
             elif entry.sub_type == 'BOOL':
-                row.prop(entry, "custom_bool", text="", emboss=False)
+                row.prop(entry, "custom_bool", text="")
             elif entry.sub_type == 'PATTERN':
-                row.prop(entry, "pattern_index", text="", emboss=False)
+                row.prop(entry, "pattern_index", text="")
             elif entry.sub_type == 'TEXTURE':
-                row.prop(entry, "texture_transform", text="", emboss=False)
+                row.prop(entry, "texture_transform", text="")
         elif self.layout_type == 'GRID':
             layout.alignment = 'CENTER'
             layout.label(text="", icon_value=icon)        

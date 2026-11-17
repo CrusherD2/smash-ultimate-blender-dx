@@ -59,6 +59,8 @@ def panel_doc_path(panel):
         anchor = 'armature-collection-presets'
     elif 'face_picker' in module or 'finger_sliders' in module:
         anchor = 'easy-facial-animation'
+    elif 'smash_toolbar' in module:
+        anchor = 'smash-toolbar'
     elif 'stage_tools' in module:
         anchor = 'stage-tools'
     elif '.material.texture' in module:

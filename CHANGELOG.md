@@ -11,54 +11,80 @@ the "What's New" popup shows them once after the update installs. Sections
 that aren't headed by a version number (like "Unreleased") are never shown.
 
 ## Unreleased
-- The Model Export folder picker shows all its options again (which files to export, bone linkage, mesh weights, armature position, modifiers, shape keys, ignored meshes), alongside Convert Non-Smash Materials
-- New preference: Enable Smash Viewport Engine Automatically (off by default) turns the Smash Viewport engine on when Blender starts and when you open a file. Also available in the Misc panel's Smash Viewport section
-- Animations imported with Import Selected Animations are deselected afterwards; any that failed stay selected so you can retry
-- Auto-import Default Eyelid is checked as soon as you browse to a model whose motion folder has a00defaulteyelid, without clicking the model first
-- IK Tools always creates plain IK controls, even on an armature that once had an Animation Rig; only Create Animation Rig and Add IK apply rig widgets
-- Importing onto a rig that already has IK works with Animation Layers on (it used to import nothing)
-- The Animation Layers integration is opt-in: turn it on in Preferences > Add-ons (off by default). The first time Blender finds Animation Layers enabled, a popup explains the integration and asks whether to turn it on. It opens centered once the splash screen is closed, and stays until you choose. While it's off, crash protection and exporting what the viewport shows still apply
-- Works with the Animation Layers add-on (if you own it): exported animations combine every unmuted layer, so the file matches the viewport, including material, visibility and camera animation
-- Layered animation no longer exports just the layer you're editing, and IK/rig edits are protected from the Animation Layers crash again (the old integration relied on functions the released add-on doesn't have)
-- Material/visibility tracks and camera lens values get layers that follow Animation Layers; visibility on an upper layer overrides the layers below
-- Importing an animation with layers on replaces the base layer or adds a new layer, instead of switching Animation Layers off; scrolling through animations keeps your layers
-- Batch export with layers on exports each action on its own, or combined with your other layers when "Apply Other Layers" is ticked
-- Idle poses, IK bakes/matches, Bulk IK and component matching key the active layer so the result shows through Add/Combine layers; the layer's blend mode is no longer switched to Replace
-- Export Doctor lists the layers being combined, warns about layers that don't cover the exported frames, and can re-sync material/visibility layers
-- Behavior change: animation export now includes unmuted NLA tracks, since that's what the viewport shows. Mute reference tracks you don't want exported
-- Model export can now write a flip.prc: select the vanilla flip.prc (next to update.prc) and custom bones, FLIP meshes and left/right materials are added with the right flip axes, so the fighter mirrors properly when facing left. Swing bones are only included when "Include Swing Bones" is ticked
-- Startup popups (update available, What's New) wait until the splash screen is closed instead of opening on top of it
-- New Loop & Transition Lab panel: rates how well a loop joins up, colors the worst bones in the viewport, flags visibility and material jumps at the loop point, and can fix the ends and match tangents
-- Preview a loop repeated several times, or an A → B transition blended the way the game does it (or as a hard cut); exiting the preview restores your animation
-- Dash → Run previews switch where `game_dash` enables Dash → Run. **Read from ACMD** finds that frame in the moveset's scripts, or in the base fighter's dumped scripts when the moveset doesn't override it
-- New Aerial → Fall transition preset
-- Previews of motions with the Move flag carry the fighter's position into the next motion (and into each repeat of a loop) instead of snapping back to the origin
-- New "Split Bones / Vis" button in the Dope Sheet header: splits it into a Bones editor on top and a Visibility / Material editor below, with Align and Merge buttons. Material tracks start collapsed so Visibility stays in focus
-- Export Doctor only reports on what you're exporting: animation exports check just the exported animations (no mesh warnings), model exports no longer warn about animations, and Animation Only checks the active action
-- Open .nutexb / Replace with .nutexb: load Smash textures straight into an image (Image Editor > Image menu, the image node's sidebar, or the refresh button in Ultimate Material Data > Textures). Model export copies the original .nutexb through untouched unless you paint over it
-- Textures imported with a model are copied through untouched on export too, so re-exporting a model no longer re-compresses every texture (much faster, and no quality loss). Changing an image's color space, or editing the .nutexb on disk, makes it re-encode
-- Textures you paint over are re-exported in their original format (BC1, BC3, uncompressed...) and with the same mipmaps, instead of always BC7
-- Imported and opened .nutexb textures get the color space the game actually reads them with (from the file's format), rather than one guessed from the texture's name or slot
-- Copy-through keeps working after you move or copy the project folder: the source .nutexb is also found relative to the .blend, and a file with a new timestamp but the same contents still counts as unchanged
-- .nutexb files that won't open in Blender (some mods ship files with impossible mipmap counts that the game still loads) are kept and copied through on export instead of being dropped
-- Export Doctor checks textures: images with no pixel data, sizes that aren't multiples of 4 (these can't be compressed and were silently skipped), normal and PRM maps set to sRGB, color maps set to Non-Color, and unsupported color spaces. It also says how many textures will be copied through and how many re-encoded
-- Long operations show a badge beside the cursor with the percentage, the count (e.g. 12 / 40), a progress bar and the current item. Turn it off with Show Progress Badge in the add-on preferences
-- Press Esc to stop a batch (animation export and import, Mirror All, Bulk IK, retarget bakes) after the current item. Everything already finished is kept
-- Stage Tools: Import / Export Render Folder loads a stage's whole render/ folder (light sets, reflection cube map, both SH grids, render_param.prc, color grading LUT). Export copies files you didn't change byte-for-byte
-- Stage Tools: switch between light sets (light00, light01...), add or remove sets, and edit render_param.prc values in a searchable list
-- Smash Viewport shows the stage's reflection cube map and color grading LUT, as SSBH Editor does
-- Model export is about 15% faster: it no longer profiles itself unless "Print debug timing stats" is on
-- Creating swing chains and collision shapes no longer freezes Blender for seconds while it saves their names to ParamLabels.csv
-- The add-on can be disabled and enabled again without restarting Blender
-- Model export puts your scene back as it was: hidden meshes stay hidden, Pose Position and the selection are restored, even if the export fails partway
-- Model export never leaves a mix of new and old .numshb / .numdlb / .numatb files: if one can't be made or saved, the previous set is kept and the error says why
-- Updates install the exact version the update check found, and an update that fails partway (a locked file, a full disk) leaves the add-on as it was instead of half-replaced
-- Retargeting and swing presets you edit are no longer overwritten every time Blender starts; presets you haven't touched still update with the add-on
-- The Retargeting panel warns when the separate Expy Kit add-on is also enabled, since the two conflict
-- Ctrl+Z now undoes just the last step for 72 more tools (material conversion, swing shapes and chains, helper bone constraints, visibility and material tracks, bone override lists, cancel markers, face picker matching and more) instead of also undoing the step before it
-- Meshes that share a name (like several "_VIS_O_OBJShape" pieces) keep their original order when exported, instead of being shuffled into a different order each time. Exporting the same scene twice now writes identical files
-- IK matching when importing onto an animation rig and when matching custom components is up to about 3x faster (it now uses the native IK accelerator). FK → IK matching is about 10–15% faster. Results are unchanged
-- Collada (.dae) import is back on File > Import (and drag and drop) in Blender 5.0 and newer: meshes, UVs, vertex colors, materials with textures, object transforms, and armatures with skin weights.
+
+- Plugin Updates defaults to Stable (main). Testers can opt into Development (dev) for commit-based update prompts and return to the published Stable build through Preferences.
+- Import timed material and visibility overlays from the Animation Importer's Material and Visibility Layers panel. The overlays use Blender's NLA, preserve the pose action and play only over their strip range. Browse a folder, import checked files, and mute or remove each overlay independently.
+- Animation export follows the evaluated NLA stack, including visibility, materials and camera settings. Mute reference tracks before exporting. For batch export, turn on Apply Other Layers to include the layers above the base action.
+- Animation Layers integration is opt-in under Preferences > Add-ons. It adds companion layers for materials, visibility and camera lens settings. Turning Animation Layers off preserves the keyed actions and their slots, and turning it back on carries edits made while it was off into the base layer.
+- With Animation Layers on, imports can replace the base layer or add a new layer. Importing onto an existing IK rig and switching motions both preserve the layer stack.
+- Idle poses, IK matching and bakes, Bulk IK, and component matching key the active Animation Layers layer while keeping its blend mode. Export Doctor lists the contributing layers, flags gaps in frame coverage and can resync the companion layers.
+- Loop & Transition Lab finds discontinuities in bone motion, visibility and materials. It can fix loop endpoints, match tangents and preview repeated loops or A → B transitions before restoring the original animation.
+- Transition previews include Aerial → Fall. Dash → Run can read the switch frame from ACMD, and motions with the Move flag carry their position across repeats and transitions.
+- Use Split Bones / Vis in the Dope Sheet header to edit bones above visibility and materials. The layout includes Align and Merge, with material tracks collapsed by default.
+- Animation search matches both file names and move names such as Jab. Import Selected Animations clears successful selections and leaves failures checked for retry.
+- The model browser checks Auto-import Default Eyelid when it finds a00defaulteyelid in the model's motion folder.
+- The Facial Picker opens in a Blender-owned window. Edit an existing expression from the pencil button, then save or cancel. The expression keeps its ID, and the optional thumbnail replacement is applied after capture succeeds.
+- Mirror Animation swaps left and right while preserving the character's facing and direction of travel. It handles tilted bones, asymmetric rigs, IK targets and keyed pole angles while preserving the face rig and the curves' handles, modifiers, extrapolation and mute state. This workflow replaces the separate Smash Y Anim Flip option.
+- Model Tools can mirror custom left/right vertex groups. Action reassignment preserves the selected keyed slot.
+- Animation imports suspend Floor Contact during IK matching. Mirroring floor calibration copies the offset to an existing opposite limb, and IK Tools creates plain controls while Create Animation Rig and Add IK apply rig widgets.
+- Leg Pull sliders draw each knee toward its KneeIK control while leg Stretch and Chain are on. On rigs with H_Exo_ bones, bake-and-remove tools can also key the helper-constraint pose and mute those constraints afterward.
+- Selecting a rig control preserves the current tool and orientation by default. Use Auto-Switch Tool for Rig Controls in Add-on Preferences to enable automatic switching.
+- Open .nutexb and Replace with .nutexb load Smash textures directly in Blender. Imports use the texture's color space, and export copies unedited files through unchanged, including game textures Blender cannot decode. Painted textures retain their original format and mipmaps when re-encoded.
+- Texture copy-through can locate sources relative to the .blend after a project moves and recognizes unchanged contents even when timestamps differ. Export Doctor flags texture format, dimension and color-space problems and shows which textures will be copied or re-encoded.
+- Resize Textures replaces Optimize Textures and adds 2× and 4× upscaling. On Windows, color textures can use Real-ESRGAN while data maps and alpha retain their separate processing.
+- Pasting images through Add > Image > From Clipboard preserves transparency on Windows, including semi-transparent pixels.
+- Collada import on Blender 5.x includes the meshes from BrawlBox exports. The Brawlbox Model importer is available alongside Collada when the BrawlBox add-on is enabled.
+- Model export can write flip.prc alongside update.prc in the matching fighter motion folder. The selected vanilla flip.prc supplies the reference for custom bones, FLIP meshes and left/right materials. Include Swing Bones also exports the swing bones into flip.prc.
+- Model export restores selection, hidden meshes and pose position on exit. It preserves the previous mesh and material files if a replacement fails, and keeps same-named meshes in their original order.
+- Export Doctor checks only the models or actions included in the export. Animation Only checks the active action.
+- Stage Tools can import and export a stage's render folder, switch light sets and edit render_param.prc values. Export preserves untouched files, and Smash Viewport displays the stage reflection cube map and color grading LUT.
+- Enable Smash Viewport Engine Automatically is an optional preference for Blender startup and file loads. It is also available in the Misc panel.
+- Long operations show progress beside the cursor. Esc stops supported batches after the current item and keeps completed work.
+- Background bake workers use clean preferences, handle worker exit without reporting false missing clips and show the affected clip and log when a bake fails.
+- Model export skips profiling unless Print Debug Timing Stats is on. IK matching uses the native accelerator, and creating swing chains or shapes avoids repeated writes to ParamLabels.csv.
+- Updates install the exact build selected by the updater and restore the previous installation if a file replacement fails. Update and What's New prompts wait for the splash screen to close.
+- Enabling another copy disables the active copy before registering shared classes. A failed enable cleans up so the add-on can be retried, and disabling and re-enabling works in the same Blender session.
+- Retargeting and swing presets keep your edits while untouched presets update with the add-on. The Retargeting panel also flags an active copy of the separate Expy Kit add-on.
+- Undo now works one step at a time across more material, rigging, swing and animation tools.
+
+## 5.0.4 - 2026-11-17
+
+- Open Smash Toolbar from Blender's editor selector. Add commands and settings from their right-click menus, then arrange them as buttons or groups.
+- Add the Animation Importer and Idle Pose Library to Smash Toolbar. Import or apply items directly, or open a larger searchable list.
+- The Animation Importer selects the animation under the cursor on the first click after scrolling.
+- Smash Viewport removes a model as soon as its armature and child meshes are deleted.
+
+## 5.0.3 - 2026-11-17
+
+- New hand and foot IK controls follow the orientation of the hands and feet they drive. Their longer widgets make them easier to pick.
+
+## 5.0.2 - 2026-11-17
+
+- Smash Viewport refreshes the pose after bones are reparented in Edit Mode, preventing the model from twisting until the next edit.
+
+## 5.0.1 - 2026-11-17
+
+- Smash Viewport shows separate poses for copies of the same fighter, refreshes after armature edits and follows camera pans while zoomed in.
+- Facial Picker thumbnails capture Smash Viewport when active, with overlays and gizmos hidden.
+- Browse material and visibility layer animations in a folder separate from the regular Animation Importer.
+- The model export file picker includes its export options again. Export also restores hidden facial meshes after it finishes.
+- Mesh Data properties, including vertex groups and shape keys, are available while Smash Viewport is active.
+
+## 5.0.0 - 2026-11-16
+
+- Smash Viewport supports Vulkan playback with improved GPU readback, color and transparency. Playback updates reuse visibility data and reduce repeated bone uploads.
+- Locked orthographic views stay aligned with the model while you animate or zoom. Moved meshes follow the armature, deleted meshes disappear from the preview, and material animation affects the intended material.
+- Solid shading in Texture color mode previews Smash textures, animated materials, eye motion and facial visibility. Playback reuses material lookups and skips unchanged preview updates.
+- Import material and visibility tracks from a .nuanmb as an overlay on the current animation. Eye-look keys are included when exporting from NLA tweak mode.
+- The Facial Picker can sort expressions by move, name or side. Whole-face expressions replace each other, and individual parts such as the mouth and eyes can be combined.
+- The Windows Facial Picker opens above Blender. Its Update Controlled Expressions workflow edits a saved expression in place and can optionally replace its thumbnail.
+- GIF capture offers 24, 30 and 60 FPS. Profile Playback and Find Slow Animation Parts help identify costly animation updates.
+- Linked collection presets preserve imported materials. Mirroring bones selects the new counterparts, and IK matching on helper-bone rigs and swing.prc export run faster.
+
+## 4.9.10 - 2026-11-14
+
+- Use the Animation Importer to pair forward, back, up and down throw and thrown animations from the attacker's motion folder.
+- Link the victim to the attacker's Throw bone to preview the pair in Blender. Export uses the victim's authored motion.
 
 ## 4.8.0 - 2026-09-23
 - Drag and drop Smash files onto the 3D Viewport or Outliner to import them: model files, animations (.nuanmb/.rawanim), swing.prc, stage lighting and .shpcanim. A single drop can mix types, and animations and swing.prc go onto the model that was just imported. Also under File > Import > Smash Ultimate

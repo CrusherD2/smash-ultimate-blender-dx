@@ -20,18 +20,18 @@ assert result=={'FINISHED'},message
 curves=importlib.import_module(MODULE+'.source.anim.fcurve_compat')
 action=obj.animation_data.action
 assert not any('LegC' in fc.data_path or 'ClavicleC' in fc.data_path for fc in curves.get_all_action_fcurves(action))
-# A deliberately stale imported cache must never replace a changed idle pose.
+# A deliberately stale imported cache must never replace a changed idle pose:
+# the mirror works from the live keys.
 flip.store_smash_pose_cache(action, {'1': {'Trans': {'translation':[99,99,99], 'rotation':[0,0,0,1], 'scale':[1,1,1]}}})
-live=flip.smash_pose_data_from_armature(obj)
-expected=flip.mirror_smash_pose_data(live)
-flip.apply_smash_node_to_bone(obj.pose.bones['Trans'],expected['Trans'])
+custom=importlib.import_module(MODULE+'.source.extras.mirror_custom_bones')
+scene.frame_set(1)
 bpy.context.view_layer.update()
-wanted=obj.pose.bones['Trans'].matrix.copy()
+wanted=custom.mirrored_basis(obj,'Trans','Trans',obj.pose.bones['Trans'].matrix_basis.copy())
 scene.frame_set(2)
 scene.frame_set(1)
-mirror.mirror_action_smash_y(action,context=bpy.context,only_active_frame=True,include_fingers=True)
+assert mirror.apply_mirror_to_action(bpy.context,obj,action,'Y',only_active_frame=True,include_fingers=True)
 bpy.context.view_layer.update()
-actual=obj.pose.bones['Trans'].matrix
+actual=obj.pose.bones['Trans'].matrix_basis
 assert max(abs(actual[i][j]-wanted[i][j]) for i in range(4) for j in range(4))<1e-5
 # There is no opt-out any more: re-applying still leaves the fixed bones alone.
 assert not hasattr(ssp,'idle_pose_exclude_fixed_bones')

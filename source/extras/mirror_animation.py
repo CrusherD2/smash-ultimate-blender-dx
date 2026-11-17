@@ -7,37 +7,23 @@ import mathutils
 from ..anim.fcurve_compat import get_fcurves, get_all_action_fcurves, new_fcurve, find_fcurve, remove_fcurve, collect_actions_for_armatures
 from ..blender_compat import is_armature_bone_selected, is_pose_bone_selected, assign_action
 from .anim_flip import (
-    collect_excluded_bone_names,
     collect_unchecked_custom_mirror_bones,
     create_mirror_map,
     extract_bone_name_from_path,
     find_custom_mirror_bones,
-    mirrors_in_rest_space,
-    keyframe_pose_bones,
-    load_smash_pose_cache,
-    mirror_evaluated_pose,
     should_exclude_bone_from_mirroring,
-    smash_pose_data_from_armature,
-    smash_pose_data_from_cache,
 )
 
 # Set up logging
 logger = logging.getLogger(__name__)
 
-# Extra axes kept for the operator UI. Y uses the same fcurve mirror path as X/Z.
+# Fixed channel negation for the X and Z axes. Y is the left / right mirror
+# in mirror_custom_bones, which works from each bone's rest axes.
 NEGATE_DATA_PATH_XAXIS = (
     ('location', 0),
     ('rotation_quaternion', 2),
     ('rotation_quaternion', 3),
     ('rotation_euler', 2),
-    ('rotation_euler', 1),
-)
-
-NEGATE_DATA_PATH_YAXIS = (
-    ('location', 2),
-    ('rotation_quaternion', 1),
-    ('rotation_quaternion', 2),
-    ('rotation_euler', 0),
     ('rotation_euler', 1),
 )
 
@@ -150,41 +136,6 @@ def _action_bone_names(act):
     return names
 
 
-def _idle_library_pose_data(context, act):
-    """Reuse stored Idle Pose nuanmb data when the action has no import cache."""
-    import json
-    action_name = act.name if act else ""
-    candidates = []
-    ssp = getattr(context.scene, "sub_scene_properties", None)
-    if ssp is not None:
-        for pose in getattr(ssp, "idle_pose_list", []):
-            if pose.data and pose.name and pose.name in action_name:
-                candidates.append(pose.data)
-    if "idle_pose_data" in context.scene:
-        candidates.append(context.scene["idle_pose_data"])
-    for data in candidates:
-        try:
-            parsed = json.loads(data)
-        except (TypeError, ValueError):
-            continue
-        if isinstance(parsed, dict) and parsed:
-            return parsed
-    return None
-
-
-def _should_use_smash_y_mirror(act, context, selected_bones_only, prefer_smash_y):
-    """Use Smash pose flip for Y when requested and doing a full-body mirror."""
-    return prefer_smash_y and not selected_bones_only
-
-
-def _mirror_y_axis(action, use_smash_y, smash_y_kwargs, fcurve_kwargs):
-    if use_smash_y:
-        mirror_action_smash_y(action, **smash_y_kwargs)
-        return True
-    mirror_action(action, axis='Y', **fcurve_kwargs)
-    return False
-
-
 def get_armature_actions(armature_object):
     """Return pose actions for this armature, excluding SAP/_old backups and
     actions that only play on upper Animation Layers (offsets, not poses)."""
@@ -211,6 +162,26 @@ def _apply_hip_180_for_mirror_axis(armature, axis, only_active_frame, current_fr
         rotate_hip_180(armature, 'Z', only_active_frame=only_active_frame, current_frame=current_frame)
 
 
+def mirror_action_lr(act, context, *, selected_bones_only=False, only_active_frame=False,
+                     include_fingers=False, selected_bone_names=None):
+    """Left / right mirror (the Y axis): swap each side's motion onto the
+    other across the rest symmetry plane, keeping Trans's direction of travel
+    and the way the character faces."""
+    armature = context.active_object if context else None
+    if armature is None or armature.type != 'ARMATURE':
+        print("Left / right mirror requires an active armature")
+        return 0
+    from .mirror_custom_bones import mirror_action_lr as mirror_lr
+    ssp = getattr(context.scene, 'sub_scene_properties', None)
+    return mirror_lr(
+        context, armature, act,
+        in_place=set(selected_bone_names or ()) if selected_bones_only else None,
+        frame=context.scene.frame_current if only_active_frame else None,
+        include_fingers=include_fingers,
+        custom_items=getattr(ssp, 'mirror_custom_bones', None),
+    )
+
+
 def apply_mirror_to_action(
     context,
     armature,
@@ -222,14 +193,13 @@ def apply_mirror_to_action(
     only_active_frame=False,
     mirror_space='LOCAL',
     include_fingers=False,
-    smash_y_anim_flip=False,
     selected_bone_names=None,
 ):
-    """Mirror one action on an armature. Returns (success, used_smash_y)."""
+    """Mirror one action on an armature. Returns whether anything was mirrored."""
     if axis == 'O':
-        return False, False
+        return False
     if not action or not get_all_action_fcurves(action):
-        return False, False
+        return False
 
     current_frame = context.scene.frame_current if only_active_frame else None
     captured_bones = set(selected_bone_names or [])
@@ -237,176 +207,26 @@ def apply_mirror_to_action(
         if not captured_bones:
             captured_bones = _selected_pose_bone_names(context)
         if not captured_bones:
-            return False, False
+            return False
 
-    smash_y_kwargs = dict(
+    lr_kwargs = dict(
         selected_bones_only=selected_bones_only,
         context=context,
         only_active_frame=only_active_frame,
         include_fingers=include_fingers,
         selected_bone_names=captured_bones if selected_bones_only else None,
     )
-    fcurve_kwargs = dict(
-        selected_bones_only=selected_bones_only,
-        context=context,
-        only_active_frame=only_active_frame,
-        mirror_space=mirror_space,
-        include_fingers=include_fingers,
-        selected_bone_names=captured_bones if selected_bones_only else None,
-    )
-    use_smash_y = _should_use_smash_y_mirror(
-        action, context, selected_bones_only, smash_y_anim_flip
-    )
-    used_smash_y = False
-
-    if axis == 'Y':
-        used_smash_y = _mirror_y_axis(action, use_smash_y, smash_y_kwargs, fcurve_kwargs)
-    elif axis in ('X', 'Z'):
-        mirror_action(action, axis=axis, **fcurve_kwargs)
-    elif axis == 'XY':
-        mirror_action(action, axis='X', **fcurve_kwargs)
-        used_smash_y = _mirror_y_axis(action, use_smash_y, smash_y_kwargs, fcurve_kwargs)
-    elif axis == 'XZ':
-        mirror_action(action, axis='X', **fcurve_kwargs)
-        mirror_action(action, axis='Z', **fcurve_kwargs)
-    elif axis == 'YZ':
-        used_smash_y = _mirror_y_axis(action, use_smash_y, smash_y_kwargs, fcurve_kwargs)
-        mirror_action(action, axis='Z', **fcurve_kwargs)
-    elif axis == 'XYZ':
-        mirror_action(action, axis='X', **fcurve_kwargs)
-        used_smash_y = _mirror_y_axis(action, use_smash_y, smash_y_kwargs, fcurve_kwargs)
-        mirror_action(action, axis='Z', **fcurve_kwargs)
+    fcurve_kwargs = dict(lr_kwargs, mirror_space=mirror_space)
+    for part in axis:
+        if part == 'Y':
+            mirror_action_lr(action, **lr_kwargs)
+        else:
+            mirror_action(action, axis=part, **fcurve_kwargs)
 
     if rotate_180:
         _apply_hip_180_for_mirror_axis(armature, axis, only_active_frame, current_frame)
 
-    return True, used_smash_y
-
-
-def _frames_for_action(act, only_active_frame, scene, selected_bone_names=None):
-    if only_active_frame:
-        return [scene.frame_current]
-
-    if selected_bone_names:
-        frames = sorted({
-            int(round(keyframe.co[0]))
-            for fcurve in get_fcurves(act)
-            if extract_bone_name_from_path(fcurve.data_path) in selected_bone_names
-            for keyframe in fcurve.keyframe_points
-        })
-        if frames:
-            return frames
-
-    frames = sorted({
-        int(round(keyframe.co[0]))
-        for fcurve in get_fcurves(act)
-        for keyframe in fcurve.keyframe_points
-    })
-    return frames or [scene.frame_current]
-
-
-def mirror_action_smash_y(
-    act,
-    selected_bones_only=False,
-    context=None,
-    only_active_frame=False,
-    include_fingers=False,
-    selected_bone_names=None,
-):
-    """
-    Y-axis Smash Ultimate mirror: same Studio SB flip + importer as Idle Pose
-    Library Mirrored. Samples the current evaluated animation, including edits.
-    """
-    if not context or not context.active_object or context.active_object.type != 'ARMATURE':
-        print("Smash Y mirror requires an active armature")
-        return
-
-    armature = context.active_object
-    excluded_bones = collect_excluded_bone_names(armature, include_fingers=include_fingers)
-    # Swing bones and IK controls are skipped by anim_flip, but they still
-    # have to move to the other side with the body unless unchecked.
-    custom_excluded = {name for name in excluded_bones if not mirrors_in_rest_space(name)}
-    ssp = getattr(context.scene, 'sub_scene_properties', None)
-    if ssp is not None:
-        unchecked = collect_unchecked_custom_mirror_bones(
-            armature, getattr(ssp, 'mirror_custom_bones', [])
-        )
-        excluded_bones |= unchecked
-        custom_excluded |= unchecked
-    source_bones = None
-    target_bones = None
-    in_place = False
-    if selected_bones_only:
-        selected_bones = set(selected_bone_names or [])
-        if not selected_bones and context is not None:
-            selected_bones = _selected_pose_bone_names(context)
-        if not selected_bones:
-            print("Warning: No bones selected for 'Selected Bones Only' mode")
-            return
-        source_bones = selected_bones
-        target_bones = selected_bones
-        in_place = True
-        excluded_bones -= source_bones
-        custom_excluded -= source_bones
-
-    scene = context.scene
-    bone_filter = source_bones
-    if bone_filter is None:
-        animated_bones = _action_bone_names(act)
-        bone_filter = animated_bones or None
-
-    frames = _frames_for_action(
-        act,
-        only_active_frame,
-        scene,
-        selected_bone_names=source_bones,
-    )
-
-    # Snapshot every source frame before inserting keys. Otherwise a new key on
-    # the opposite side changes the source interpolation of later frames.
-    from .mirror_custom_bones import (
-        custom_mirror_names, custom_mirror_sources, snapshot_custom_sources, mirrored_custom_pose,
-        key_custom_pose, control_mirror_map, mirror_pole_angles, MirrorSpace,
-    )
-    custom_names = custom_mirror_names(armature) - custom_excluded
-    custom_map = control_mirror_map(armature)
-    if source_bones is not None:
-        custom_names &= set(source_bones)
-    elif bone_filter is not None:
-        custom_names = custom_mirror_sources(custom_names, bone_filter, custom_map, armature)
-    original_frame = scene.frame_current
-    snapshots = []
-    try:
-        for frame in frames:
-            scene.frame_set(frame)
-            context.view_layer.update()
-            live = smash_pose_data_from_armature(armature, bone_filter=bone_filter)
-            pose_data = live
-            custom_pose = snapshot_custom_sources(armature, custom_names)
-            pose_data = {name: data for name, data in pose_data.items() if name not in custom_names}
-            snapshots.append((frame, pose_data, custom_pose))
-        space = MirrorSpace(armature)
-        for frame, pose_data, custom_pose in snapshots:
-            scene.frame_set(frame)
-            context.view_layer.update()
-            applied = mirror_evaluated_pose(
-                armature,
-                excluded_bones=excluded_bones,
-                target_bones=target_bones,
-                source_bones=source_bones,
-                pose_data=pose_data,
-                bone_filter=bone_filter,
-                in_place=in_place,
-            )
-            keyframe_pose_bones(applied, frame)
-            # Custom bones follow their parents' actual mirrored pose.
-            scene.frame_set(frame)
-            key_custom_pose(armature, mirrored_custom_pose(
-                space, custom_pose, custom_map, in_place, custom_excluded), frame)
-        mirror_pole_angles(armature, act, custom_names, custom_map, in_place=in_place,
-                           frame=scene.frame_current if only_active_frame else None)
-    finally:
-        scene.frame_set(original_frame)
+    return True
 
 
 def mirror_action(
@@ -474,46 +294,10 @@ def mirror_action(
 
     if axis == 'X':
         negate_data_path_tuples = NEGATE_DATA_PATH_XAXIS
-    elif axis == 'Y':
-        negate_data_path_tuples = NEGATE_DATA_PATH_YAXIS
     elif axis == 'Z':
         negate_data_path_tuples = NEGATE_DATA_PATH_ZAXIS
     else:
         raise ValueError(f"Unsupported {axis=}")
-
-    # Fixed channel negation only matches Smash bone axes. Extra bones have
-    # arbitrary rest orientations, so the L/R (Y) mirror handles them in rest
-    # space instead and leaves their fcurves out of the channel pass.
-    custom_names = set()
-    if axis == 'Y' and armature is not None and context is not None:
-        from .mirror_custom_bones import custom_mirror_names, custom_mirror_sources, control_mirror_map
-        custom_skip_all = {
-            name for name in custom_mirror_names(armature)
-            if name not in selected_only_set and (
-                (should_exclude_bone_from_mirroring(name, armature, include_fingers)
-                 and not mirrors_in_rest_space(name))
-                or name in custom_skip
-            )
-        }
-        candidates = custom_mirror_names(armature) - custom_skip_all
-        if selected_bones_only:
-            custom_names = candidates & selected_only_set
-            custom_map = {}
-        else:
-            custom_map = control_mirror_map(armature)
-            if current_frame is not None:
-                animated = {
-                    extract_bone_name_from_path(fc.data_path)
-                    for fc in get_fcurves(act)
-                    if any(abs(kf.co[0] - current_frame) < 0.001 for kf in fc.keyframe_points)
-                }
-            else:
-                animated = _action_bone_names(act)
-            custom_names = custom_mirror_sources(candidates, animated, custom_map, armature)
-    if custom_names:
-        from .mirror_custom_bones import snapshot_custom_frames
-        custom_snapshots = snapshot_custom_frames(context, armature, custom_names, _frames_for_action(
-            act, current_frame is not None, context.scene, selected_bone_names=custom_names))
 
     if only_active_frame and current_frame is not None:
         # Frame-specific mirroring: only affect keyframes at current frame
@@ -527,9 +311,6 @@ def mirror_action(
             
             bone_name = extract_bone_name_from_path(path)
             
-            if bone_name in custom_names:
-                continue
-
             # Check if this bone should be excluded from mirroring
             if bone_name and bone_name not in selected_only_set and (
                 should_exclude_bone_from_mirroring(bone_name, armature, include_fingers)
@@ -612,9 +393,6 @@ def mirror_action(
             
             bone_name = extract_bone_name_from_path(path)
             
-            if bone_name in custom_names:
-                continue
-
             # Check if this bone should be excluded from mirroring
             if bone_name and bone_name not in selected_only_set and (
                 should_exclude_bone_from_mirroring(bone_name, armature, include_fingers)
@@ -690,17 +468,6 @@ def mirror_action(
                 kf.handle_left = (left_x, left_y)
                 kf.handle_right = (right_x, right_y)
                 kf.interpolation = interpolation
-
-    if custom_names:
-        from .mirror_custom_bones import mirror_custom_frames, mirror_pole_angles, rest_reflection
-        # The channel flip reflects the body across its rest symmetry plane.
-        mirror_custom_frames(
-            context, armature, custom_snapshots, custom_map,
-            in_place=selected_bones_only, excluded=custom_skip_all,
-            pose_reflection=rest_reflection(armature),
-        )
-        mirror_pole_angles(armature, act, custom_names - custom_skip_all, custom_map,
-                           in_place=selected_bones_only, frame=current_frame)
 
 
 #########################################################################################
@@ -833,7 +600,7 @@ class SUB_OT_mirror_action(Operator):
         default='Y',
         items = (
             ('X', 'X', "X axis"),
-            ('Y', 'Y', "Y axis"),
+            ('Y', 'Y', "Left / right: swap each side's motion onto the other, keeping the direction the character faces"),
             ('Z', 'Z', "Z axis"),
             ('XY', 'XY', "Both XY axes"),
             ('XZ', 'XZ', "Both XZ axes"),
@@ -845,7 +612,7 @@ class SUB_OT_mirror_action(Operator):
 
     rotate_180 : BoolProperty(
         name="180 Rotate",
-        description="Rotate hip bone 180 degrees on selected axis after mirroring. Leave off to match Idle Pose Library Mirrored.",
+        description="Rotate hip bone 180 degrees on selected axis after mirroring",
         default=False
     )
 
@@ -863,14 +630,8 @@ class SUB_OT_mirror_action(Operator):
 
     include_fingers : BoolProperty(
         name="Include Fingers",
-        description="Include finger bones (FingerL11, FingerR23, etc.) in the mirroring process. Off matches Idle Pose Library Mirrored.",
+        description="Include finger bones (FingerL11, FingerR23, etc.) in the mirroring process",
         default=False
-    )
-
-    smash_y_anim_flip : BoolProperty(
-        name="Smash Y Anim Flip",
-        description="Use Studio SB anim_flip for Y-axis (matches Idle Pose Library Mirrored). Off uses fcurve mirroring like X/Z",
-        default=False,
     )
 
     selected_bone_names: bpy.props.StringProperty(
@@ -902,9 +663,6 @@ class SUB_OT_mirror_action(Operator):
             )
         else:
             self.selected_bone_names = ""
-        ssp = getattr(context.scene, "sub_scene_properties", None)
-        if ssp is not None:
-            self.smash_y_anim_flip = ssp.mirror_smash_y_anim_flip
         return context.window_manager.invoke_props_dialog(self)
 
     def draw(self, context):
@@ -914,10 +672,6 @@ class SUB_OT_mirror_action(Operator):
         layout.prop(self, "selected_bones_only")
         layout.prop(self, "only_active_frame")
         layout.prop(self, "include_fingers")
-        if self.axis in ('Y', 'XY', 'YZ', 'XYZ'):
-            layout.prop(self, "smash_y_anim_flip")
-            if self.selected_bones_only and self.smash_y_anim_flip:
-                layout.label(text="Selected bones always use fcurve Y mirror", icon='INFO')
 
         if self.selected_bones_only:
             selected = self._parse_bone_names(self.selected_bone_names)
@@ -940,8 +694,6 @@ class SUB_OT_mirror_action(Operator):
 
         armature = context.active_object
         ssp = context.scene.sub_scene_properties
-        ssp.mirror_smash_y_anim_flip = self.smash_y_anim_flip
-
         captured_bones = self._parse_bone_names(self.selected_bone_names)
         if self.selected_bones_only and armature.type == 'ARMATURE':
             selected_bones = captured_bones or _selected_pose_bone_names(context)
@@ -951,7 +703,7 @@ class SUB_OT_mirror_action(Operator):
             captured_bones = selected_bones
 
         action = armature.animation_data.action
-        success, used_smash_y = apply_mirror_to_action(
+        success = apply_mirror_to_action(
             context,
             armature,
             action,
@@ -961,17 +713,13 @@ class SUB_OT_mirror_action(Operator):
             only_active_frame=self.only_active_frame,
             mirror_space=ssp.mirror_space,
             include_fingers=self.include_fingers,
-            smash_y_anim_flip=self.smash_y_anim_flip,
             selected_bone_names=captured_bones if self.selected_bones_only else None,
         )
         if not success:
             self.report({"ERROR"}, "No Keyframes")
             return {'CANCELLED'}
 
-        if used_smash_y:
-            message = f"Action mirrored on {self.axis}-axis using Smash anim_flip."
-        else:
-            message = f"Action mirrored on {self.axis}-axis using {ssp.mirror_space.lower()} space!"
+        message = f"Action mirrored on {self.axis}-axis."
         if self.rotate_180:
             message += f" Hip rotated 180° on {self.axis}-axis."
         self.report({"INFO"}, message)
@@ -991,7 +739,7 @@ class SUB_OT_mirror_all_actions(Operator):
         default='Y',
         items = (
             ('X', 'X', "X axis"),
-            ('Y', 'Y', "Y axis"),
+            ('Y', 'Y', "Left / right: swap each side's motion onto the other, keeping the direction the character faces"),
             ('Z', 'Z', "Z axis"),
             ('XY', 'XY', "Both XY axes"),
             ('XZ', 'XZ', "Both XZ axes"),
@@ -1024,12 +772,6 @@ class SUB_OT_mirror_all_actions(Operator):
         default=False
     )
 
-    smash_y_anim_flip : BoolProperty(
-        name="Smash Y Anim Flip",
-        description="Use Studio SB anim_flip for Y-axis on standard Smash rigs",
-        default=False,
-    )
-
     selected_bone_names: bpy.props.StringProperty(
         name="Selected Bone Names",
         description="Pose bones captured when the operator was invoked",
@@ -1049,9 +791,6 @@ class SUB_OT_mirror_all_actions(Operator):
             )
         else:
             self.selected_bone_names = ""
-        ssp = getattr(context.scene, "sub_scene_properties", None)
-        if ssp is not None:
-            self.smash_y_anim_flip = ssp.mirror_smash_y_anim_flip
         return context.window_manager.invoke_props_dialog(self)
 
     def draw(self, context):
@@ -1063,10 +802,6 @@ class SUB_OT_mirror_all_actions(Operator):
         layout.prop(self, "selected_bones_only")
         layout.prop(self, "only_active_frame")
         layout.prop(self, "include_fingers")
-        if self.axis in ('Y', 'XY', 'YZ', 'XYZ'):
-            layout.prop(self, "smash_y_anim_flip")
-            if self.selected_bones_only and self.smash_y_anim_flip:
-                layout.label(text="Selected bones always use fcurve Y mirror", icon='INFO')
         if self.selected_bones_only:
             selected = SUB_OT_mirror_action._parse_bone_names(self.selected_bone_names)
             if selected:
@@ -1096,8 +831,6 @@ class SUB_OT_mirror_all_actions(Operator):
                 return {'CANCELLED'}
             captured_bones = selected_bones
 
-        ssp.mirror_smash_y_anim_flip = self.smash_y_anim_flip
-
         if not armature.animation_data:
             armature.animation_data_create()
 
@@ -1122,7 +855,7 @@ class SUB_OT_mirror_all_actions(Operator):
                     break
                 badge.update(action_index, action.name)
                 assign_action(armature.animation_data, action)
-                success, _used_smash_y = apply_mirror_to_action(
+                success = apply_mirror_to_action(
                     context,
                     armature,
                     action,
@@ -1132,8 +865,7 @@ class SUB_OT_mirror_all_actions(Operator):
                     only_active_frame=self.only_active_frame,
                     mirror_space=ssp.mirror_space,
                     include_fingers=self.include_fingers,
-                    smash_y_anim_flip=self.smash_y_anim_flip,
-                    selected_bone_names=captured_bones if self.selected_bones_only else None,
+                            selected_bone_names=captured_bones if self.selected_bones_only else None,
                 )
                 if success:
                     processed += 1

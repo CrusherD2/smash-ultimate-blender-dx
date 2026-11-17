@@ -10,6 +10,7 @@ fixture = Path(__file__).with_name('test_addon_registration_blender.py')
 exec(compile(fixture.read_text().split('addon_utils.disable(MODULE')[0], str(fixture), 'exec'))
 collada = importlib.import_module(MODULE + '.source.collada_import')
 
+import math
 import sys
 import types
 
@@ -94,18 +95,12 @@ def unregister():
 """, 'fake_brawlbox_addon', 'exec'), brawlbox.__dict__)
 brawlbox.register()
 
-# Drawing the menu hides only BrawlBox's .dae entry; its .anim entry stays.
+# BrawlBox's .dae importer works differently from this one, so both stay
+# available: in File > Import and as drop handlers.
 drawn = drawn_import_operators()
-assert 'brawlbox.anim_import' in drawn and 'import_scene.collada' in drawn, drawn
-assert 'brawlbox.collada_import' not in drawn, drawn
-assert drawn_import_operators() == drawn, 'hiding is idempotent'
-assert brawlbox.OBJECT_FH_brawlbox_collada_import.poll_drop(bpy.context) is False
-# BrawlBox can still unregister itself cleanly.
+assert {'brawlbox.anim_import', 'brawlbox.collada_import', 'import_scene.collada'} <= set(drawn), drawn
+assert brawlbox.OBJECT_FH_brawlbox_collada_import.poll_drop(bpy.context) is True
 brawlbox.unregister()
-assert not any(getattr(f, 'draw_func', f) is brawlbox.menu_func_import
-               for f in bpy.types.TOPBAR_MT_file_import._dyn_ui_initialize())
-brawlbox.register()
-collada.hide_brawlbox_collada()
 assert 'brawlbox.collada_import' not in drawn_import_operators()
 
 
@@ -237,9 +232,29 @@ with tempfile.TemporaryDirectory() as folder:
     assert close(bpy.data.objects['Rig'].data.bones['Top'].head_local, (0, 0, 0.02))
     assert close(bpy.data.objects['Body'].data.vertices[4].co, (0, 0, 0.03))
 
-# Disabling this add-on gives BrawlBox its .dae importer back.
+    # BrawlBox exports give each mesh node the same id as its geometry.
+    brawl = path.with_name('brawl.dae')
+    brawl.write_text(DAE.replace('id="geo"', 'id="body"').replace('#geo', '#body')
+                     .replace('id="BodyNode"', 'id="body"'), encoding='utf-8')
+    clear()
+    assert bpy.ops.import_scene.collada(filepath=str(brawl)) == {'FINISHED'}
+    assert len(bpy.data.objects['Body'].data.vertices) == 5
+
+    # Stand-in for Blender's removed wm.collada_import, which BrawlBox calls:
+    # data stays in file space, the up axis goes on the top-level objects and
+    # import_units sets the scene's unit instead of scaling.
+    clear()
+    assert bpy.ops.wm.collada_import(filepath=str(brawl), find_chains=False, import_units=True) == {'FINISHED'}
+    armature = bpy.data.objects['Rig']
+    assert close(armature.matrix_world.to_euler(), (math.pi / 2, 0, 0))
+    assert close(armature.data.bones['Top'].head_local, (0, 2, 0))
+    assert bpy.data.objects['Body'].parent == armature
+    assert close(bpy.data.objects['Body'].data.vertices[4].co, (0, 3, 0))
+    assert set(bpy.context.selected_objects) == {armature, bpy.data.objects['Body']}
+    assert abs(bpy.context.scene.unit_settings.scale_length - 0.01) < 1e-6
+    bpy.context.scene.unit_settings.scale_length = 1.0
+
 addon_utils.disable(MODULE)
-assert 'brawlbox.collada_import' in drawn_import_operators()
-assert brawlbox.OBJECT_FH_brawlbox_collada_import.poll_drop(bpy.context) is True
-brawlbox.unregister()
+assert 'import_scene.collada' not in drawn_import_operators()
+assert not hasattr(bpy.types, 'WM_OT_collada_import')
 print('collada import test passed')

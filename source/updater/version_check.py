@@ -1,38 +1,4 @@
-"""
-Smash Ultimate Blender Auto-Updater System
-
-This module provides a comprehensive auto-updater for the Smash Ultimate Blender plugin.
-It directly monitors the animation-workflow branch for code changes and updates automatically.
-
-1. Branch Monitoring: Checks the GitHub repository for new commits on animation-workflow branch
-2. One-Click Update: Single button downloads, installs, and restarts automatically
-3. Safe Installation: Extracts and installs the update, backing up the current version
-4. Auto-Restart: Restarts Blender automatically to complete the update process
-
-Features:
-- Monitors commits directly on animation-workflow branch (no releases needed)
-- Automatic detection of new code pushes
-- Progress tracking during downloads
-- Automatic backup creation before installation
-- Smart binary dependency handling (handles locked .pyd/.so files)
-- Graceful error handling and recovery
-- Cross-platform restart functionality
-
-Repository: https://github.com/CrusherD2/smash-ultimate-blender
-Branch: animation-workflow (monitors this branch for code changes)
-
-The system operates through a state machine with the following states:
-- idle: Ready for operations
-- checking: Checking for updates
-- downloading: Downloading update file
-- installing: Installing update and preparing restart
-
-Usage:
-The updater automatically checks for new commits when the plugin loads.
-If new code is available, a panel will appear in the 3D viewport sidebar
-under the "Ultimate" category with a single "Download & Install Update" button
-that handles the entire update process automatically.
-"""
+"""Check the selected update channel and install the exact commit offered."""
 
 import re
 import requests
@@ -69,10 +35,43 @@ REMOTE_BLENDER_REQUIREMENT: tuple = None
 UPDATE_BLENDER_COMPATIBLE: bool = True
 # CHANGELOG.md sections between the installed and the available version.
 PENDING_CHANGELOG_SECTIONS: list = []
+UPDATE_CHANNEL: str = None
+UPDATE_CHECK_ERROR: bool = False
+RETURNING_TO_STABLE: bool = False
 
-REPO = "CrusherD2/smash-ultimate-blender"
-BRANCH = "animation-workflow"
-CHANGELOG_URL = f"https://github.com/{REPO}/blob/{BRANCH}/CHANGELOG.md"
+REPO = "joobert/smash-ultimate-blender"
+STABLE_CHANNEL = "main"
+DEV_CHANNEL = "dev"
+_selected_channel = None
+
+
+def selected_update_channel():
+    global _selected_channel
+    if _selected_channel is None:
+        from ..user_state import load_state
+        saved = load_state().get("update_channel")
+        _selected_channel = DEV_CHANNEL if saved == DEV_CHANNEL else STABLE_CHANNEL
+    return _selected_channel
+
+
+def select_update_channel(channel):
+    global _selected_channel
+    if channel == selected_update_channel():
+        return
+    from ..user_state import update_state
+    _selected_channel = channel
+    update_state(update_channel=channel)
+    if not bpy.app.background and UPDATE_STATUS not in {"downloading", "installing", "ready_to_restart"}:
+        start_background_check()
+    redraw_all_areas()
+
+
+def update_is_available():
+    return bool(UPDATE_AVAILABLE) and UPDATE_CHANNEL == selected_update_channel()
+
+
+def changelog_url(ref):
+    return f"https://github.com/{REPO}/blob/{ref}/CHANGELOG.md"
 
 # Matches the bl_info version tuple in an addon __init__.py.
 _BL_INFO_VERSION_RE = re.compile(
@@ -107,6 +106,23 @@ def save_current_commit_sha(sha):
             f.write(sha)
     except Exception as e:
         print(f"Smash_ultimate_blender: Error saving commit SHA: {e}")
+
+
+def installed_update_channel():
+    try:
+        channel = Path(get_addon_path(), ".current_update_channel").read_text(encoding="utf-8").strip()
+        if channel == DEV_CHANNEL:
+            return DEV_CHANNEL
+    except OSError:
+        pass
+    return STABLE_CHANNEL
+
+
+def save_installed_update_channel(channel):
+    try:
+        Path(get_addon_path(), ".current_update_channel").write_text(channel, encoding="utf-8")
+    except OSError as error:
+        print(f"Smash_ultimate_blender: Could not record installed update channel: {error}")
 
 def get_local_addon_version():
     """This install's bl_info version tuple, or None if it cannot be read."""
@@ -144,7 +160,7 @@ def parse_bl_info_versions(init_text):
     return version, blender
 
 
-def get_remote_addon_version(ref=BRANCH):
+def get_remote_addon_version(ref):
     """bl_info version tuple published at `ref`, or None if it cannot be read.
 
     Also records the remote minimum Blender version in REMOTE_BLENDER_REQUIREMENT.
@@ -181,7 +197,7 @@ def get_local_changelog_sections():
         return []
 
 
-def local_version_is_ahead(ref=BRANCH):
+def local_version_is_ahead(ref):
     """True only when this install's version is provably newer than `ref`.
 
     A local build ahead of the branch is normally unreleased work, and offering
@@ -203,7 +219,7 @@ def get_commit_message_by_sha(sha):
     if not sha:
         return None
     try:
-        response = requests.get(f"https://api.github.com/repos/CrusherD2/smash-ultimate-blender/commits/{sha}", timeout=10)
+        response = requests.get(f"https://api.github.com/repos/{REPO}/commits/{sha}", timeout=10)
         response.raise_for_status()
         commit_data = response.json()
         commit_info = commit_data.get("commit", {})
@@ -258,147 +274,88 @@ def _changelog_lines_from_commits(commits):
     return lines or ["No description available."]
 
 
-def get_commits_between(base_sha, head_sha):
-    """Return commits on animation-workflow from base_sha (exclusive) to head_sha (inclusive)."""
-    if not head_sha:
-        return []
+def get_commit_comparison(base_sha, head_sha):
     if not base_sha or base_sha == head_sha:
-        return []
-
+        return {}
     try:
         response = requests.get(
-            f"https://api.github.com/repos/CrusherD2/smash-ultimate-blender/compare/{base_sha}...{head_sha}",
-            timeout=15,
-        )
-        response.raise_for_status()
-        compare_data = response.json()
-        commits = compare_data.get("commits", [])
-        if commits:
-            return [_parse_commit_entry(commit) for commit in reversed(commits)]
-
-        # Fallback when compare returns no commits (e.g. shallow history edge cases)
-        head_commit = requests.get(
-            f"https://api.github.com/repos/CrusherD2/smash-ultimate-blender/commits/{head_sha}",
+            f"https://api.github.com/repos/{REPO}/compare/{base_sha}...{head_sha}",
             timeout=10,
         )
-        head_commit.raise_for_status()
-        return [_parse_commit_entry(head_commit.json())]
-    except Exception as e:
-        print(f"Smash_ultimate_blender: Error fetching commit changelog: {e}")
-        if LATEST_COMMIT_MESSAGE:
-            return [{
-                "sha": head_sha[:8] if head_sha else "unknown",
-                "message": LATEST_COMMIT_MESSAGE.splitlines()[0],
-                "full_message": LATEST_COMMIT_MESSAGE,
-                "date": (LATEST_COMMIT_DATE or "")[:10],
-                "author": "Unknown",
-            }]
-        return []
+        response.raise_for_status()
+        return response.json()
+    except Exception as error:
+        print(f"Smash_ultimate_blender: Could not compare commits: {error}")
+        return {}
 
-def check_for_newer_version():
-    """
-    Check the animation-workflow branch for a newer bl_info version.
 
-    An update is available only when the branch's version is higher than the
-    installed one. Also records the update's minimum Blender version and its
-    CHANGELOG.md notes. Blocking network I/O: call start_background_check from UI.
-    """
-    global UPDATE_STATUS, UPDATE_AVAILABLE, LATEST_COMMIT_SHA, LATEST_COMMIT_MESSAGE, LATEST_COMMIT_DATE, CURRENT_COMMIT_SHA, CURRENT_COMMIT_MESSAGE, PENDING_UPDATE_COMMITS, LOCAL_VERSION_AHEAD
-    global UPDATE_BLENDER_COMPATIBLE, PENDING_CHANGELOG_SECTIONS
-    
+def check_for_newer_version(channel=None):
+    """Check main by version and dev by commit. Background callers pass a channel snapshot."""
+    global UPDATE_STATUS, UPDATE_AVAILABLE, UPDATE_CHANNEL, UPDATE_CHECK_ERROR, RETURNING_TO_STABLE
+    global LATEST_COMMIT_SHA, LATEST_COMMIT_MESSAGE, LATEST_COMMIT_DATE, CURRENT_COMMIT_SHA
+    global CURRENT_COMMIT_MESSAGE, PENDING_UPDATE_COMMITS, PENDING_CHANGELOG_SECTIONS
+    global LOCAL_VERSION_AHEAD, UPDATE_BLENDER_COMPATIBLE, REMOTE_ADDON_VERSION, REMOTE_BLENDER_REQUIREMENT
+
+    channel = channel or selected_update_channel()
     UPDATE_STATUS = "checking"
-    
-    # Clean up old binary files from previous updates
+    UPDATE_CHANNEL = channel
+    UPDATE_AVAILABLE = UPDATE_CHECK_ERROR = RETURNING_TO_STABLE = LOCAL_VERSION_AHEAD = False
+    LATEST_COMMIT_SHA = LATEST_COMMIT_MESSAGE = LATEST_COMMIT_DATE = None
+    REMOTE_ADDON_VERSION = REMOTE_BLENDER_REQUIREMENT = None
+    UPDATE_BLENDER_COMPATIBLE = True
+    PENDING_CHANGELOG_SECTIONS = []
+    PENDING_UPDATE_COMMITS = []
     cleanup_old_binaries()
 
     try:
-        # Get the latest commit from the animation-workflow branch
-        response = requests.get("https://api.github.com/repos/CrusherD2/smash-ultimate-blender/commits/animation-workflow", timeout=10)
+        response = requests.get(f"https://api.github.com/repos/{REPO}/commits/{channel}", timeout=10)
         response.raise_for_status()
-        
         commit_data = response.json()
-        if not isinstance(commit_data, dict):
-            print(f"Smash_ultimate_blender: Unexpected commit API response format: {type(commit_data)}")
-            UPDATE_STATUS = "idle"
-            return
-            
-        # Extract commit information
-        latest_sha = commit_data.get("sha")
-        commit_info = commit_data.get("commit", {})
-        latest_message = commit_info.get("message", "No message")
-        latest_date = commit_info.get("author", {}).get("date", "Unknown date")
-        
+        latest_sha = commit_data["sha"]
         if not latest_sha:
-            print("Smash_ultimate_blender: Could not extract commit SHA from response")
-            UPDATE_STATUS = "idle"
-            return
-            
-        # Load the current commit SHA we have stored
-        current_sha = load_current_commit_sha()
-        
-        # Get current commit message if we have a SHA
-        current_message = get_commit_message_by_sha(current_sha) if current_sha else None
-        
-        # Store the information
-        LATEST_COMMIT_SHA = latest_sha
-        LATEST_COMMIT_MESSAGE = latest_message
-        LATEST_COMMIT_DATE = latest_date
-        CURRENT_COMMIT_SHA = current_sha
-        CURRENT_COMMIT_MESSAGE = current_message
-        
-        if current_sha is None:
-            # First run: remember the installed commit for later changelog comparisons.
-            save_current_commit_sha(latest_sha)
+            raise ValueError("Missing branch commit SHA")
+        head = _parse_commit_entry(commit_data)
+        LATEST_COMMIT_SHA, LATEST_COMMIT_MESSAGE, LATEST_COMMIT_DATE = latest_sha, head["full_message"], head["date"]
+        CURRENT_COMMIT_SHA = load_current_commit_sha()
+        CURRENT_COMMIT_MESSAGE = get_commit_message_by_sha(CURRENT_COMMIT_SHA)
 
-        # The version number decides whether an update exists, so pushes that
-        # do not bump bl_info['version'] never prompt users.
         LOCAL_VERSION_AHEAD = local_version_is_ahead(latest_sha)
         UPDATE_BLENDER_COMPATIBLE = blender_meets_requirement(REMOTE_BLENDER_REQUIREMENT)
-        if (
-            LOCAL_ADDON_VERSION is None
-            or REMOTE_ADDON_VERSION is None
-            or LOCAL_ADDON_VERSION >= REMOTE_ADDON_VERSION
-        ):
-            if LOCAL_ADDON_VERSION and REMOTE_ADDON_VERSION:
-                print(
-                    f"Smash_ultimate_blender: Plugin is up to date "
-                    f"(installed v{_version_text(LOCAL_ADDON_VERSION)}, "
-                    f"published v{_version_text(REMOTE_ADDON_VERSION)})"
-                )
-            PENDING_UPDATE_COMMITS = []
-            PENDING_CHANGELOG_SECTIONS = []
-            UPDATE_AVAILABLE = False
-            UPDATE_STATUS = "idle"
+        if LOCAL_ADDON_VERSION is None or REMOTE_ADDON_VERSION is None:
+            UPDATE_CHECK_ERROR = True
             return
 
-        print(
-            f"Smash_ultimate_blender: Update available: v{_version_text(LOCAL_ADDON_VERSION)} "
-            f"-> v{_version_text(REMOTE_ADDON_VERSION)}"
-        )
-        if not UPDATE_BLENDER_COMPATIBLE:
-            print(
-                f"Smash_ultimate_blender: The update requires Blender "
-                f"{_version_text(REMOTE_BLENDER_REQUIREMENT)}+; not offering it for install."
-            )
+        comparison = {}
+        if channel == STABLE_CHANNEL:
+            if installed_update_channel() == DEV_CHANNEL:
+                if CURRENT_COMMIT_SHA == latest_sha:
+                    save_installed_update_channel(STABLE_CHANNEL)
+                    return
+                RETURNING_TO_STABLE = True
+            elif REMOTE_ADDON_VERSION <= LOCAL_ADDON_VERSION:
+                return
+        else:
+            if LOCAL_VERSION_AHEAD or CURRENT_COMMIT_SHA == latest_sha:
+                return
+            comparison = get_commit_comparison(CURRENT_COMMIT_SHA, latest_sha)
+            if comparison.get("status") in {"behind", "identical"}:
+                return
+
         PENDING_CHANGELOG_SECTIONS = get_pending_changelog_sections(
             latest_sha, LOCAL_ADDON_VERSION, REMOTE_ADDON_VERSION
         )
-        # Commit notes are the fallback when CHANGELOG.md has no matching sections.
-        PENDING_UPDATE_COMMITS = (
-            [] if PENDING_CHANGELOG_SECTIONS
-            else get_commits_between(current_sha, latest_sha)
-        )
+        if not PENDING_CHANGELOG_SECTIONS:
+            if channel == STABLE_CHANNEL and not RETURNING_TO_STABLE:
+                comparison = get_commit_comparison(CURRENT_COMMIT_SHA, latest_sha)
+            PENDING_UPDATE_COMMITS = [
+                _parse_commit_entry(commit) for commit in reversed(comparison.get("commits", []))
+            ] or [head]
         UPDATE_AVAILABLE = True
-
-    except Exception as e:
-        print(f"Smash_ultimate_blender: Couldn't check for branch updates. Error: {e}")
-        if hasattr(e, 'response') and e.response is not None:
-            print(f"Smash_ultimate_blender: HTTP Status: {e.response.status_code}")
-            print(f"Smash_ultimate_blender: Response: {e.response.text}")
+    except Exception as error:
+        UPDATE_CHECK_ERROR = True
+        print(f"Smash_ultimate_blender: Could not check the {channel} channel: {error}")
+    finally:
         UPDATE_STATUS = "idle"
-        return
-    
-    UPDATE_STATUS = "idle"
 
 def _version_text(version):
     return ".".join(str(part) for part in version) if version else "?"
@@ -412,19 +369,29 @@ def start_background_check(on_done=None):
 
     `on_done` runs on the main thread (from a Blender timer) once the check ends.
     """
-    global _check_thread
+    global _check_thread, UPDATE_STATUS
     if _check_thread is not None and _check_thread.is_alive():
         return False
 
+    channel = selected_update_channel()
+    UPDATE_STATUS = "checking"
+
     def worker():
         try:
-            check_for_newer_version()
+            check_for_newer_version(channel)
         except Exception as e:
             print(f"Smash_ultimate_blender: Update check failed: {e}")
 
     def poll():
-        if _check_thread is not None and _check_thread.is_alive():
+        global _check_thread
+        if thread.is_alive():
             return 0.5
+        if _check_thread is not thread:
+            return None
+        _check_thread = None
+        if channel != selected_update_channel():
+            start_background_check(on_done)
+            return None
         redraw_all_areas()
         if on_done is not None:
             try:
@@ -433,8 +400,9 @@ def start_background_check(on_done=None):
                 print(f"Smash_ultimate_blender: Update notification failed: {e}")
         return None
 
-    _check_thread = threading.Thread(target=worker, name="sub_update_check", daemon=True)
-    _check_thread.start()
+    thread = threading.Thread(target=worker, name="sub_update_check", daemon=True)
+    _check_thread = thread
+    thread.start()
     bpy.app.timers.register(poll, first_interval=0.5, persistent=True)
     return True
 
@@ -465,7 +433,7 @@ def update_download_url(sha):
     return f"https://github.com/{REPO}/archive/{sha}.zip"
 
 
-def install_update(download_path):
+def install_update(download_path, *, commit_sha=None, channel=None):
     """Install a downloaded update; returns an error message, or None when it worked.
 
     Plain file I/O, so the download thread may call it.
@@ -475,8 +443,9 @@ def install_update(download_path):
     except InstallError as e:
         return str(e)
     print(f"Smash_ultimate_blender: Installed {installed} files, removed {removed}")
-    if LATEST_COMMIT_SHA:
-        save_current_commit_sha(LATEST_COMMIT_SHA)
+    if commit_sha and channel:
+        save_current_commit_sha(commit_sha)
+        save_installed_update_channel(channel)
     try:
         os.remove(download_path)
     except OSError:
@@ -557,31 +526,45 @@ class SUB_OP_download_update(Operator):
     _download_path = None
     _context = None
     _timer = None
+    offered_commit: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    offered_channel: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     def invoke(self, context, event):
         # Blender restarts after installing, and that restart quits without
         # prompting, so offer a save before any unsaved work is lost.
-        if bpy.data.is_dirty:
+        if update_is_available():
+            self.offered_commit = LATEST_COMMIT_SHA
+            self.offered_channel = UPDATE_CHANNEL
+        if bpy.data.is_dirty or (update_is_available() and RETURNING_TO_STABLE):
             return context.window_manager.invoke_props_dialog(
-                self, title="Unsaved Changes", confirm_text="Update Without Saving")
+                self,
+                title="Install Stable Build" if RETURNING_TO_STABLE else "Unsaved Changes",
+                confirm_text="Update Without Saving" if bpy.data.is_dirty else "Install Stable",
+            )
         return self.execute(context)
 
     def draw(self, context):
         layout = self.layout
         layout.label(text="Blender restarts after the update.", icon='ERROR')
-        layout.label(text="Unsaved changes in this file will be lost.")
-        layout.operator("wm.save_mainfile", text="Save File First", icon='FILE_TICK')
+        if RETURNING_TO_STABLE:
+            layout.label(text="The stable build replaces the installed Dev build.")
+        if bpy.data.is_dirty:
+            layout.label(text="Unsaved changes in this file will be lost.")
+            layout.operator("wm.save_mainfile", text="Save File First", icon='FILE_TICK')
 
     def execute(self, context):
         global UPDATE_STATUS, UPDATE_DOWNLOAD_PROGRESS
 
-        if not UPDATE_AVAILABLE or not LATEST_COMMIT_SHA:
+        if not update_is_available() or not LATEST_COMMIT_SHA:
             self.report({'ERROR'}, "No update available")
+            return {'CANCELLED'}
+        if self.offered_commit and (self.offered_commit, self.offered_channel) != (LATEST_COMMIT_SHA, UPDATE_CHANNEL):
+            self.report({'ERROR'}, "The offered update changed. Review the current update and try again.")
             return {'CANCELLED'}
         if not UPDATE_BLENDER_COMPATIBLE:
             self.report({'ERROR'}, f"This update requires Blender {_version_text(REMOTE_BLENDER_REQUIREMENT)} or newer")
             return {'CANCELLED'}
-        if UPDATE_STATUS in {"downloading", "installing"}:
+        if UPDATE_STATUS in {"checking", "downloading", "installing", "ready_to_restart"}:
             self.report({'WARNING'}, "An update is already in progress")
             return {'CANCELLED'}
 
@@ -611,7 +594,8 @@ class SUB_OP_download_update(Operator):
 
         # Only plain file and network I/O on this thread: the modal timer below
         # reads _stage and does everything that touches Blender.
-        url = update_download_url(LATEST_COMMIT_SHA)
+        commit_sha, channel = LATEST_COMMIT_SHA, UPDATE_CHANNEL
+        url = update_download_url(commit_sha)
         def thread_func():
             try:
                 if not download_update_with_progress(url, download_path, progress_callback):
@@ -619,7 +603,7 @@ class SUB_OP_download_update(Operator):
                     self._stage = "error"
                     return
                 self._stage = "installing"
-                error = install_update(download_path)
+                error = install_update(download_path, commit_sha=commit_sha, channel=channel)
                 if error is None:
                     self._success = True
                     self._stage = "done"
@@ -650,7 +634,7 @@ class SUB_OP_download_update(Operator):
             elif self._stage == "installing":
                 UPDATE_STATUS = "installing"
             elif self._stage == "done":
-                UPDATE_STATUS = "idle"
+                UPDATE_STATUS = "ready_to_restart"
                 wm.event_timer_remove(self._timer)
                 self.report({'INFO'}, "Update installed successfully. Restarting Blender...")
                 shutil.rmtree(os.path.dirname(self._download_path), ignore_errors=True)
@@ -787,7 +771,8 @@ class SUB_OP_view_update_changelog(Operator):
         layout = self.layout
         draw_notes(layout, pending_update_notes(), max_lines=40)
         row = layout.row()
-        row.operator("wm.url_open", text="Full Changelog Online", icon='URL').url = CHANGELOG_URL
+        ref = LATEST_COMMIT_SHA if update_is_available() else selected_update_channel()
+        row.operator("wm.url_open", text="Full Changelog Online", icon='URL').url = changelog_url(ref)
         row.template_popup_confirm("", cancel_text="Close")
 
 
@@ -798,14 +783,20 @@ class SUB_OP_check_for_updates(Operator):
     bl_description = "Check GitHub for a newer version of the plugin"
 
     def execute(self, context):
+        if UPDATE_STATUS in {"checking", "downloading", "installing", "ready_to_restart"}:
+            self.report({'INFO'}, "An update check or install is already in progress")
+            return {'CANCELLED'}
         check_for_newer_version()
         redraw_all_areas()
 
-        if UPDATE_AVAILABLE:
-            message = f"Update available: v{_version_text(REMOTE_ADDON_VERSION)}"
+        if update_is_available():
+            action = "Stable build available" if RETURNING_TO_STABLE else "Update available"
+            message = f"{action}: v{_version_text(REMOTE_ADDON_VERSION)} ({UPDATE_CHANNEL})"
             if not UPDATE_BLENDER_COMPATIBLE:
                 message += f" (requires Blender {_version_text(REMOTE_BLENDER_REQUIREMENT)}+)"
             self.report({'INFO'}, message)
+        elif UPDATE_CHECK_ERROR:
+            self.report({'WARNING'}, f"Could not check the {selected_update_channel()} channel")
         elif LOCAL_VERSION_AHEAD and LOCAL_ADDON_VERSION and REMOTE_ADDON_VERSION:
             self.report(
                 {'INFO'},

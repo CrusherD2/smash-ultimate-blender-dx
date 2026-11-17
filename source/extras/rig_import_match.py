@@ -21,13 +21,14 @@ def import_with_matching(importer, context, filepath, transforms, materials, vis
             con.mute=state
         if match:
             rig.pause_ik_fk_mute_sync(paused)
-    if match:
+    action = obj.animation_data.action if obj.animation_data else None
+    if match and not (action and action.get('sub_sparse_transform_import')):
         match_imported_animation(context,obj)
     return result
 
 
 def match_imported_animation(context,obj):
-    from . import ik_channels, finger_sliders, component_matching, component_workflow
+    from . import ik_channels, finger_sliders, component_matching, component_workflow, ik_floor_contact
     if not rig.armature_has_animation_rig(obj):
         return
     action=obj.animation_data.action if obj.animation_data else None
@@ -49,7 +50,8 @@ def match_imported_animation(context,obj):
             try:
                 for con,_ in muted:
                     con.mute=True
-                ik_channels.match(context,obj,entire=True,key=True)
+                with ik_floor_contact.suspended(context, obj):
+                    ik_channels.match(context, obj, entire=True, key=True, _batch=True)
             finally:
                 for con,state in muted:
                     con.mute=state

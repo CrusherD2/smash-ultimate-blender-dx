@@ -24,6 +24,7 @@ from .fcurve_compat import (
     collapse_material_groups, find_fcurve, new_fcurve, style_material_fcurve, style_visibility_fcurve,
 )
 from .visibility_tracks import merge_imported_visibility_nodes, visibility_name_from_mesh
+from . import data_overlay
 from .raw_anim import (
     RAW_ANIM_EXTENSION,
     import_raw_animation,
@@ -45,6 +46,11 @@ _last_anim_sync_ptr = 0
 _anim_sync_busy = False
 
 
+def animation_browser(context, overlay):
+    ssp = context.scene.sub_scene_properties
+    return ssp.data_overlay_browser if overlay else ssp
+
+
 def remember_animation_folder(ssp, folder):
     if not folder:
         return
@@ -60,6 +66,7 @@ def fill_animation_import_list(ssp, folder):
     remember_animation_folder(ssp, folder)
     ssp.animation_import_files.clear()
     ssp.animation_import_files_index = 0
+    ssp.animation_import_selection_anchor = ''
     if not folder or not os.path.isdir(folder):
         ssp.animation_import_folder_path = folder or ""
         return 0
@@ -229,13 +236,23 @@ def import_animation_file(
         except Exception:
             pass
 
+    from contextlib import nullcontext
     from ..extras import data_layers
+    from . import throw_preview
     ssp = getattr(context.scene, 'sub_scene_properties', None)
-    target = getattr(ssp, 'anim_import_layer_target', 'BASE')
-    with data_layers.layered_import(context, obj, target):
-        return _import_animation_file(context, operator, obj, filepath, include_transform,
-                                      include_material, include_visibility, first_frame,
-                                      refresh_smash_viewport)
+    layer_target = getattr(ssp, 'anim_import_layer_target', 'BASE')
+
+    def import_one(target, path):
+        is_model_anim = target.type == 'ARMATURE' and path.lower().endswith('.nuanmb')
+        link = throw_preview.without_link(context, target) if is_model_anim else nullcontext()
+        with link, data_layers.layered_import(context, target, layer_target):
+            return _import_animation_file(context, operator, target, path, include_transform,
+                                          include_material, include_visibility, first_frame,
+                                          refresh_smash_viewport)
+
+    if include_transform and obj.type == 'ARMATURE':
+        return throw_preview.import_with_pair(context, operator, obj, filepath, import_one)
+    return import_one(obj, filepath)
 
 
 def _import_animation_file(context, operator, obj, filepath, include_transform,
@@ -271,7 +288,10 @@ def _import_animation_file(context, operator, obj, filepath, include_transform,
             )
             success = True
         if success and active_limbs and (is_raw or include_transform):
-            _refresh_imported_ik(context, obj, active_limbs, preserve_controls=is_raw)
+            action = obj.animation_data.action if obj.animation_data else None
+            already_matched = not is_raw and bool(action and action.get('sub_rig_import_matched'))
+            _refresh_imported_ik(context, obj, active_limbs, preserve_controls=is_raw,
+                                 already_matched=already_matched)
         if success:
             refresh_smash_viewport()
         return success
@@ -281,9 +301,9 @@ def _import_animation_file(context, operator, obj, filepath, include_transform,
             bpy.ops.object.mode_set(mode=old_mode, toggle=False)
 
 
-def _refresh_imported_ik(context, obj, active_limbs, *, preserve_controls=False):
+def _refresh_imported_ik(context, obj, active_limbs, *, preserve_controls=False, already_matched=False):
     """Match new FK motion for enabled limbs without overwriting raw IK edits."""
-    from ..extras import create_animation_rig as rig, ik_channels, anim_layers_compat
+    from ..extras import create_animation_rig as rig, ik_channels, anim_layers_compat, ik_floor_contact
     from .fcurve_compat import get_fcurves_for_assigned_slot
 
     paths = {fc.data_path for fc in get_fcurves_for_assigned_slot(obj)} if preserve_controls else set()
@@ -298,14 +318,11 @@ def _refresh_imported_ik(context, obj, active_limbs, *, preserve_controls=False)
                 continue
             wanted.append(kind)
         if wanted:
-            # One sweep covering every eligible limb. match() walks the whole
-            # clip per call, so asking per kind sampled and solved the entire
-            # animation twice on an arms-and-legs rig. _batch additionally lets
-            # the limbs it can prove independent share depsgraph evaluations --
-            # it defaults off, so this path had been taking the slowest branch.
-            ik_channels.match(context, obj,
-                              'BOTH' if len(wanted) > 1 else wanted[0],
-                              entire=True, key=True, _batch=True)
+            if not already_matched:
+                with ik_floor_contact.suspended(context, obj):
+                    ik_channels.match(context, obj,
+                                      'BOTH' if len(wanted) > 1 else wanted[0],
+                                      entire=True, key=True, _batch=True)
             for kind in wanted:
                 rig._key_use_ik(obj, context.scene.frame_start, limbs=kind, enabled=True)
                 rig._set_ik_enabled(context, obj, True, limbs=kind)
@@ -386,9 +403,15 @@ def import_animation_paths(context, operator, filepaths, succeeded=None):
 
 
 class SUB_UL_animation_import_list(bpy.types.UIList):
+    def filter_items(self, _context, data, propname):
+        from .anim_search import list_filter
+        flags, order, _ = list_filter(self, getattr(data, propname))
+        return flags, order
+
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
-        from .selection import visible_list_indices
-        visible = ','.join(map(str, visible_list_indices(self, data.animation_import_files)))
+        from .anim_search import list_filter
+        _, _, visible = list_filter(self, data.animation_import_files)
+        visible = ','.join(map(str, visible))
         layout.operator_context = 'INVOKE_DEFAULT'
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             layout.prop(item, "selected", text="")
@@ -400,6 +423,7 @@ class SUB_UL_animation_import_list(bpy.types.UIList):
             )
             op.index = index
             op.visible_indices = visible
+            op.overlay = data == animation_browser(context, True)
         elif self.layout_type in {'GRID'}:
             layout.alignment = 'CENTER'
             op = layout.operator(
@@ -409,6 +433,7 @@ class SUB_UL_animation_import_list(bpy.types.UIList):
             )
             op.index = index
             op.visible_indices = visible
+            op.overlay = data == animation_browser(context, True)
 
 
 class SUB_OP_toggle_animation_import_selection(Operator):
@@ -420,9 +445,10 @@ class SUB_OP_toggle_animation_import_selection(Operator):
     index: IntProperty(options={'HIDDEN'})
     visible_indices: StringProperty(options={'HIDDEN'})
     toggle: BoolProperty(default=False, options={'HIDDEN'})
+    overlay: BoolProperty(options={'HIDDEN'})
 
     def invoke(self, context, event):
-        ssp = context.scene.sub_scene_properties
+        ssp = animation_browser(context, self.overlay)
         items = ssp.animation_import_files
         if self.index < 0 or self.index >= len(items):
             return {'CANCELLED'}
@@ -438,7 +464,7 @@ class SUB_OP_toggle_animation_import_selection(Operator):
 
     def execute(self, context):
         from .selection import select_range
-        ssp = context.scene.sub_scene_properties
+        ssp = animation_browser(context, self.overlay)
         if not 0 <= self.index < len(ssp.animation_import_files):
             return {'CANCELLED'}
         ssp.animation_import_selection_anchor = select_range(
@@ -454,14 +480,20 @@ class SUB_OP_select_all_animation_imports(Operator):
     bl_options = {'INTERNAL'}
 
     select: BoolProperty(default=True, options={'HIDDEN'})
+    overlay: BoolProperty(options={'HIDDEN'})
 
     def execute(self, context):
-        for item in context.scene.sub_scene_properties.animation_import_files:
+        for item in animation_browser(context, self.overlay).animation_import_files:
             item.selected = self.select
         return {'FINISHED'}
 
 
 class SUB_UL_raw_animation_import_list(bpy.types.UIList):
+    def filter_items(self, _context, data, propname):
+        from .anim_search import list_filter
+        flags, order, _ = list_filter(self, getattr(data, propname))
+        return flags, order
+
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             layout.label(text=item.name)
@@ -934,6 +966,98 @@ class SUB_OP_import_all_raw_anims(Operator):
         return {'FINISHED'}
 
 
+def _import_data_overlay(context, filepath, start_frame):
+    from .anim_data import mark_sap_sync_known
+    obj = context.object
+    action = _import_model_anim(context, filepath, False, True, True, start_frame, obj, data_only_layer=True)
+    try:
+        data_overlay.install(obj.data, action, start_frame)
+    except Exception:
+        if not action.users:
+            bpy.data.actions.remove(action)
+        raise
+    mark_sap_sync_known(obj)
+
+
+def _refresh_data_overlay(context):
+    from ..extras import smash_viewport
+    context.scene.frame_set(context.scene.frame_current, subframe=context.scene.frame_subframe)
+    smash_viewport.invalidate_animation_state()
+
+
+class SUB_OP_import_animation_data_layer(Operator, ImportHelper):
+    bl_idname = 'sub.import_animation_data_layer'
+    bl_label = 'Import Material and Visibility Layer'
+    bl_description = 'Add material and visibility animation from a file as a new layer'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    filename_ext = '.nuanmb'
+    filter_glob: StringProperty(default='*.nuanmb', options={'HIDDEN'})
+    start_frame: IntProperty(name='Start Frame', default=1)
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.object
+        return context.mode in {'OBJECT', 'POSE'} and obj is not None and obj.type == 'ARMATURE'
+
+    def execute(self, context):
+        try:
+            _import_data_overlay(context, self.filepath, self.start_frame)
+        except Exception as error:
+            self.report({'ERROR'}, str(error))
+            return {'CANCELLED'}
+        _refresh_data_overlay(context)
+        return {'FINISHED'}
+
+
+class SUB_OP_import_selected_data_overlays(Operator):
+    bl_idname = 'sub.import_selected_data_overlays'
+    bl_label = 'Import Selected as Layers'
+    bl_description = 'Add each checked file as a separate material and visibility layer at the chosen frame'
+    bl_options = {'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return SUB_OP_import_animation_data_layer.poll(context)
+
+    def execute(self, context):
+        browser = animation_browser(context, True)
+        imported = 0
+        errors = []
+        for item in browser.animation_import_files:
+            if item.selected:
+                try:
+                    _import_data_overlay(context, item.path, browser.start_frame)
+                    imported += 1
+                except Exception as error:
+                    errors.append(f'{item.name}: {error}')
+        if errors:
+            self.report({'WARNING'} if imported else {'ERROR'}, '\n'.join(errors))
+        if not imported:
+            return {'CANCELLED'}
+        _refresh_data_overlay(context)
+        self.report({'INFO'}, f'Imported {imported} material and visibility layer(s)')
+        return {'FINISHED'}
+
+
+class SUB_OP_remove_data_overlay(Operator):
+    bl_idname = 'sub.remove_data_overlay'
+    bl_label = 'Remove Material and Visibility Layer'
+    bl_options = {'INTERNAL', 'UNDO'}
+
+    track_name: StringProperty(options={'HIDDEN'})
+
+    @classmethod
+    def poll(cls, context):
+        return SUB_OP_import_animation_data_layer.poll(context)
+
+    def execute(self, context):
+        if not data_overlay.remove(context.object.data, self.track_name):
+            return {'CANCELLED'}
+        _refresh_data_overlay(context)
+        return {'FINISHED'}
+
+
 class SUB_PT_import_anim(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -954,6 +1078,10 @@ class SUB_PT_import_anim(Panel):
         obj: bpy.types.Object = context.active_object
         ssp = context.scene.sub_scene_properties
         
+        if obj is not None and obj.type == 'ARMATURE':
+            from . import throw_preview
+            throw_preview.draw(layout, obj)
+
         # Show browse button
         row = layout.row()
         if obj is None:
@@ -1042,6 +1170,51 @@ class SUB_PT_import_anim(Panel):
     def draw_header_preset(self, context):
         from ..ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
+
+
+class SUB_PT_data_overlays(Panel):
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = 'Ultimate'
+    bl_parent_id = 'SUB_PT_import_anim'
+    bl_label = 'Material and Visibility Layers'
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return SUB_OP_import_animation_data_layer.poll(context)
+
+    def draw(self, context):
+        layout = self.layout
+        browser = animation_browser(context, True)
+        layout.prop(browser, 'start_frame')
+        op = layout.operator(SUB_OP_import_animation_data_layer.bl_idname, icon='IMPORT', text='Browse .NUANMB Files')
+        op.start_frame = browser.start_frame
+        op = layout.operator(SUB_OP_select_animation_folder.bl_idname, icon='FILE_FOLDER')
+        op.overlay = True
+        if browser.animation_import_folder_path:
+            folder = Path(browser.animation_import_folder_path)
+            layout.menu(SUB_MT_data_overlay_folders.bl_idname, text=folder.name or str(folder))
+            layout.template_list(
+                'SUB_UL_animation_import_list', 'data_overlays', browser, 'animation_import_files',
+                browser, 'animation_import_files_index', rows=4)
+            row = layout.row(align=True)
+            for label, selected in (('Select All', True), ('Deselect All', False)):
+                op = row.operator(SUB_OP_select_all_animation_imports.bl_idname, text=label)
+                op.select = selected
+                op.overlay = True
+            row = layout.row()
+            row.enabled = any(item.selected for item in browser.animation_import_files)
+            row.operator(SUB_OP_import_selected_data_overlays.bl_idname, icon='IMPORT')
+        tracks = data_overlay.overlay_tracks(context.object.data.animation_data)
+        if tracks:
+            box = layout.box()
+            for track in reversed(tracks):
+                row = box.row(align=True)
+                row.prop(track, 'mute', text='', icon='HIDE_ON' if track.mute else 'HIDE_OFF', emboss=False)
+                row.label(text=track.name.removeprefix(data_overlay.OVERLAY_PREFIX))
+                op = row.operator(SUB_OP_remove_data_overlay.bl_idname, text='', icon='X')
+                op.track_name = track.name
 
 
 class SUB_PT_raw_animations(Panel):
@@ -1498,9 +1671,14 @@ def import_model_anim(context, filepath, include_transform_track, include_materi
 def _import_model_anim(context: bpy.types.Context, filepath: str,
                       include_transform_track, include_material_track,
                       include_visibility_track, first_blender_frame,
-                      armature_object: bpy.types.Object | None = None):
+                      armature_object: bpy.types.Object | None = None, *, data_only_layer=False):
     # Load the anim data first with ssbh_data_py since blender setup relies on data from it
     ssbh_anim_data = ssbh_data_py.anim_data.read_anim(filepath)
+    name_to_group_dict = {group.group_type.name: group for group in ssbh_anim_data.groups}
+    if data_only_layer and not any(
+        group.nodes for name, group in name_to_group_dict.items() if name in {'Visibility', 'Material'}
+    ):
+        raise ValueError('The animation has no material or visibility tracks')
     # Blender Action setup
     arma: bpy.types.Object = armature_object or context.object
     if arma is None or arma.type != 'ARMATURE':
@@ -1509,32 +1687,39 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
         for scene_obj in context.view_layer.objects:
             scene_obj.select_set(scene_obj == arma)
         context.view_layer.objects.active = arma
-    if arma.animation_data is None: # For the bones
+    if not data_only_layer and arma.animation_data is None: # For the bones
         arma.animation_data_create()
-    if arma.data.animation_data is None: # For vis and mat tracks
-        arma.data.animation_data_create()
+    if not data_only_layer:
+        data_anim = arma.data.animation_data_create()
+        if data_anim.use_tweak_mode:
+            data_anim.use_tweak_mode = False
 
     action_name = format_animation_name_on_import(Path(filepath).stem, '.nuanmb', context)
-    bone_action = bpy.data.actions.new(action_name)
-    sap_action = bpy.data.actions.new(f"{arma.name} {bone_action.name} SAP Data")
+    bone_action = None if data_only_layer else bpy.data.actions.new(action_name)
+    sap_name = action_name if data_only_layer else f"{arma.name} {bone_action.name} SAP Data"
+    sap_action = bpy.data.actions.new(sap_name)
     try:
-        bone_action["sub_anim_source_path"] = str(Path(filepath).resolve())
-        sap_action["sub_anim_source_path"] = str(Path(filepath).resolve())
-    except Exception:
-        bone_action["sub_anim_source_path"] = filepath
-        sap_action["sub_anim_source_path"] = filepath
-    ensure_action_slot(bone_action, arma)
+        source_path = str(Path(filepath).resolve())
+    except OSError:
+        source_path = filepath
+    sap_action["sub_anim_source_path"] = source_path
     ensure_action_slot(sap_action, arma.data)
-    assign_action(arma.animation_data, bone_action)
+    if bone_action is not None:
+        bone_action["sub_anim_source_path"] = source_path
+        ensure_action_slot(bone_action, arma)
+        assign_action(arma.animation_data, bone_action)
 
     # Blender frame range setup
     scene = context.scene
     # Ensure we're using integers for frame calculation
     frame_count = int(ssbh_anim_data.final_frame_index + 1)
-    scene.frame_start = first_blender_frame
-    scene.frame_end = scene.frame_start + frame_count - 1
-    # Convenience dict for group gathering
-    name_to_group_dict = {group.group_type.name : group for group in ssbh_anim_data.groups}
+    if data_only_layer:
+        sap_action.use_frame_range = True
+        sap_action.frame_start = first_blender_frame
+        sap_action.frame_end = first_blender_frame + max(frame_count - 1, 0.1)
+    else:
+        scene.frame_start = first_blender_frame
+        scene.frame_end = scene.frame_start + frame_count - 1
     # Transform group import stuff
     transform_group = name_to_group_dict.get('Transform') if include_transform_track else None
     if transform_group:
@@ -1639,6 +1824,21 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
         for bone, bone_fcurves in bone_to_fcurves.items():
             bone_fcurves.set_keyframe_values_from_stash()
 
+        # A translation-override track has no location animation. Do not turn
+        # its neutral translation payload back into zero-valued location keys.
+        from .fcurve_compat import get_all_action_fcurves, remove_fcurve
+        no_location = {b.path_from_id('location') for b, n in bone_to_node.items()
+                       if n.tracks[0].transform_flags.override_translation}
+        for fc in list(get_all_action_fcurves(bone_action)):
+            if fc.data_path in no_location:
+                remove_fcurve(bone_action, fc)
+        # Sparse, translation-free exports must stay sparse after rig matching.
+        bone_action['sub_sparse_transform_import'] = bool(bone_to_node) and all(
+            n.tracks[0].transform_flags.override_translation
+            and all(all(v == 0.0 for v in value.translation) for value in n.tracks[0].values)
+            for n in bone_to_node.values())
+
+
     visibility_group = name_to_group_dict.get('Visibility') if include_visibility_track else None
     material_group = name_to_group_dict.get('Material') if include_material_track else None
     visibility_tracks = (
@@ -1689,7 +1889,7 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
 
     # Bind the SAP action before writing visibility/material keys so Blender 5
     # routes keyframe_insert/create_fcurve to the correct action slot.
-    if visibility_group or material_group:
+    if not data_only_layer and (visibility_group or material_group):
         assign_action(arma.data.animation_data, sap_action)
 
     if visibility_group:
@@ -1703,6 +1903,20 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
             if entry_index < 0:
                 continue
             data_path = f'sub_anim_properties.vis_track_entries[{entry_index}].value'
+            if data_only_layer:
+                curve = create_fcurve(sap_action, 'ARMATURE', data_path, action_group='Visibility')
+                previous = None
+                for index, value in enumerate(values):
+                    value = bool(value)
+                    if value != previous:
+                        curve.keyframe_points.insert(first_blender_frame + index, float(value), options={'FAST'})
+                        previous = value
+                curve.update_autoflags(arma.data)
+                for key in curve.keyframe_points:
+                    key.interpolation = 'CONSTANT'
+                style_visibility_fcurve(curve)
+                curve.update()
+                continue
             vis_entry = sap.vis_track_entries[entry_index]
             last_value = None
             for index, value in enumerate(values):
@@ -1739,7 +1953,7 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
                         fcurve.keyframe_points.add(count=len(vector_index_values))
                         frame_and_value_flattened = []
                         for index, value in enumerate(vector_index_values):
-                            frame_and_value_flattened.extend([scene.frame_start + index, value])
+                            frame_and_value_flattened.extend([first_blender_frame + index, value])
                         fcurve.keyframe_points.foreach_set('co', frame_and_value_flattened)
                         fcurve.update()
                         style_material_fcurve(fcurve)
@@ -1749,7 +1963,7 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
                     fcurve.keyframe_points.add(count=len(track.values))
                     frame_and_value_flattened = []
                     for index, value in enumerate(track.values):
-                        frame_and_value_flattened.extend([scene.frame_start + index, value])
+                        frame_and_value_flattened.extend([first_blender_frame + index, value])
                     fcurve.keyframe_points.foreach_set('co', frame_and_value_flattened)
                     fcurve.update()
                     style_material_fcurve(fcurve)
@@ -1759,8 +1973,9 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
                     fcurve.keyframe_points.add(count=len(track.values))
                     frame_and_value_flattened = []
                     for index, value in enumerate(track.values):
-                        frame_and_value_flattened.extend([scene.frame_start + index, value])
+                        frame_and_value_flattened.extend([first_blender_frame + index, value])
                     fcurve.keyframe_points.foreach_set('co', frame_and_value_flattened)
+                    fcurve.update_autoflags(arma.data)
                     fcurve.update()
                     style_material_fcurve(fcurve)
                 elif prop.sub_type == 'PATTERN':
@@ -1769,8 +1984,9 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
                     fcurve.keyframe_points.add(count=len(track.values))
                     frame_and_value_flattened = []
                     for index, value in enumerate(track.values):
-                        frame_and_value_flattened.extend([scene.frame_start + index, value])
+                        frame_and_value_flattened.extend([first_blender_frame + index, value])
                     fcurve.keyframe_points.foreach_set('co', frame_and_value_flattened)
+                    fcurve.update_autoflags(arma.data)
                     fcurve.update()
                     style_material_fcurve(fcurve)
                 elif prop.sub_type == 'TEXTURE':
@@ -1790,7 +2006,7 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
                         fcurve.keyframe_points.add(count=len(vector_index_values))
                         frame_and_value_flattened = []
                         for index, value in enumerate(vector_index_values):
-                            frame_and_value_flattened.extend([scene.frame_start + index, value])
+                            frame_and_value_flattened.extend([first_blender_frame + index, value])
                         fcurve.keyframe_points.foreach_set('co', frame_and_value_flattened)
                         fcurve.update()
                         style_material_fcurve(fcurve)
@@ -1804,9 +2020,20 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
         setup_material_drivers(arma)
         collapse_material_groups(sap_action)
 
+    if data_only_layer:
+        from .fcurve_compat import get_all_action_fcurves
+        if not get_all_action_fcurves(sap_action, 'ARMATURE'):
+            bpy.data.actions.remove(sap_action)
+            raise ValueError('The animation has no usable material or visibility tracks')
+        return sap_action
+
     # Assign actions (and slots on Blender 4.4+ / 5.x).
     assign_action(arma.animation_data, bone_action)
-    assign_action(arma.data.animation_data, sap_action)
+    from ..extras.anim_layers_compat import in_plain_scope
+    if in_plain_scope(arma):
+        assign_action(arma.data.animation_data, sap_action)
+    else:
+        data_overlay.set_base_action(arma.data.animation_data, sap_action)
 
     from .anim_data import mark_sap_sync_known
     mark_sap_sync_known(arma)
@@ -2148,15 +2375,28 @@ class SUB_MT_animation_folders(Menu):
     bl_label = 'Animation Folders'
 
     def draw(self, context):
-        ssp = context.scene.sub_scene_properties
-        paths = [item.path for item in ssp.animation_import_folders]
-        if ssp.animation_import_folder_path and ssp.animation_import_folder_path not in paths:
-            paths.append(ssp.animation_import_folder_path)
-        for path in paths:
-            op = self.layout.operator(
-                SUB_OP_switch_animation_folder.bl_idname, text=path,
-                icon='CHECKMARK' if path == ssp.animation_import_folder_path else 'FILE_FOLDER')
-            op.folder = path
+        _draw_animation_folders(self.layout, context, False)
+
+
+class SUB_MT_data_overlay_folders(Menu):
+    bl_idname = 'SUB_MT_data_overlay_folders'
+    bl_label = 'Material and Visibility Layer Folders'
+
+    def draw(self, context):
+        _draw_animation_folders(self.layout, context, True)
+
+
+def _draw_animation_folders(layout, context, overlay):
+    ssp = animation_browser(context, overlay)
+    paths = [item.path for item in ssp.animation_import_folders]
+    if ssp.animation_import_folder_path and ssp.animation_import_folder_path not in paths:
+        paths.append(ssp.animation_import_folder_path)
+    for path in paths:
+        op = layout.operator(
+            SUB_OP_switch_animation_folder.bl_idname, text=path,
+            icon='CHECKMARK' if path == ssp.animation_import_folder_path else 'FILE_FOLDER')
+        op.folder = path
+        op.overlay = overlay
 
 
 class SUB_OP_switch_animation_folder(Operator):
@@ -2166,12 +2406,15 @@ class SUB_OP_switch_animation_folder(Operator):
     bl_options = {'UNDO'}
 
     folder: StringProperty(subtype='DIR_PATH')
+    overlay: BoolProperty(options={'HIDDEN'})
 
     def execute(self, context):
-        sync_anim_importer_to_active(context)
-        ssp = context.scene.sub_scene_properties
+        if not self.overlay:
+            sync_anim_importer_to_active(context)
+        ssp = animation_browser(context, self.overlay)
         fill_animation_import_list(ssp, self.folder)
-        bind_anim_folder_to_armature(active_import_armature(context), self.folder, ssp)
+        if not self.overlay:
+            bind_anim_folder_to_armature(active_import_armature(context), self.folder, ssp)
         return {'FINISHED'}
 
 
@@ -2183,15 +2426,17 @@ class SUB_OP_select_animation_folder(Operator):
 
     filter_glob: StringProperty(default='*', options={'HIDDEN'})
     directory: StringProperty(subtype='DIR_PATH')
+    overlay: BoolProperty(options={'HIDDEN'})
 
     def invoke(self, context, _event):
-        self.directory = context.scene.sub_scene_properties.animation_import_folder_path
+        self.directory = animation_browser(context, self.overlay).animation_import_folder_path
         context.window_manager.fileselect_add(self)
         return {'RUNNING_MODAL'}
 
     def execute(self, context):
-        sync_anim_importer_to_active(context)
-        ssp = context.scene.sub_scene_properties
+        if not self.overlay:
+            sync_anim_importer_to_active(context)
+        ssp = animation_browser(context, self.overlay)
         folder = os.path.normpath(bpy.path.abspath(self.directory))
         if not os.path.isdir(folder):
             self.report({'ERROR'}, f'Animation directory not found: {folder}')
@@ -2205,9 +2450,10 @@ class SUB_OP_select_animation_folder(Operator):
         for path in folders or [folder]:
             remember_animation_folder(ssp, path)
         count = fill_animation_import_list(ssp, folders[0] if folders else folder)
-        refresh_raw_animation_import_list(ssp)
-        bind_anim_folder_to_armature(
-            active_import_armature(context), ssp.animation_import_folder_path, ssp)
+        if not self.overlay:
+            refresh_raw_animation_import_list(ssp)
+            bind_anim_folder_to_armature(
+                active_import_armature(context), ssp.animation_import_folder_path, ssp)
         self.report({'INFO'}, f'Added {len(folders) or 1} folder(s); {count} animations in selected folder')
         return {'FINISHED'}
 

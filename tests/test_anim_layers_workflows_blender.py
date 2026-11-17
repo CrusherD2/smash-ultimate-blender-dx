@@ -171,4 +171,56 @@ for obj in (arma, cam):
     ops = {c[1][0] for c in log if c[0] == 'operator' and c[1]}
     assert {'anim.add_anim_layer', 'anim.layers_merge_down', 'anim.bones_in_layer'} <= ops, ops
     assert not any(c[0] == 'label' and 'could not draw' in str(c[2].get('text', '')) for c in log),         [c for c in log if c[0] == 'label']
+# Native material/visibility overlays retain the optional Animation Layers stack.
+data_overlay = importlib.import_module(MODULE + '.source.anim.data_overlay')
+effect_path = root / 'effects.nuanmb'
+F.key_sap(source, lambda frame: True, lambda frame: .42)
+export.export_model_anim_fast(bpy.context, F.reporter(), source, str(effect_path),
+                             False, True, True, 1, 10)
+bpy.context.view_layer.objects.active = arma
+for other in bpy.context.view_layer.objects:
+    other.select_set(other == arma)
+layers_before = len(arma.Anim_Layers)
+base_before = compat.layer_strip(arma, 0).action
+frame_before = scene.frame_current, scene.frame_subframe, scene.frame_start, scene.frame_end
+
+def sample_effect(frame):
+    scene.frame_set(frame)
+    evaluated = arma.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    prop = evaluated.data.sub_anim_properties.mat_tracks['EyeL'].properties['CustomVector31']
+    return evaluated.pose.bones['Root'].location.x, prop.custom_vector[0]
+
+
+before_effect = {frame: sample_effect(frame) for frame in (2, 3, 13)}
+scene.frame_set(frame_before[0], subframe=frame_before[1])
+assert bpy.ops.sub.import_animation_data_layer(filepath=str(effect_path), start_frame=3) == {'FINISHED'}
+assert len(arma.Anim_Layers) == layers_before
+assert compat.layer_strip(arma, 0).action == base_before
+curves = importlib.import_module(MODULE + '.source.anim.fcurve_compat')
+sap_overlay = data_overlay.overlay_tracks(arma.data.animation_data)[-1].strips[0]
+assert sap_overlay.blend_type == 'REPLACE' and sap_overlay.frame_start == 3
+assert curves.get_all_action_fcurves(sap_overlay.action, 'ARMATURE')
+assert (scene.frame_current, scene.frame_subframe, scene.frame_start, scene.frame_end) == frame_before
+for frame, (pose_x, material_x) in before_effect.items():
+    sampled_pose, sampled_material = sample_effect(frame)
+    assert abs(sampled_pose - pose_x) < 1e-5
+    expected_material = .42 if frame == 3 else material_x
+    assert abs(sampled_material - expected_material) < 1e-5, (frame, sampled_material, expected_material)
+try:
+    bpy.ops.sub.import_animation_data_layer(filepath=str(cam_path))
+except RuntimeError as error:
+    assert 'no material or visibility tracks' in str(error)
+else:
+    raise AssertionError('Accepted a clip without material or visibility tracks')
+assert len(arma.Anim_Layers) == layers_before
+
+# Adding a companion layer must keep the independent overlay above the companions.
+F.enable_layers(arma, 1)
+data_layers.sync(arma, force=True)
+assert arma.data.animation_data.nla_tracks[-1] == data_overlay.overlay_tracks(arma.data.animation_data)[0]
+assert abs(sample_effect(3)[1] - .42) < 1e-5
+arma.als.turn_on = False
+data_layers.sync(arma, force=True)
+assert arma.data.animation_data.use_nla
+assert abs(sample_effect(3)[1] - .42) < 1e-5
 print('anim layers workflows: OK')

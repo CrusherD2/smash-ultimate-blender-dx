@@ -156,6 +156,28 @@ def flip_prc_sibling(filepath: str) -> str:
     return str(Path(update).with_name('flip.prc')) if update else ''
 
 
+def update_prc_export_folder(model_folder):
+    """Find the matching motion folder for a fighter costume export."""
+    folder = Path(model_folder)
+    if len(folder.parts) >= 5:
+        fighter, _, model, body, costume = (part.casefold() for part in folder.parts[-5:])
+        if fighter == 'fighter' and model == 'model' and body == 'body' and re.fullmatch(r'c[0-9]{2}', costume):
+            return folder.parents[2] / 'motion' / folder.parent.name / folder.name
+    return folder
+
+
+def _prepare_prc_export_folder(operator, folder):
+    prc_folder = update_prc_export_folder(folder)
+    if prc_folder == folder:
+        return folder
+    try:
+        prc_folder.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        operator.report({'WARNING'}, f'Could not create {prc_folder} ({error}). Writing PRC files beside the model.')
+        return folder
+    return prc_folder
+
+
 class SUB_OP_vanilla_update_prc_selector(Operator, ImportHelper):
     bl_idname = 'sub.vanilla_update_prc_selector'
     bl_label = 'Vanilla update.prc Selector'
@@ -753,10 +775,13 @@ def _export_model(operator, context, arma, folder: Path, include_numdlb, include
     if include_nusktb:
         if ssbh_skel_data is not None:
             _save_files(operator, folder, [('model.nusktb', ssbh_skel_data.save)])
+        prc_folder = folder
+        if prc is not None or (ssbh_skel_data is not None and context.scene.sub_scene_properties.vanilla_flip_prc):
+            prc_folder = _prepare_prc_export_folder(operator, folder)
         if prc is not None:
-            _save_files(operator, folder, [('update.prc', prc.save)])
+            _save_files(operator, prc_folder, [('update.prc', prc.save)])
         if ssbh_skel_data is not None:
-            write_flip_prc(operator, context, folder, ssbh_skel_data, arma)
+            write_flip_prc(operator, context, prc_folder, ssbh_skel_data, arma)
 
     if include_nuhlpb:
         try:
@@ -1958,11 +1983,7 @@ def write_flip_prc(operator, context, folder: Path, ssbh_skel_data, arma) -> Non
     if prc is None:
         operator.report({'INFO'}, 'flip.prc: nothing new to add, the vanilla flip.prc already covers this model')
         return
-    path = str(folder.joinpath('flip.prc'))
-    try:
-        prc.save(path)
-    except Exception as e:
-        operator.report({'ERROR'}, f'Failed to save flip.prc, Error="{e}" ; Traceback=\n{traceback.format_exc()}')
+    _save_files(operator, folder, [('flip.prc', prc.save)])
 
 def find_non_helper_ancestor_index(bone: EditBone, bones: list[EditBone]) -> int:
     if bone.parent is None:

@@ -395,20 +395,30 @@ class SUB_OP_bulk_ik_bake_all(bpy.types.Operator):
     bl_label = "Bulk Bake & Remove IK"
     bl_options = {"REGISTER", "UNDO"}
 
+    bake_exo: bpy.props.BoolProperty(
+        name="Exo Bones",
+        description="Key the helper-constraint pose of the H_Exo_ bones, then mute those constraints",
+        default=False,
+    )
+
     @classmethod
     def poll(cls, context):
         obj = context.object
         return obj and obj.type == "ARMATURE" and context.mode in {"OBJECT", "POSE"}
 
     def invoke(self, context, event):
+        from .exo_bake import has_exo_bones
+        self.bake_exo = self.bake_exo and has_exo_bones(context.object)
         return context.window_manager.invoke_props_dialog(self)
 
     def draw(self, context):
+        from .exo_bake import draw_exo_toggle
         layout = self.layout
         ssp = context.scene.sub_scene_properties
         actions = get_armature_actions(context.object) if context.object else []
         layout.label(text=f"Will bake {len(actions)} animation(s) to FK bones")
         layout.label(text="IK bones and constraints are removed after all bakes finish")
+        draw_exo_toggle(layout, self, context.object)
         _draw_bulk_ik_bone_pickers(layout, context, ssp)
 
     def execute(self, context):
@@ -444,6 +454,8 @@ class SUB_OP_bulk_ik_bake_all(bpy.types.Operator):
 
         ik_bone_names = get_ik_bone_names(armature_object.data)
         fk_bone_names = collect_fk_bone_names(armature_object, bone_names)
+        from . import exo_bake
+        bake_exo = self.bake_exo and exo_bake.has_exo_bones(armature_object)
         total_actions = len(actions)
         badge = Progress(context, total=total_actions, label='Baking IK to FK', cancellable=True)
         badge.__enter__()
@@ -485,6 +497,10 @@ class SUB_OP_bulk_ik_bake_all(bpy.types.Operator):
                     # bake disables its outputs, so restore them before the next clip.
                     states = [(con, con.mute) for pb in armature_object.pose.bones for con in pb.constraints]
                     try:
+                        if bake_exo:
+                            # Muted once every animation is keyed, not per clip.
+                            exo_bake.bake_exo_bones(context, armature_object, fr_start, fr_end,
+                                                    mute_constraints=False)
                         bake_action_visual(context, armature_object, fr_start, fr_end,
                                            bone_names=fk_bone_names, clear_constraints=False)
                     finally:
@@ -495,6 +511,8 @@ class SUB_OP_bulk_ik_bake_all(bpy.types.Operator):
 
                 # A cancelled run keeps the IK rig: the animations not baked yet still need it.
                 if cancelled_at is None:
+                    if bake_exo:
+                        exo_bake.mute_exo_constraints(armature_object)
                     remove_constraints_from_bones(armature_object, fk_bone_names)
                     delete_ik_bones_from_armature(armature_object)
             badge.update(total_actions)

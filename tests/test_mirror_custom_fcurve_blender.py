@@ -4,6 +4,9 @@ exec(compile(fixture.read_text(encoding='utf-8').split('addon_utils.disable(MODU
 from mathutils import Matrix, Quaternion
 flip = importlib.import_module(MODULE + '.source.extras.anim_flip')
 mirror = importlib.import_module(MODULE + '.source.extras.mirror_animation')
+# The fixtures key IK controls without an IK switch; keep the FK-mode mute
+# sync from silencing their curves.
+importlib.import_module(MODULE + '.source.extras.create_animation_rig').pause_ik_fk_mute_sync(True)
 
 # Extra bones whose rest axes do not follow the Smash convention: rolled,
 # pointing sideways, and pairs whose two sides are not rest-symmetric.
@@ -75,8 +78,7 @@ def check(obj, source, pairs, frames=(1, 5, 9), label=''):
 
 def run(axis='Y', **kwargs):
     obj = bpy.context.object
-    ok, _ = mirror.apply_mirror_to_action(bpy.context, obj, obj.animation_data.action, axis, **kwargs)
-    assert ok
+    assert mirror.apply_mirror_to_action(bpy.context, obj, obj.animation_data.action, axis, **kwargs)
 
 
 # Face bones are matched by whole name words, not by stray letters.
@@ -85,22 +87,16 @@ for name in ('UpperLip', 'LipU', 'left_upper_eyelid_a_01', 'EyebrowL', 'Tongue_o
 for name in ('balloon_rope_blue_flip', 'HairClipL', 'Tulip', 'Hip'):
     assert not flip.is_face_bone_name(name) and not flip.should_exclude_bone_from_mirroring(name), name
 
-# Default Y mirror (Smash Y Anim Flip off) must mirror extra bones in rest space.
+# The Y mirror swaps sides in rest space, whatever the bones' axes.
 obj = build()
 source = sample(obj)
-run(smash_y_anim_flip=False, include_fingers=True)
+run(include_fingers=True)
 check(obj, source, PAIRS, label='fcurve Y')
-
-# The Smash Y path must agree.
-obj = build()
-source = sample(obj)
-run(smash_y_anim_flip=True, include_fingers=True)
-check(obj, source, PAIRS, label='smash Y')
 
 # Selected bones only mirrors in place.
 obj = build()
 source = sample(obj)
-run(smash_y_anim_flip=False, selected_bones_only=True, selected_bone_names={'Wing.L', 'Tail'})
+run(selected_bones_only=True, selected_bone_names={'Wing.L', 'Tail'})
 check(obj, source, [('Wing.L', 'Wing.L'), ('Tail', 'Tail')], label='selected')
 bpy.context.scene.frame_set(5)
 assert error(obj.pose.bones['Wing.R'].matrix_basis, source[5]['Wing.R']) < 1e-6
@@ -109,7 +105,7 @@ assert error(obj.pose.bones['Wing.R'].matrix_basis, source[5]['Wing.R']) < 1e-6
 obj = build()
 source = sample(obj)
 bpy.context.scene.frame_set(5)
-run(smash_y_anim_flip=False, only_active_frame=True)
+run(only_active_frame=True)
 check(obj, source, PAIRS, frames=(5,), label='active frame')
 bpy.context.scene.frame_set(9)
 assert error(obj.pose.bones['Wing.R'].matrix_basis, source[9]['Wing.R']) < 1e-6
@@ -121,7 +117,7 @@ for fc in [fc for fc in mirror.get_fcurves(action) if '"HornR"' in fc.data_path]
     mirror.remove_fcurve(action, fc)
 obj.pose.bones['HornR'].matrix_basis = Matrix.Identity(4)
 source = sample(obj)
-run(smash_y_anim_flip=False)
+run()
 check(obj, source, [('HornL', 'HornR'), ('HornR', 'HornL')], label='one sided')
 
 # Scanning for custom bones lists them checked, so scanning never silently
@@ -134,7 +130,7 @@ assert all(i.include for i in items)
 obj = build()
 items['Tail'].include = False
 source = sample(obj)
-run(smash_y_anim_flip=False)
+run()
 check(obj, source, PAIRS[:4], label='unchecked')
 bpy.context.scene.frame_set(5)
 assert error(obj.pose.bones['Tail'].matrix_basis, source[5]['Tail']) < 1e-6
@@ -188,6 +184,14 @@ SMASH = [
     ('Mouth_group', 'Face', frame_matrix((0, -1.5, 12), (0, -1, 0), (1, 0, 0))),
     ('DownlipL', 'Mouth_group', frame_matrix((.3, -1.8, 12), (0, -1, 0), (1, 0, 0))),
     ('DownlipR', 'Mouth_group', frame_matrix((-.3, -1.8, 12), (0, -1, 0), (1, 0, 0))),
+    # Venom-style body: extra and Smash bones interleaved (Waist3 > Bust > Bust2).
+    ('Waist3', 'Hip', frame_matrix((0, 0, 10.3), (0, .2, 1), (1, .3, 0))),
+    ('Bust', 'Waist3', frame_matrix((0, .1, 10.8), (0, -.1, 1), (1, 0, 0))),
+    ('Bust2', 'Bust', frame_matrix((0, 0, 11.3), (0, .3, 1), (1, .4, 0))),
+    ('Neck', 'Bust2', frame_matrix((0, -.2, 11.8), (0, -.1, 1), (1, 0, 0))),
+    # Twins only the fighter's flip.prc pairs (Venom's TentaclesA / B).
+    ('TentA1', 'Hip', frame_matrix((1.2, 2, 9.8), (0, 1, 0), (0, 0, 1))),
+    ('TentB1', 'Hip', frame_matrix((-1.2, 2, 9.8), (0, 1, 0), (0, 0, -1))),
     # Parentless IK controls with identical (not mirrored) axes on both sides.
     ('FootIKL', None, frame_matrix((2, -1, 1), (0, 0, 1), (1, 0, 0))),
     ('FootIKR', None, frame_matrix((-2, -1, 1), (0, 0, 1), (1, 0, 0))),
@@ -227,6 +231,19 @@ def build_smash():
 obj = build_smash()
 custom_mirror = importlib.import_module(MODULE + '.source.extras.mirror_custom_bones')
 pairs = custom_mirror.control_mirror_map(obj)
+assert pairs['TentA1'] == 'TentA1', 'no name rule pairs A / B'
+# A flip.prc beside the animation's source file is the game's own pairing.
+import tempfile
+pyprc = importlib.import_module(MODULE + '.dependencies.pyprc')
+flip_prc = importlib.import_module(MODULE + '.source.model.flip_prc')
+prc_folder = Path(tempfile.mkdtemp(prefix='sub_flip_'))
+pair = pyprc.param.struct([(pyprc.hash(k), pyprc.param.hash(pyprc.hash(v)))
+                           for k, v in (('lhs_name', 'tenta1'), ('rhs_name', 'tentb1'))])
+pyprc.param.struct([(pyprc.hash(flip_prc.PAIR_BONES), pyprc.param.list([pair]))]).save(
+    str(prc_folder / 'flip.prc'))
+obj.animation_data.action['sub_anim_source_path'] = str(prc_folder / 'a00wait1.nuanmb')
+pairs = custom_mirror.control_mirror_map(obj, obj.animation_data.action)
+assert pairs['TentA1'] == 'TentB1' and pairs['TentB1'] == 'TentA1', pairs
 assert pairs['Hammer'] == 'HammerR' and pairs['HammerR'] == 'Hammer'
 assert pairs['EmeraldR'] == 'EmeraldR' and pairs['EmeraldB'] == 'EmeraldB'
 for name in ('Face', 'Mouth_group', 'DownlipL'):
@@ -239,7 +256,7 @@ posed_before = {}
 for frame in (1, 5, 9):
     bpy.context.scene.frame_set(frame)
     posed_before[frame] = {p.name: p.matrix.copy() for p in obj.pose.bones}
-run(smash_y_anim_flip=False, include_fingers=True)
+run(include_fingers=True)
 bpy.context.scene.frame_set(5)
 assert error(obj.pose.bones['DownlipL'].matrix_basis, face_before) < 1e-6
 for frame in (1, 5, 9):
@@ -249,7 +266,9 @@ for frame in (1, 5, 9):
                      ('FootIKL', 'FootIKR'), ('FootIKR', 'FootIKL'), ('ToeIKL', 'ToeIKR'),
                      ('S_Tail1', 'S_Tail1'), ('S_Tail2', 'S_Tail2'), ('S_Hair_L1', 'S_Hair_R1'),
                      ('S_Hair_R1', 'S_Hair_L1'), ('S_Hair_L2_null', 'S_Hair_R2_null'),
-                     ('Hammer', 'HammerR'), ('HammerR', 'Hammer')]:
+                     ('Hammer', 'HammerR'), ('HammerR', 'Hammer'), ('Waist3', 'Waist3'), ('Bust', 'Bust'),
+                     ('Bust2', 'Bust2'), ('Neck', 'Neck'),
+                     ('TentA1', 'TentB1'), ('TentB1', 'TentA1')]:
         a = obj.data.bones[src].matrix_local
         b = obj.data.bones[dst].matrix_local
         fix = b.to_3x3().normalized().to_4x4().inverted() @ RX @ a.to_3x3().normalized().to_4x4()
@@ -258,19 +277,18 @@ for frame in (1, 5, 9):
         assert error(got, expected) < 1e-4, ('smash parent', frame, src, dst, error(got, expected))
 
 # IK controls are listed by Find Custom Bones, and unchecking them keeps them
-# in place on both mirror paths.
-for smash_y in (False, True):
-    obj = build_smash()
-    assert bpy.ops.sub.find_custom_mirror_bones() == {'FINISHED'}
-    items = bpy.context.scene.sub_scene_properties.mirror_custom_bones
-    assert {'FootIKL', 'FootIKR', 'ToeIKL', 'S_Tail1', 'S_Hair_L1'} <= {i.name for i in items}
-    for name in ('FootIKL', 'FootIKR', 'S_Tail1'):
-        items[name].include = False
-    bpy.context.scene.frame_set(5)
-    held = {n: obj.pose.bones[n].matrix_basis.copy() for n in ('FootIKL', 'FootIKR', 'S_Tail1')}
-    run(smash_y_anim_flip=smash_y, include_fingers=True)
-    bpy.context.scene.frame_set(5)
-    for name, basis in held.items():
-        assert error(obj.pose.bones[name].matrix_basis, basis) < 1e-6, (smash_y, name)
-    items.clear()
+# in place.
+obj = build_smash()
+assert bpy.ops.sub.find_custom_mirror_bones() == {'FINISHED'}
+items = bpy.context.scene.sub_scene_properties.mirror_custom_bones
+assert {'FootIKL', 'FootIKR', 'ToeIKL', 'S_Tail1', 'S_Hair_L1'} <= {i.name for i in items}
+for name in ('FootIKL', 'FootIKR', 'S_Tail1'):
+    items[name].include = False
+bpy.context.scene.frame_set(5)
+held = {n: obj.pose.bones[n].matrix_basis.copy() for n in ('FootIKL', 'FootIKR', 'S_Tail1')}
+run(include_fingers=True)
+bpy.context.scene.frame_set(5)
+for name, basis in held.items():
+    assert error(obj.pose.bones[name].matrix_basis, basis) < 1e-6, name
+items.clear()
 print('MIRROR CUSTOM FCURVE TEST PASSED')
