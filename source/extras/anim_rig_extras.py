@@ -62,9 +62,10 @@ def _labeled_row(column, text=''):
 
 
 def _pull_label(pole_name):
-    """'ArmIKL' -> 'Pull L'; other pole names are kept as they are."""
-    if pole_name.startswith('ArmIK') and len(pole_name) > len('ArmIK'):
-        return 'Pull ' + pole_name[len('ArmIK'):]
+    """'ArmIKL' / 'KneeIKL' -> 'Pull L'; other pole names are kept as they are."""
+    for prefix in ('ArmIK', 'KneeIK'):
+        if pole_name.startswith(prefix) and len(pole_name) > len(prefix):
+            return 'Pull ' + pole_name[len(prefix):]
     return pole_name + ' Pull'
 
 
@@ -75,7 +76,7 @@ def _draw_ik_stretch_rows(layout, arm, has_arms=None, has_legs=None):
     has_legs = armature_has_ik(arm, 'LEGS') if has_legs is None else has_legs
     if not (has_arms or has_legs):
         return
-    from .ik_channels import ARM_PULL_PROPERTY, chains
+    from .ik_channels import PULL_PROPERTIES, chains
     layout.label(text='Stretch', icon='CON_STRETCHTO')
     for kind, label, present in (('ARMS', 'Arms', has_arms), ('LEGS', 'Legs', has_legs)):
         if not present:
@@ -89,15 +90,14 @@ def _draw_ik_stretch_rows(layout, arm, has_arms=None, has_legs=None):
         # Sliders need the full width to show their names.
         column = layout.column(align=True)
         column.prop(arm.data, 'sub_ik_progressive_scale_' + suffix, text='Progressive Scale', slider=True)
-        if kind == 'ARMS':
-            poles = [arm.pose.bones[pole] for _kind, _names, _target, pole in chains(arm, 'ARMS')
-                     if pole in arm.pose.bones]
-            if poles:
-                pulls = column.row(align=True)
-                # Pull only acts while Stretch and Chain are both on.
-                pulls.enabled = stretch and chain
-                for pole in poles:
-                    pulls.prop(pole.bone, ARM_PULL_PROPERTY, text=_pull_label(pole.name), slider=True)
+        poles = [arm.pose.bones[pole] for _kind, _names, _target, pole in chains(arm, kind)
+                 if pole in arm.pose.bones]
+        if poles:
+            pulls = column.row(align=True)
+            # Pull only acts while Stretch and Chain are both on.
+            pulls.enabled = stretch and chain
+            for pole in poles:
+                pulls.prop(pole.bone, PULL_PROPERTIES[kind], text=_pull_label(pole.name), slider=True)
 
 
 def _draw_ik_fk_switch_rows(layout, arm):

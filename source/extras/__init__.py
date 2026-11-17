@@ -47,94 +47,124 @@ from . import collection_presets
 from . import ik_floor_contact
 from . import custom_ik
 from . import custom_components
+from . import mirror_bone
+from . import performance_probe
+from . import smash_toolbar
+
+# Track attempts as well as successful modules so a half-registered feature
+# is cleaned up without trying to unregister features we have not reached.
+_registration_modules = globals().get('_registration_modules', [])
+
+
+def _register_module(module):
+    _registration_modules.append(module)
+    module.register()
+
+
+def _unregister_module(module):
+    if module not in _registration_modules:
+        return
+    _registration_modules.remove(module)
+    try:
+        module.unregister()
+    except Exception:
+        import traceback
+        traceback.print_exc()
+
 
 # Explicit registration function for the package
 def register():
-    clipboard_image.register()
+    _register_module(clipboard_image)
     # Register reset_animation first to ensure it's available for the panel
-    reset_animation.register()
+    _register_module(reset_animation)
     
     # Register mirror_animation
-    mirror_animation.register()
+    _register_module(mirror_animation)
+    _register_module(mirror_bone)
 
-    roll_copy.register()
-    stage_tools.register()
+    _register_module(roll_copy)
+    _register_module(stage_tools)
     
     # Register rename_utils
-    rename_utils.register()
+    _register_module(rename_utils)
     
     # Register animation_scroll
-    animation_scroll.register()
-    timeline_fps.register()
-    dopesheet_split.register()
-    refresh_bone_drawing.register()
-    collection_presets.register()
-    ik_floor_contact.register()
-    data_layers.register()
-    startup_gate.register()
-    anim_layers_prompt.register()
-    custom_ik.register()
-    custom_components.register()
-    viewport_capture.register()
-    face_picker.register()
-    eye_rig.register()
-    smash_viewport.register()
-    create_animation_rig.register()
+    _register_module(animation_scroll)
+    _register_module(timeline_fps)
+    _register_module(dopesheet_split)
+    _register_module(refresh_bone_drawing)
+    _register_module(collection_presets)
+    _register_module(ik_floor_contact)
+    _register_module(data_layers)
+    _register_module(startup_gate)
+    _register_module(anim_layers_prompt)
+    _register_module(custom_ik)
+    _register_module(custom_components)
+    _register_module(viewport_capture)
+    _register_module(face_picker)
+    _register_module(eye_rig)
+    _register_module(smash_viewport)
+    _register_module(performance_probe)
+    _register_module(smash_toolbar)
+    _register_module(create_animation_rig)
     
     # Register misc_panel first since IK panel depends on it
-    misc_panel.register()
+    _register_module(misc_panel)
     # Ensure user_poses module is imported so class references are available
     # (classes are registered via new_classes_to_register)
     
     # Register FK/IK modules
-    fk_to_ik.register()
-    bulk_ik.register()
-    create_ik_arms.register()
-    create_ik_legs.register()
-    create_ik_armsandlegs.register()
-    ik_fk_switch.register()
-    ik_pole_alignment.register()
+    _register_module(fk_to_ik)
+    _register_module(bulk_ik)
+    _register_module(create_ik_arms)
+    _register_module(create_ik_legs)
+    _register_module(create_ik_armsandlegs)
+    _register_module(ik_fk_switch)
+    _register_module(ik_pole_alignment)
     
 def unregister():
-    clipboard_image.unregister()
-    custom_components.unregister()
-    custom_ik.unregister()
-    face_picker.unregister()
-    smash_viewport.unregister()
-    eye_rig.unregister()
-    create_animation_rig.unregister()
-    viewport_capture.unregister()
-    ik_floor_contact.unregister()
-    anim_layers_prompt.unregister()
-    startup_gate.unregister()
-    data_layers.unregister()
-    collection_presets.unregister()
-    refresh_bone_drawing.unregister()
-    dopesheet_split.unregister()
-    timeline_fps.unregister()
+    _unregister_module(smash_toolbar)
+    _unregister_module(performance_probe)
+    _unregister_module(clipboard_image)
+    _unregister_module(custom_components)
+    _unregister_module(custom_ik)
+    _unregister_module(face_picker)
+    _unregister_module(smash_viewport)
+    _unregister_module(eye_rig)
+    _unregister_module(create_animation_rig)
+    _unregister_module(viewport_capture)
+    _unregister_module(ik_floor_contact)
+    _unregister_module(anim_layers_prompt)
+    _unregister_module(startup_gate)
+    _unregister_module(data_layers)
+    _unregister_module(collection_presets)
+    _unregister_module(refresh_bone_drawing)
+    _unregister_module(dopesheet_split)
+    _unregister_module(timeline_fps)
     # Unregister animation_scroll
-    animation_scroll.unregister()
+    _unregister_module(animation_scroll)
     
     # Unregister rename_utils
-    rename_utils.unregister()
+    _unregister_module(rename_utils)
     
     # Unregister reset_animation
-    reset_animation.unregister()
+    _unregister_module(reset_animation)
     
-    roll_copy.unregister()
-    stage_tools.unregister()
+    _unregister_module(roll_copy)
+    _unregister_module(stage_tools)
 
     # Unregister mirror_animation
-    mirror_animation.unregister()
+    _unregister_module(mirror_animation)
+    _unregister_module(mirror_bone)
     
     # Unregister FK/IK modules (reverse order)
-    ik_pole_alignment.unregister()
-    create_ik_armsandlegs.unregister()
-    create_ik_legs.unregister()
-    create_ik_arms.unregister()
-    ik_fk_switch.unregister()
-    fk_to_ik.unregister()
-    bulk_ik.unregister()
+    _unregister_module(ik_pole_alignment)
+    _unregister_module(create_ik_armsandlegs)
+    _unregister_module(create_ik_legs)
+    _unregister_module(create_ik_arms)
+    _unregister_module(ik_fk_switch)
+    _unregister_module(fk_to_ik)
+    _unregister_module(bulk_ik)
     
     # Unregister misc_panel last
-    misc_panel.unregister()
+    _unregister_module(misc_panel)

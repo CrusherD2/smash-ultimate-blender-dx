@@ -19,7 +19,7 @@ from .fcurve_compat import (
     remove_fcurve,
     style_visibility_fcurve,
 )
-from .visibility_tracks import merge_raw_visibility_tracks
+from .visibility_tracks import is_excluded_visibility_name, merge_raw_visibility_tracks
 
 RAW_ANIM_FORMAT = "sub_raw_anim"
 RAW_ANIM_VERSION = 1
@@ -199,10 +199,20 @@ def _get_sap_action(arma: bpy.types.Object, bone_action: bpy.types.Action) -> bp
     if sap_action is not None:
         return sap_action
     animation_data = getattr(arma.data, "animation_data", None)
-    data_action = getattr(animation_data, "action", None) if animation_data else None
+    from .data_overlay import base_action
+    data_action = base_action(animation_data)
     if data_action is not None and data_action.name.endswith(" SAP Data"):
         return data_action
     return None
+
+
+def _is_excluded_visibility_curve(armature, path):
+    match = _VIS_FCURVE_REGEX.match(path)
+    if match is None:
+        return False
+    entries = armature.data.sub_anim_properties.vis_track_entries
+    index = int(match.group(1))
+    return index < len(entries) and is_excluded_visibility_name(entries[index].name)
 
 
 def _export_visibility_tracks(
@@ -248,6 +258,8 @@ def _import_visibility_tracks(
     if not visibility_tracks:
         return None, 0
     visibility_tracks = merge_raw_visibility_tracks(arma, visibility_tracks)
+    if not visibility_tracks:
+        return None, 0
 
     if arma.data.animation_data is None:
         arma.data.animation_data_create()
@@ -360,6 +372,8 @@ def export_raw_animation(
     frame_start: int,
     frame_end: int,
     operator: bpy.types.Operator | None = None,
+    transform_keep_bone_names: list[str] | None = None,
+    strip_translation: bool = False,
 ) -> bool:
     if action is None:
         if operator is not None:
@@ -372,9 +386,16 @@ def export_raw_animation(
         source_fcurves = get_all_action_fcurves(action, id_type="OBJECT")
 
     from . import raw_rig
-    def serialize_curves(curves):
+    keep_names = set(transform_keep_bone_names) if transform_keep_bone_names is not None else None
+    def serialize_curves(curves, filter_pose=False):
         entries=[]
         for fc in curves:
+            match = _BONE_FCURVE_REGEX.match(fc.data_path)
+            if filter_pose:
+                if keep_names is not None and (match is None or match[1] not in keep_names):
+                    continue
+                if strip_translation and (fc.data_path == 'location' or (match and match[2] == 'location')):
+                    continue
             keys=[_serialize_keyframe(k) for k in fc.keyframe_points if frame_start <= k.co.x <= frame_end]
             if not keys and not fc.modifiers: continue
             match=_BONE_FCURVE_REGEX.match(fc.data_path)
@@ -384,9 +405,12 @@ def export_raw_animation(
             if match: entry.update(bone=match[1],property=match[2])
             entries.append(entry)
         return entries
-    fcurve_entries=serialize_curves(source_fcurves)
+    fcurve_entries=serialize_curves(source_fcurves, filter_pose=True)
     data_action=getattr(getattr(arma.data,'animation_data',None),'action',None)
-    data_entries=serialize_curves(get_fcurves_for_assigned_slot(arma.data)) if data_action else []
+    data_entries = serialize_curves(
+        fc for fc in get_fcurves_for_assigned_slot(arma.data)
+        if not _is_excluded_visibility_curve(arma, fc.data_path)
+    ) if data_action else []
 
     visibility_tracks: list[dict] = []
     sap_action = _get_sap_action(arma, action)
@@ -407,7 +431,8 @@ def export_raw_animation(
         "frame_end": int(frame_end),
         "fcurves": fcurve_entries,
         "data_fcurves": data_entries,
-        "rig": raw_rig.capture(arma),
+        "rig": raw_rig.capture(arma) if keep_names is None else None,
+        "strip_translation": strip_translation,
         "visibility_tracks": visibility_tracks,
     }
 
@@ -598,6 +623,9 @@ def import_raw_animation(
         arma.animation_data_create()
 
     if snapshot: raw_rig.restore(context, arma, snapshot)
+    data_anim = arma.data.animation_data
+    if data_anim is not None and data_anim.use_tweak_mode:
+        data_anim.use_tweak_mode = False
     ik_setup = plan_ik_rig_setup(arma.data, fcurve_entries) if fcurve_entries and not snapshot else None
     if ik_setup and not ensure_ik_rig_for_raw_import(context, arma, ik_setup, operator):
         return False
@@ -616,6 +644,10 @@ def import_raw_animation(
         # Assign before writing so fcurve_ensure_for_datablock binds the slot.
         ensure_action_slot(action, arma)
         assign_action(arma.animation_data, action)
+
+    if data.get('strip_translation'):
+        for pb in arma.pose.bones:
+            pb.location = (0.0, 0.0, 0.0)
 
     quaternion_bones: set[str] = set()
     keyframe_count = 0
@@ -653,6 +685,8 @@ def import_raw_animation(
         visibility_tracks,
     )
     keyframe_count += vis_keyframe_count
+    data_entries = [entry for entry in data_entries
+                    if not _is_excluded_visibility_curve(arma, entry['data_path'])]
     if data_entries:
         if sap_action is None:
             sap_action=bpy.data.actions.new(f"{arma.name} {action.name} SAP Data")
@@ -683,7 +717,12 @@ def import_raw_animation(
             return False
 
     if sap_action is not None:
-        assign_action(arma.data.animation_data, sap_action)
+        from ..extras.anim_layers_compat import in_plain_scope
+        if in_plain_scope(arma):
+            assign_action(arma.data.animation_data, sap_action)
+        else:
+            from .data_overlay import set_base_action
+            set_base_action(arma.data.animation_data, sap_action)
 
     if fcurve_entries or sap_action is not None:
         from .anim_data import mark_sap_sync_known

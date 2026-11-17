@@ -154,6 +154,10 @@ with tempfile.TemporaryDirectory() as directory:
     assert result == {'FINISHED'}, message
     actual_idle = {n:obj.pose.bones[n].matrix.copy() for n in path}
     compare({3:expected_idle},{3:actual_idle},'idle pose IK match')
+    # The default (no ik_enabled) detects the IK controls and matches them too.
+    result, message = idle.apply_pose_with_options(bpy.context,json.dumps(pose))
+    assert result == {'FINISHED'}, message
+    compare({3:expected_idle},{3:{n:obj.pose.bones[n].matrix.copy() for n in path}},'idle pose IK auto-detect')
     matched = capture()
 assert obj.animation_data.action == original
 assert mutes == [c.mute for pb in obj.pose.bones for c in pb.constraints]

@@ -78,6 +78,7 @@ def _update_eye_look_live_preview(self, context):
 
 def register():
     from .extras.face_picker import SUB_PG_face_picker_data
+    from .anim import throw_preview
 
     Armature.sub_anim_properties = PointerProperty(
         type=anim_data.SUB_PG_sub_anim_data
@@ -109,6 +110,17 @@ def register():
     Object.sub_shpc = PointerProperty(
         type=SUB_PG_shpc_settings
     )
+    Object.sub_make_thrown = BoolProperty(
+        name="Make Character Thrown",
+        description="Preview this character's Rot bone attached to the attacker's Throw bone",
+        update=throw_preview.update_link,
+    )
+    Object.sub_thrown_attacker = PointerProperty(
+        name="Attacker Armature",
+        type=Object,
+        poll=throw_preview.poll_attacker,
+        update=throw_preview.update_link,
+    )
 
 
 # (owner type, attribute) for every pointer register() adds, so unregister()
@@ -124,6 +136,8 @@ _POINTERS = (
     (Mesh, 'sub_swing_data_linked_mesh'),
     (Collection, 'sub_swing_collection_props'),
     (Object, 'sub_shpc'),
+    (Object, 'sub_make_thrown'),
+    (Object, 'sub_thrown_attacker'),
 )
 
 
@@ -159,6 +173,16 @@ class AnimationImportFile(PropertyGroup):
         description="Include this animation when importing selected animations",
         default=False,
     )
+
+
+class DataOverlayBrowser(PropertyGroup):
+    animation_import_folders: CollectionProperty(type=AnimationImportFolder)
+    animation_import_folder_path: StringProperty(subtype='DIR_PATH')
+    animation_import_files: CollectionProperty(type=AnimationImportFile)
+    animation_import_files_index: IntProperty()
+    animation_import_selection_anchor: StringProperty(options={'HIDDEN'})
+    start_frame: IntProperty(name='Start Frame', default=1)
+
 
 class IdlePoseItem(PropertyGroup):
     is_custom: BoolProperty(default=False)
@@ -428,6 +452,7 @@ class SubSceneProperties(PropertyGroup):
         default=""
     )
     animation_import_folders: CollectionProperty(type=AnimationImportFolder)
+    data_overlay_browser: PointerProperty(type=DataOverlayBrowser)
 
     animation_import_folder_path: StringProperty(
         name="Animation Import Folder Path",
@@ -492,9 +517,10 @@ class SubSceneProperties(PropertyGroup):
         description="After creating the animation rig, remove keys that sit on baked interpolation so only the keys that change the pose remain",
         default=True,
     )
+    # Legacy: idle poses now detect IK controls on their own; kept so old blends still load.
     idle_pose_ik_enabled: BoolProperty(
         name="IK Enabled",
-        description="Match and key existing IK controls to the idle pose at this frame",
+        description="Legacy; idle poses now detect IK controls on their own",
         default=False,
     )
     idle_pose_include_trans: BoolProperty(
@@ -650,11 +676,6 @@ class SubSceneProperties(PropertyGroup):
         description="Include finger bones (FingerL11, FingerR23, etc.) in the mirroring process",
         default=True
     )
-    mirror_smash_y_anim_flip: BoolProperty(
-        name="Smash Y Anim Flip",
-        description="Use Studio SB anim_flip for Y-axis mirroring (best for imported nuanmb animations on standard Smash rigs). Off uses fcurve mirroring like X/Z",
-        default=False,
-    )
     anim_include_transform: BoolProperty(
         name="Include Transform",
         description="Include Transform Track",
@@ -785,6 +806,11 @@ class SubSceneProperties(PropertyGroup):
         name="Transform Override Bone List",
         description="Bones listed here are used to filter which bones receive transform overrides",
         type=export_anim.SUB_PG_bone_override_item
+    )
+    anim_export_keep_list_only: BoolProperty(
+        name="Export Only Keep List",
+        description="Thrown export: keep only listed bone rotation and scale, and always strip all location animation, regardless of override flags or Include/Exclude mode. Source Blender keyframes are preserved",
+        default=False
     )
     anim_override_bone_list_index: IntProperty(
         name="Transform Override Bone List Index",

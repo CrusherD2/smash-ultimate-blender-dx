@@ -20,6 +20,7 @@ OLD = {
     'source/removed.py': 'gone in the new version\n',
     'native/bin/lib.dll': 'old dll\n',
     '.current_commit': 'abc\n',
+    '.current_update_channel': 'dev\n',
     '.git/HEAD': 'ref: refs/heads/main\n',
     'source/__pycache__/a.cpython-311.pyc': 'cache\n',
 }
@@ -58,7 +59,7 @@ class InstallTest(unittest.TestCase):
     def test_replaces_files_removes_old_ones_and_keeps_protected(self):
         install.install_archive(self.archive, self.addon)
         expected = dict(NEW)
-        for kept in ('.current_commit', '.git/HEAD', 'source/__pycache__/a.cpython-311.pyc'):
+        for kept in ('.current_commit', '.current_update_channel', '.git/HEAD', 'source/__pycache__/a.cpython-311.pyc'):
             expected[kept] = OLD[kept]
         self.assertEqual(tree(self.addon), expected)
         self.assertEqual(os.listdir(self.addon.parent), ['smash-ultimate-blender'])

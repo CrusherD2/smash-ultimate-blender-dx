@@ -27,8 +27,10 @@ addon update:
 - Linux: `native/bin/libssbh_blender_preview.so` (Vulkan)
 - macOS: `native/bin/libssbh_blender_preview.dylib` (Metal, Intel + Apple Silicon)
 
-Linux and macOS use CPU blit into the viewport (no DX/GL interop). Rebuild
-and replace the matching file when the crate changes.
+Linux and macOS use CPU blit into the viewport. Windows uses DX12/OpenGL
+interop with Blender's OpenGL backend and CPU readback with its Vulkan backend.
+Current builds submit readback at frame change and upload only the covered
+rectangle. Rebuild and replace the matching file when the crate changes.
 
 ## Build
 

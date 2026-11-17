@@ -47,10 +47,8 @@ class SUB_PT_update_plugin(Panel):
 
     @classmethod
     def poll(cls, context):
-        # LOCAL_VERSION_AHEAD is a cached flag from the last check, so this stays
-        # cheap enough for a poll and keeps the panel hidden on newer local builds.
-        from .version_check import UPDATE_AVAILABLE, LOCAL_VERSION_AHEAD
-        return bool(UPDATE_AVAILABLE) and not LOCAL_VERSION_AHEAD
+        from .version_check import update_is_available
+        return update_is_available()
 
     def draw(self, context):
         from . import version_check as vc
@@ -63,7 +61,9 @@ class SUB_PT_update_plugin(Panel):
 
         col = layout.column(align=True)
         col.label(text=f"Installed: v{format_version(vc.LOCAL_ADDON_VERSION)}")
-        col.label(text=f"Available: v{format_version(vc.REMOTE_ADDON_VERSION)}", icon='IMPORT')
+        col.label(text=f"Available: v{format_version(vc.REMOTE_ADDON_VERSION)} ({vc.UPDATE_CHANNEL})", icon='IMPORT')
+        if vc.UPDATE_CHANNEL == vc.DEV_CHANNEL:
+            col.label(text=f"Dev commit {vc.LATEST_COMMIT_SHA[:8]}")
         if vc.LATEST_COMMIT_DATE:
             col.label(text=f"Published: {vc.LATEST_COMMIT_DATE[:10]}")
 
@@ -82,7 +82,8 @@ class SUB_PT_update_plugin(Panel):
             row = layout.row()
             row.scale_y = 1.4
             row.enabled = vc.UPDATE_BLENDER_COMPATIBLE
-            row.operator("sub.download_update", text="Download & Install Update", icon='IMPORT')
+            label = "Install Stable" if vc.RETURNING_TO_STABLE else "Download & Install Update"
+            row.operator("sub.download_update", text=label, icon='IMPORT')
         elif vc.UPDATE_STATUS == "checking":
             layout.label(text="Checking for updates...", icon='INFO')
         elif vc.UPDATE_STATUS == "downloading":
@@ -108,10 +109,7 @@ class SUB_PT_updater_settings(Panel):
 
     @classmethod
     def poll(cls, context):
-        # LOCAL_VERSION_AHEAD is a cached flag from the last check, so this stays
-        # cheap enough for a poll and keeps the panel hidden on newer local builds.
-        from .version_check import UPDATE_AVAILABLE, LOCAL_VERSION_AHEAD
-        return bool(UPDATE_AVAILABLE) and not LOCAL_VERSION_AHEAD
+        return SUB_PT_update_plugin.poll(context)
 
     def draw(self, context):
         from . import version_check as vc
@@ -125,7 +123,7 @@ class SUB_PT_updater_settings(Panel):
         if prefs is not None:
             layout.prop(prefs, "show_update_popup")
         layout.operator("sub.check_for_updates", text="Check for Updates", icon='FILE_REFRESH')
-        if vc.UPDATE_STATUS not in {"downloading", "installing"}:
+        if vc.UPDATE_STATUS == "idle":
             row = layout.row()
             row.enabled = vc.UPDATE_BLENDER_COMPATIBLE
             row.operator("sub.download_update", text="Force Download & Install", icon='IMPORT')
@@ -133,7 +131,7 @@ class SUB_PT_updater_settings(Panel):
         layout.separator()
         col = layout.column(align=True)
         col.label(text=f"Repository: {vc.REPO}")
-        col.label(text=f"Branch: {vc.BRANCH}")
+        col.label(text=f"Branch: {vc.UPDATE_CHANNEL}")
         col.label(text=f"Installed commit: {(vc.CURRENT_COMMIT_SHA or 'unknown')[:8]}")
         col.label(text=f"Latest commit: {(vc.LATEST_COMMIT_SHA or 'unknown')[:8]}")
 

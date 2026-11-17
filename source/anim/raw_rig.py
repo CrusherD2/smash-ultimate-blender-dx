@@ -5,6 +5,7 @@ import json
 import math
 import bpy
 from mathutils import Matrix
+from .throw_preview import is_preview_constraint, update_link
 
 SKIP={'rna_type','name','matrix','matrix_basis','matrix_world','matrix_local','matrix_parent_inverse','parent','constraints','animation_data','data','custom_shape','custom_shape_transform'}
 
@@ -165,6 +166,8 @@ def capture(obj):
     def constraints(owner):
         result=[]
         for con in owner.constraints:
+            if is_preview_constraint(con):
+                continue
             entry={'type':con.type,'name':con.name,'values':scalar_rna(con),'pointers':{}}
             for prop in con.bl_rna.properties:
                 if prop.type=='POINTER' and not prop.is_readonly and prop.identifier!='rna_type':
@@ -195,8 +198,13 @@ def capture(obj):
             'bone':scalar_rna(b),'bone_props':props(b),'pose':scalar_rna(pb),'pose_props':props(pb),
             'shape':shape.name if shape else None,'shape_transform':pb.custom_shape_transform.name if pb.custom_shape_transform else None,
             'color':b.color.palette,'collections':[c.name for c in b.collections], 'constraints':constraints(pb)})
+    object_props = props(obj)
+    object_addon = addon_state(obj)
+    for key in ('sub_make_thrown', 'sub_thrown_attacker'):
+        object_props.pop(key, None)
+        object_addon.pop(key, None)
     result={'bones':bones,'widgets':widgets,'collections':[{'name':c.name,'visible':c.is_visible} for c in obj.data.collections_all],
-        'object_props':props(obj),'data_props':props(obj.data),'object_addon':addon_state(obj),'data_addon':addon_state(obj.data),
+        'object_props':object_props,'data_props':props(obj.data),'object_addon':object_addon,'data_addon':addon_state(obj.data),
         'drivers':drivers(obj),'data_drivers':drivers(obj.data),'objects':{}}
     done={obj.name}
     while set(objects)-done:
@@ -327,3 +335,4 @@ def restore(context,obj,snapshot):
     drivers(obj,snapshot.get('drivers',[]))
     drivers(obj.data,snapshot.get('data_drivers',[]))
     if mode in {'OBJECT','POSE'}: bpy.ops.object.mode_set(mode=mode)
+    update_link(obj, context)

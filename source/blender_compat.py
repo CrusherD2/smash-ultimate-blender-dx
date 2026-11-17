@@ -89,45 +89,58 @@ def ensure_action_slot(action, id_data, id_type=None):
         return None
 
 
-def _find_action_slot(animation_data, action):
-    """Find the slot on action that matches this animation_data owner."""
-    if action is None or not hasattr(animation_data, 'action_slot'):
+def slot_has_channels(action, slot):
+    """True when slot owns at least one F-Curve in action (layered actions)."""
+    if action is None or slot is None:
+        return False
+    for layer in getattr(action, 'layers', ()):
+        for strip in getattr(layer, 'strips', ()):
+            try:
+                bag = strip.channelbag(slot)
+            except (AttributeError, TypeError, RuntimeError):
+                continue
+            if bag is not None and len(bag.fcurves) > 0:
+                return True
+    return False
+
+
+def _slot_fits(slot, id_type):
+    slot_type = _slot_id_type(slot)
+    return slot_type in (id_type, 'UNSPECIFIED', None, '')
+
+
+def playable_action_slot(action, id_data, id_type=None, *, preferred=None):
+    """Resolve the owner or a unique keyed slot, leaving ambiguous choices to Blender."""
+    if action is None or id_data is None:
         return None
-    owner = animation_data.id_data
-    owner_name = owner.name
-    id_type = id_type_for_id_data(owner)
-
     slots = getattr(action, 'slots', None)
-    if slots:
-        for slot in slots:
-            if _slot_id_type(slot) == id_type and slot_display_name(slot) == owner_name:
-                return slot
-
-    if hasattr(animation_data, 'action_suitable_slots'):
-        for slot in animation_data.action_suitable_slots:
-            if slot_display_name(slot) == owner_name:
-                return slot
-        if animation_data.action_suitable_slots:
-            return animation_data.action_suitable_slots[0]
-
-    if slots:
-        for slot in slots:
-            if _slot_id_type(slot) == id_type:
-                return slot
-        if len(slots) > 0:
-            return slots[0]
-    return None
+    if slots is None:
+        return None
+    if id_type is None:
+        id_type = id_type_for_id_data(id_data)
+    fitting = [slot for slot in slots if _slot_fits(slot, id_type)]
+    keyed = [slot for slot in fitting if slot_has_channels(action, slot)]
+    if preferred in keyed:
+        return preferred
+    named = next((slot for slot in fitting if slot_display_name(slot) == id_data.name), None)
+    if named in keyed:
+        return named
+    if len(keyed) == 1:
+        return keyed[0]
+    if keyed or named is not None:
+        return named
+    return ensure_action_slot(action, id_data, id_type)
 
 
 def assign_action(animation_data, action):
     """Assign an action and, on 4.4+/5.x, a slot compatible with the animated ID."""
     if animation_data is None:
         return
+    preferred = getattr(animation_data, 'action_slot', None) if animation_data.action == action else None
     animation_data.action = action
     if action is None:
         return
-    ensure_action_slot(action, animation_data.id_data)
-    slot = _find_action_slot(animation_data, action)
+    slot = playable_action_slot(action, animation_data.id_data, preferred=preferred)
     if slot is not None:
         try:
             animation_data.action_slot = slot

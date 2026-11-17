@@ -2,7 +2,7 @@
 
 [![wiki](https://img.shields.io/badge/wiki-guide-success)](https://github.com/ssbucarlos/smash-ultimate-blender/wiki)
 
-Blender addon for Super Smash Bros. Ultimate models and animations. This is the **animation-workflow** fork of [ssbucarlos/smash-ultimate-blender](https://github.com/ssbucarlos/smash-ultimate-blender). It keeps the original import/export pipeline and adds the animator-facing tools below.
+Blender addon for Super Smash Bros. Ultimate models and animations. This fork of [ssbucarlos/smash-ultimate-blender](https://github.com/ssbucarlos/smash-ultimate-blender) keeps the original import/export pipeline and adds the animator-facing tools below.
 
 If you only need vanilla model and animation I/O, the [upstream addon](https://github.com/ssbucarlos/smash-ultimate-blender) is enough. Use this fork if you want Smash Viewport, the animation rig, folder/raw anim workflows, retargeting, facial tools, and the rest of the Ultimate tab extras.
 
@@ -78,7 +78,7 @@ detection rules, frame conventions, and backup behavior.
 - Export the current action, or batch export from a matching multi-select checkbox list. Refreshing the list leaves every action unchecked; the batch button shows the selected count
 - Export runs synchronously and restores the active actions, action slots, current frame/subframe, and auto-key setting after success or failure. Batch clips without SAP data no longer inherit the previous clip's SAP action
 - **Export Raw Animation** and **Include Raw with .NUANMB Export** live in the **Raw Animations** panel, not here
-- Bone override list, populate-from-armature, **Thrown** preset
+- Bone override list, populate-from-armature, **Thrown** preset. Thrown enables **Export Only Keep List** for single and batch `.nuanmb` exports: hip/waist/bust, neck/head, and left/right clavicles, shoulders, arms, elbows, wrists, hands, legs, knees, feet, and toes. All other bone transform tracks (including fingers and helpers) are omitted entirely. Edit the list to customize it or disable the checkbox for normal export. Thrown also removes all location animation, including on kept bones, from `.nuanmb` and paired `.rawanim` exports. Re-import preserves this sparse set of keys without generating helper or location keys. Source Blender keyframes are preserved.
 - Bones named `BL_*` are skipped on anim (and model) export so helper controls never ship in-game
 
 ### Raw Animations
@@ -150,7 +150,7 @@ Setup details: [Model workflow folders](docs/model-workflow-folders.md).
 - **Live Floor Contact** — calibrate heel/toe or palm/finger points, keep them above a world-Z floor, plant limbs manually or at editable markers, and optionally align rotation or adjust `Trans` height. The constraint/driver setup is live and non-destructive; calibration can be saved in Armature Collection Presets. See [Live IK floor contact](docs/ik-floor-contact.md)
 - **Reverse heel lift** — leave `FootIK` and `ToeIK` in place and rotate `FootRollIK` to raise/rotate the heel and ankle around the stationary toe. For a chain such as `FootL → ToeL → BaseToeL`, the last toe bone (`BaseToeL`) stays grounded while the foot and preceding toe segment move around it. Parented toe descendants are recognized even with Blender's **Connected** option off, and they are found through the foot's hierarchy rather than by name, so rigs that split the toe into `Toe1L` / `Toe2L` instead of a plain `ToeL` still get the roll controls. `ToeIK` independently rotates the terminal toe. Fresh IK automatically sets up the corrected pivot; no repair button or floor-contact setup is needed. Exact planting requires a reachable ankle target or enabled leg stretch; live floor correction can move the whole foot. See [Live IK floor contact](docs/ik-floor-contact.md)
 - **Independent toe articulation** — multi-joint feet also get `ToeBendIKL/R`. Rotate this control to bend the foot relative to the first toe joint while the toe chain remains stationary; combine it with `FootRollIK` for heel lift. Zero bend preserves the existing roll. Single-toe feet need no extra control. Matching, keying, and Bake & Remove include the new control.
-- **Mirror Animation** — space, Smash Y Anim Flip, custom extra bones, **Mirror All Loaded Animations**. Newly imported actions rebuild their Smash pose cache from the source `.nuanmb` when first needed; if the source has moved, mirroring falls back to the armature-derived pose path
+- **Mirror Animation** — Y swaps left and right across the rig's rest symmetry plane (Trans keeps its direction, IK controls and pole angles cross over), custom extra bones, **Mirror All Loaded Animations**. X / Z negate fixed channels, with the chosen space
 - **Misc Anim Stuff** (collapsible) — Transfer Hip Animation to Trans, Reset Bone Locations, Ground Character, Invert Positive and Negative, Remove Animation from Swing Bones, **GIF or Photo** (also on the Action Editor header)
 - **Animation Layers** — works with the Animation Layers add-on if you own it (tested with 2.2.10; it is never bundled or modified). Its layer list opens from the Animation Layers entry in this panel and in the animation import/export panels, for armatures and cameras. Everything else below also works with plain NLA tracks
   - **Export combines the layers.** `.nuanmb` export (bones, material, visibility, camera) evaluates every unmuted layer with its blend mode, influence and timing, so the file matches the viewport. Export Doctor lists the layers being combined and warns about layers that don't cover the exported frames
@@ -228,6 +228,10 @@ loop point, and visibility/material jumps. **Reconcile Endpoints** and
 A → B transition blended the way the game does it, then restore your
 animation. See [Loop & Transition Lab](docs/loop-transition-lab.md).
 
+### Smash Toolbar
+
+Choose **Smash Toolbar** from a Blender area's editor menu to create a strip of favorites. Right-click a command, setting, Animation Importer list, or Idle Pose Library list and choose **Add to Smash Toolbar**. Use the toolbar's gear menu to reorder items, change icons, and organize buttons into groups.
+
 ### GIF or Photo and Animation Navigation
 
 On the Action Editor / Dope Sheet header (and in Animation Tools):
@@ -259,9 +263,17 @@ The separate [Attribute Renamer](docs/attribute-renamer.md) panel repairs first
 UV/color attribute names and can rename material/image datablocks. Read its
 scope carefully: the material and image commands affect the whole blend file.
 
-### Texture optimization
+### Texture resizing
 
-Select an object with an Ultimate material, then use **Optimize Textures** in its material UI. Choose which assigned images to resize and how many times to halve each dimension; the dialog previews dimensions and total pixel reduction. Zero steps keeps the original size, and dimensions never fall below one pixel.
+Select an object with an Ultimate material, then use **Resize Textures** in its material UI. For each assigned image, choose **Downsample** (halve width and height one or more times) or **Upscale** (2x or 4x). The dialog previews each texture's new size and the total pixel change. Zero halving steps keeps the original size, dimensions never fall below one pixel, and upscaled results are limited to 16384 pixels per side.
+
+**AI upscaling** (Windows, needs a Vulkan-capable GPU) runs the same Real-ESRGAN models as SSBH Studio. When you first upscale, the dialog offers **Install AI Upscaler**, which downloads the official `realesrgan-ncnn-vulkan` package (about 45 MB) and verifies it against a pinned checksum. Blender's *Allow Online Access* preference must be on for this. The package lives in `%LOCALAPPDATA%\SSBH Studio\upscalers`, so an install from either tool is shared with the other. The dialog has three settings:
+
+- **Model:** *General Detail* keeps texture and grain; *Illustration* and *Fast Illustration* suit flat or cel-shaded art.
+- **Seamless Edges:** wraps the edges for textures that tile.
+- **AI on Normal/Data Maps:** also sends normal maps (Texture4) and Non-Color textures through the model. It is off by default, because the model invents detail that corrupts normals and packed channels. Without it, those textures get a plain resize, and normal maps are renormalized.
+
+Alpha never goes through the model; it is resized separately. Without the AI upscaler, upscaling falls back to a plain resize.
 
 Shared images are resized once and change in every material using them. Built-in defaults, linked images, unsupported image types, and unavailable data are skipped. Results support Undo and are packed into the file; **save the `.blend`** to keep them. Export textures afterward to write the resized `.nutexb` files.
 
@@ -416,9 +428,7 @@ Still here, documented on the [upstream wiki](https://github.com/ssbucarlos/smas
 
 Tutorials for the shared import/export flow are on the [wiki](https://github.com/ssbucarlos/smash-ultimate-blender/wiki).
 
-1. Download this fork, not the upstream zip
-   - Latest: GitHub → [CrusherD2/smash-ultimate-blender](https://github.com/CrusherD2/smash-ultimate-blender) → branch **`animation-workflow`** → Code → **Download ZIP**
-   - Or a specific commit from that branch
+1. Download the [Stable ZIP from joobert/smash-ultimate-blender](https://github.com/joobert/smash-ultimate-blender/archive/refs/heads/main.zip).
 2. Blender → Edit → Preferences → Add-ons → Install From Disk → pick the zip
 3. Enable **Smash Ultimate Blender Tools**
 4. In the 3D Viewport, open the Sidebar (`N`) and open the **Ultimate** tab. **If the tab is missing, switch to Object or Pose mode** (Edit Mesh hides most of these panels). Model Importer/Exporter, Swing, Material Re-Importer, Attribute Renamer, and Magic Exo Skel Maker are available in Pose mode too, not just Object mode
@@ -428,25 +438,35 @@ Tutorials for the shared import/export flow are on the [wiki](https://github.com
 
 64-bit **Blender 4.4+** and **Blender 5.x** on Windows, Linux, and macOS (including Apple Silicon). Smash Viewport needs a working DX12 / Vulkan / Metal GPU stack on those platforms.
 
-If Blender runs but the addon will not enable, open an issue on [this fork](https://github.com/CrusherD2/smash-ultimate-blender/issues).
+If Blender runs but the addon will not enable, open an issue on [this fork](https://github.com/joobert/smash-ultimate-blender/issues).
 
 ## Updating
 
 ### Auto-updater
 
-This fork watches the **`animation-workflow`** branch (not GitHub Releases). The check runs in the background at startup. When the branch has a higher add-on version (`bl_info['version']`), a popup shows that version's patch notes with **Update Now**, **Remind Me Later** (asks again next launch) and **Skip This Version** (quiet until a newer version is published). **Update Available!** also appears in the Ultimate tab. Equal or older remote versions, or versions that cannot be read, never count as an update. Installing restarts Blender, and it offers to save unsaved changes first.
+Choose a channel in **Preferences → Add-ons → Smash Ultimate Blender Tools → Plugin Updates**.
+
+- **Stable (main)** is the default. The updater offers a build when its add-on version increases.
+- **Development (dev)** is opt-in. The updater offers new commits even between version bumps. Use **Skip This Build** to skip a specific commit.
+- To leave Dev, select **Stable (main)** and choose **Install Stable** when offered. The stable build can have an earlier version number.
+
+The updater checks in the background at startup and downloads the exact commit it offers. Installing restarts Blender, with an option to save unsaved changes first.
 
 - **Patch notes** come from [`CHANGELOG.md`](CHANGELOG.md): add a `## <version>` section when bumping the version. If there is no matching section, recent commit messages are shown instead. After an update installs, a one-time **What's New** popup shows the new notes.
 - **Blender requirement:** if the update's `bl_info['blender']` is newer than the running Blender, there is no popup. The panel says which Blender version is required and disables installing.
 - **Turning the popup off:** Preferences › Add-ons › Smash Ultimate Blender Tools › Plugin Updates › *Show Update Popup*. A skipped version can be cleared there too.
 
-Version comparison uses the exact remote commit being checked. A local build with an equal or higher version keeps the panel hidden; use manual installation if you intentionally want a different build with the same version.
+Older installs still check CrusherD2's `animation-workflow` branch. Once the first release with update channels is available, install the Stable ZIP once to switch to this repository.
 
 Smash Viewport binaries ship in that zip. After an update that changes them, quit Blender completely once so the new `.dll` / `.so` / `.dylib` can load.
 
 ### Manual update
 
 Disable the addon, restart Blender, Remove, then install the new zip.
+
+## Contributing and releases
+
+Open feature and fix PRs against `dev`. Test the result there with the Development update channel. To publish a stable release, prepare the version bump and changelog on `dev`, then open a release PR from `dev` to `main`. Merge it after review and bring any stable-only fixes back to `dev`.
 
 ## Uninstalling
 
@@ -456,7 +476,7 @@ Disable the addon, restart Blender, then Remove.
 
 1. Export issues: run **Export Doctor** in the Ultimate tab, then consult [wiki: export issues](https://github.com/ssbucarlos/smash-ultimate-blender/wiki/Read-this-if-you-have-export-issues.-Or-want-to-avoid-Export-Issues)
 2. [Known issues](https://github.com/ssbucarlos/smash-ultimate-blender/wiki/Known-Blender-Issues)
-3. Fork-specific bugs: [CrusherD2/smash-ultimate-blender issues](https://github.com/CrusherD2/smash-ultimate-blender/issues)
+3. Fork-specific bugs: [joobert/smash-ultimate-blender issues](https://github.com/joobert/smash-ultimate-blender/issues)
 
 ## Running the tests
 

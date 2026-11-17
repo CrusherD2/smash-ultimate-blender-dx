@@ -31,7 +31,7 @@ import bpy
 
 from . import anim_layers_compat as compat
 from ..anim.fcurve_compat import get_all_action_fcurves, new_fcurve, remove_fcurve
-from ..blender_compat import ensure_action_slot, id_type_for_id_data
+from ..blender_compat import assign_action, ensure_action_slot, id_type_for_id_data, playable_action_slot, slot_has_channels
 
 TAG = re.compile(r'^SUB\[([0-9a-f]+)\](?: |$)')
 VIS_SUFFIX = ' [vis]'
@@ -244,7 +244,16 @@ def _new_action(obj, data, name):
     return action
 
 
+def _retain_keyed_action(action, id_type):
+    if action is not None and (
+        get_all_action_fcurves(action, id_type)
+        or any(slot_has_channels(action, slot) for slot in getattr(action, 'slots', ()))
+    ):
+        action.use_fake_user = True
+
+
 def _sync(obj, data, place):
+    from ..anim import data_overlay
     anim = data.animation_data or data.animation_data_create()
     id_type = id_type_for_id_data(data)
     items = list(obj.Anim_Layers)
@@ -253,26 +262,42 @@ def _sync(obj, data, place):
     if anim.use_tweak_mode:
         anim.use_tweak_mode = False
 
-    main_actions, vis_actions = {}, {}
+    main_actions, vis_actions, preferred_slots = {}, {}, {}
     for track in tagged_tracks(data):
-        action = track.strips[0].action if len(track.strips) else None
-        (vis_actions if is_vis_track(track) else main_actions)[track_uid(track)] = action
+        if track.strips:
+            uid, vis = track_uid(track), is_vis_track(track)
+            strip = track.strips[0]
+            (vis_actions if vis else main_actions)[uid] = strip.action
+            preferred_slots[uid, vis] = getattr(strip, 'action_slot', None)
 
-    if not main_actions:
-        # First sync: the data action that already exists becomes a layer.
+    native_base = data_overlay.base_track(anim)
+    switching_from_native = native_base is not None and not native_base.mute
+    if not main_actions or switching_from_native or not anim.use_nla:
+        # Capture the active data action on first sync, or after editing with
+        # Animation Layers turned off. Keep its explicitly assigned slot.
         first = anim.action
-        anim.action = None
+        preferred = getattr(anim, 'action_slot', None)
+        if first is None and switching_from_native and native_base.strips:
+            strip = native_base.strips[0]
+            first, preferred = strip.action, getattr(strip, 'action_slot', None)
         if first is not None:
             target = 0
-            if active > 0 and first.name != expected_sap_name(obj):
+            if not main_actions and native_base is None and active > 0 and first.name != expected_sap_name(obj):
                 target = active
-            main_actions[uids[target]] = first
-    elif anim.action is not None:
+            uid = uids[target]
+            main_actions[uid] = first
+            preferred_slots[uid, False] = preferred
+    if anim.action is not None:
+        # The only real user may be this assignment until the strip is ready.
+        if not any(strip.action == anim.action for track in tagged_tracks(data) for strip in track.strips):
+            _retain_keyed_action(anim.action, id_type)
         anim.action = None
+    if native_base is not None:
+        native_base.mute = True
     for index, action in place.items():
         if 0 <= index < len(uids) and action is not None:
-            ensure_action_slot(action, data)
-            main_actions[uids[index]] = action
+            uid = uids[index]
+            main_actions[uid] = action
 
     for index, (item, uid) in enumerate(zip(items, uids)):
         if main_actions.get(uid) is None:
@@ -305,26 +330,36 @@ def _sync(obj, data, place):
     current = [(track_uid(t), is_vis_track(t)) for t in tagged_tracks(data)]
     if current != wanted:
         for track in tagged_tracks(data):
+            for strip in track.strips:
+                _retain_keyed_action(strip.action, id_type)
             anim.nla_tracks.remove(track)
+        previous = native_base
         for uid, vis in wanted:
             index = uids.index(uid)
             action = vis_actions[uid] if vis else main_actions[uid]
-            track = anim.nla_tracks.new()
+            track = anim.nla_tracks.new(prev=previous) if previous is not None else anim.nla_tracks.new()
+            previous = track
             track.name = track_name(uid, items[index].name, vis)
             start = int(action.frame_range[0])
             strip = track.strips.new(track.name, start, action)
-            slot = ensure_action_slot(action, data)
+            slot = playable_action_slot(action, data, preferred=preferred_slots.get((uid, vis)))
             if slot is not None and hasattr(strip, 'action_slot'):
                 strip.action_slot = slot
 
     by_key = {(track_uid(t), is_vis_track(t)): t for t in tagged_tracks(data)}
     for (uid, vis), track in by_key.items():
         action = vis_actions.get(uid) if vis else main_actions.get(uid)
-        if action is not None and len(track.strips) and track.strips[0].action != action:
-            track.strips[0].action = action
-            slot = ensure_action_slot(action, data)
-            if slot is not None and hasattr(track.strips[0], 'action_slot'):
-                track.strips[0].action_slot = slot
+        if action is not None and track.strips:
+            strip = track.strips[0]
+            if strip.action != action:
+                _retain_keyed_action(strip.action, id_type)
+                strip.action = action
+            preferred = preferred_slots.get((uid, vis))
+            if preferred is not None and getattr(strip, 'action_slot', None) == preferred:
+                continue
+            slot = playable_action_slot(action, data, preferred=preferred)
+            if slot is not None and hasattr(strip, 'action_slot'):
+                strip.action_slot = slot
     obj_tracks = obj.animation_data.nla_tracks
     for index, uid in enumerate(uids):
         source_track = obj_tracks[index] if index < len(obj_tracks) else None
@@ -473,13 +508,31 @@ def _disable(data):
     anim = data.animation_data
     if anim is None:
         return
+    companions = tagged_tracks(data)
     if anim.use_tweak_mode:
+        if anim.nla_tracks.active not in companions:
+            return
         anim.use_tweak_mode = False
-    anim.use_nla = False
-    base = next((t for t in tagged_tracks(data) if not is_vis_track(t)), None)
+    base = next((track for track in companions if not is_vis_track(track)), None)
+    from ..anim import data_overlay
+    native_base = data_overlay.base_track(anim)
+    if native_base is not None:
+        if any(not track.mute or track.is_solo for track in companions):
+            if base is not None and base.strips:
+                strip = base.strips[0]
+                data_overlay.set_base_action(anim, strip.action, slot=getattr(strip, 'action_slot', None))
+            for track in companions:
+                track.is_solo = False
+                track.mute = True
+        return
+    if anim.use_nla:
+        anim.use_nla = False
     if base is not None and len(base.strips) and anim.action is None:
-        anim.action = base.strips[0].action
-        ensure_action_slot(anim.action, data)
+        strip = base.strips[0]
+        assign_action(anim, strip.action)
+        slot = getattr(strip, 'action_slot', None)
+        if slot is not None:
+            anim.action_slot = slot
 
 
 def set_layer_data_action(obj, index, action):
@@ -551,10 +604,8 @@ def remove_layers(obj):
         base_action = base.strips[0].action if base is not None and len(base.strips) else None
         for track in tagged_tracks(data):
             anim.nla_tracks.remove(track)
-        anim.action = base_action
-        if base_action is not None:
-            from ..blender_compat import assign_action
-            assign_action(anim, base_action)
+        from ..anim.data_overlay import set_base_action
+        set_base_action(anim, base_action)
         if not len(anim.nla_tracks):
             anim.use_nla = True
     _signatures.pop(obj.name, None)

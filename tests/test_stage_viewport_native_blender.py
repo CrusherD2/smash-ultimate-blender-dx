@@ -101,6 +101,17 @@ try:
     restored = render()
     assert np.abs(restored - base).mean() < 0.5, np.abs(restored - base).mean()
 
+    if hasattr(lib, 'ssbh_preview_collect_float'):
+        float_pixels = (c.c_float * (SIZE * SIZE * 4))()
+        rect = (c.c_uint * 4)()
+        ok(lib.ssbh_preview_submit_readback(handle))
+        ok(lib.ssbh_preview_collect_float(handle, float_pixels, len(float_pixels), rect))
+        assert tuple(rect) == (0, 0, SIZE, SIZE), tuple(rect)
+        # The two captures submit separate frames. Allow the same sub-byte mean
+        # variation as the stage render checks above.
+        difference = np.abs(np.array(float_pixels).reshape(SIZE, SIZE, 4) * 255 - restored)
+        assert difference.mean() < 0.5, (difference.mean(), difference.max())
+
     # A bad path reports an error instead of crashing.
     assert lib.ssbh_preview_load_stage_cube_map(handle, str(NORMAL / 'missing.nutexb').encode()) != 0
     print(f'STAGE VIEWPORT NATIVE PASSED (lut change {lut_change:.2f}, cube change {cube_change:.2f})')

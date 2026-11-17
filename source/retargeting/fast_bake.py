@@ -56,7 +56,12 @@ def _assign_driving_action(source, action, slot_handle=None):
 
 def _reset_pose(armature):
     # Reset all rotation representations: actions may use a different one.
+    # Preserve bones with the "_RET" suffix: these are the retarget helper
+    # bones users can manually tweak (pose offsets / constraints) and those
+    # tweaks must survive every baked clip, not just the first one.
     for bone in armature.pose.bones:
+        if bone.name.endswith("_RET"):
+            continue
         bone.location = (0, 0, 0)
         bone.rotation_euler = (0, 0, 0)
         bone.rotation_quaternion = (1, 0, 0, 0)
@@ -155,6 +160,16 @@ def _write_action(dest, name, names, result, fake_user, interpolation):
     return action
 
 
+def _open_worker_output(path):
+    # Windows can briefly deny shared reads immediately after a worker publishes a file.
+    for delay in (0.02, 0.05, 0.1, 0.2, 0.4):
+        try:
+            return path.open('rb')
+        except PermissionError:
+            time.sleep(delay)
+    return path.open('rb')
+
+
 def _parallel_samples(context, source, dest, actions, names, bases, slots, progress, cancelled=lambda: False):
     """Yield sampled arrays; subprocesses each own an independent dependency graph.
 
@@ -182,7 +197,7 @@ def _parallel_samples(context, source, dest, actions, names, bases, slots, progr
                 log = open(directory / f'worker-{index}.log', 'w', encoding='utf-8')
                 command = [bpy.app.binary_path, '--background', '--threads',
                            str(max(1, (os.cpu_count() or 2) // workers)),
-                           str(snapshot), '--python-exit-code', '1', '--python', str(worker),
+                           '--factory-startup', str(snapshot), '--python-exit-code', '1', '--python', str(worker),
                            '--', str(config)]
                 try:
                     process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
@@ -195,8 +210,13 @@ def _parallel_samples(context, source, dest, actions, names, bases, slots, progr
             while pending:
                 if cancelled():
                     return
+                # Poll before scanning outputs. A worker can publish its final
+                # file and exit between the scan and a later poll; checking for
+                # missing clips against that later status races with publication.
+                all_exited = True
                 for process, log in jobs:
                     code = process.poll()
+                    all_exited = all_exited and code is not None
                     if code not in (None, 0):
                         log.flush()
                         detail = Path(log.name).read_text(encoding='utf-8', errors='replace')[-3000:]
@@ -205,15 +225,26 @@ def _parallel_samples(context, source, dest, actions, names, bases, slots, progr
                     output = directory / f'result-{index}.npz'
                     if not output.exists():
                         continue
-                    with np.load(output, allow_pickle=False) as data:
+                    try:
+                        stream = _open_worker_output(output)
+                    except PermissionError as error:
+                        raise RuntimeError(f'Cannot read bake result for {actions[index].name}: {error}') from error
+                    with stream, np.load(stream, allow_pickle=False) as data:
                         modes = data['modes'].tolist()
                         channels = [(data[f'loc{i}'], data[f'rot{i}'], data[f'scale{i}'])
                                     for i in range(len(modes))]
                         yield index, (data['frames'], modes, channels)
                     pending.remove(index)
                     progress((len(actions) - len(pending)) / len(actions))
-                if pending and all(p.poll() is not None for p, _ in jobs):
-                    raise RuntimeError('Bake workers exited without producing all clips')
+                if pending and all_exited:
+                    details = []
+                    for process, log in jobs:
+                        log.flush()
+                        detail = Path(log.name).read_text(encoding='utf-8', errors='replace')[-3000:]
+                        details.append(f'{Path(log.name).name} (exit {process.returncode}): {detail}')
+                    missing = ', '.join(actions[i].name for i in sorted(pending))
+                    raise RuntimeError(f'Bake workers exited without producing clips: {missing}\n'
+                                       + '\n'.join(details))
                 if pending:
                     # Keeps the badge current while the workers run.
                     progress((len(actions) - len(pending)) / len(actions))

@@ -12,7 +12,8 @@ import numpy as np
 
 def load_baker():
     # Import the small bake engine without executing the add-on's UI package
-    # initializers. Enabled add-ons still register normally when Blender starts.
+    # initializers. Workers start with factory preferences so unrelated enabled
+    # add-ons and startup timers cannot interfere with the background job.
     root = Path(__file__).resolve().parents[2]
     package = '_ultimate_bake_worker'
     for suffix, path in [('', root), ('.source', root / 'source'),

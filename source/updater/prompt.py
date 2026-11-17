@@ -29,6 +29,32 @@ def set_skipped_version(version):
     save_state(state)
 
 
+def _commit_skip_key():
+    if version_check.selected_update_channel() == version_check.DEV_CHANNEL:
+        return "skipped_dev_commit"
+    if version_check.RETURNING_TO_STABLE and version_check.update_is_available():
+        return "skipped_main_commit"
+    return None
+
+
+def update_is_skipped():
+    if not version_check.update_is_available():
+        return False
+    key = _commit_skip_key()
+    if key:
+        return load_state().get(key) == version_check.LATEST_COMMIT_SHA
+    return skipped_version() == version_check.REMOTE_ADDON_VERSION
+
+
+def skipped_update_label():
+    key = _commit_skip_key()
+    if key:
+        commit = load_state().get(key)
+        return f"Skipped build {commit[:8]}" if isinstance(commit, str) and commit else ""
+    version = skipped_version()
+    return f"Skipped version v{format_version(version)}" if version else ""
+
+
 def popup_enabled(context=None):
     from ..addon_preferences import get_addon_preferences
     prefs = get_addon_preferences(context)
@@ -41,14 +67,13 @@ def should_prompt_for_update():
     """Whether the startup popup should offer the update found by the last check."""
     if _prompted_this_session:
         return False
-    if not version_check.UPDATE_AVAILABLE or version_check.LOCAL_VERSION_AHEAD:
+    if not version_check.update_is_available():
         return False
     if not version_check.UPDATE_BLENDER_COMPATIBLE:
         return False
     if not popup_enabled():
         return False
-    remote = version_check.REMOTE_ADDON_VERSION
-    return remote is None or skipped_version() != remote
+    return not update_is_skipped()
 
 
 def whats_new_sections():
@@ -164,8 +189,9 @@ class SUB_OP_update_prompt(Operator):
         # away, which is easy to do by accident when one opens at startup.
         local = format_version(version_check.LOCAL_ADDON_VERSION)
         remote = format_version(version_check.REMOTE_ADDON_VERSION)
+        channel = version_check.UPDATE_CHANNEL
         return context.window_manager.invoke_props_dialog(
-            self, width=520, title=f"Smash Ultimate Blender Tools update: v{local}  →  v{remote}")
+            self, width=520, title=f"Smash Ultimate Blender Tools ({channel})  v{local} → v{remote}")
 
     def draw(self, context):
         from .ui import draw_notes
@@ -173,19 +199,20 @@ class SUB_OP_update_prompt(Operator):
         layout = self.layout
         draw_notes(layout, version_check.pending_update_notes(), max_lines=18)
 
-        skipped = skipped_version() == version_check.REMOTE_ADDON_VERSION
+        skipped = update_is_skipped()
+        by_commit = _commit_skip_key() is not None
         row = layout.row()
         row.scale_y = 1.3
         # template_popup_confirm buttons close the dialog (and replace its OK/Cancel).
         row.template_popup_confirm(
-            "sub.update_now", text="Update Now", icon='IMPORT',
+            "sub.update_now", text="Install Stable" if version_check.RETURNING_TO_STABLE else "Update Now", icon='IMPORT',
             cancel_text="Close" if skipped else "Remind Me Later")
         # Blender always pairs a confirm button with a cancel one, so Skip cannot
         # also close the dialog; it confirms in place instead.
         if skipped:
             row.label(text="Skipped", icon='CHECKMARK')
         else:
-            row.operator("sub.update_skip_version", text="Skip This Version", icon='CANCEL')
+            row.operator("sub.update_skip_version", text="Skip This Build" if by_commit else "Skip This Version", icon='CANCEL')
 
         prefs = get_addon_preferences(context)
         if prefs is not None:
@@ -211,11 +238,21 @@ class SUB_OP_update_skip_version(Operator):
                       "available in the sidebar, and newer versions will prompt again")
 
     def execute(self, context):
+        if not version_check.update_is_available():
+            return {'CANCELLED'}
         version = version_check.REMOTE_ADDON_VERSION
         if version is None:
             return {'CANCELLED'}
-        set_skipped_version(version)
-        self.report({'INFO'}, f"Skipped v{format_version(version)}")
+        key = _commit_skip_key()
+        if key:
+            commit = version_check.LATEST_COMMIT_SHA
+            state = load_state()
+            state[key] = commit
+            save_state(state)
+            self.report({'INFO'}, f"Skipped build {commit[:8]}")
+        else:
+            set_skipped_version(version)
+            self.report({'INFO'}, f"Skipped v{format_version(version)}")
         version_check.redraw_all_areas()
         return {'FINISHED'}
 
@@ -227,7 +264,13 @@ class SUB_OP_update_clear_skipped(Operator):
     bl_description = "Show the update popup again for the skipped version"
 
     def execute(self, context):
-        set_skipped_version(None)
+        state = load_state()
+        if version_check.selected_update_channel() == version_check.DEV_CHANNEL:
+            state.pop("skipped_dev_commit", None)
+        else:
+            state.pop("skipped_version", None)
+            state.pop("skipped_main_commit", None)
+        save_state(state)
         return {'FINISHED'}
 
 
@@ -268,7 +311,9 @@ class SUB_OP_whats_new(Operator):
         ]
         draw_notes(layout, notes, max_lines=24)
         row = layout.row()
-        row.operator("wm.url_open", text="Full Changelog Online", icon='URL').url = version_check.CHANGELOG_URL
+        row.operator("wm.url_open", text="Full Changelog Online", icon='URL').url = (
+            version_check.changelog_url(version_check.installed_update_channel())
+        )
         row.template_popup_confirm("", cancel_text="Close")
 
 

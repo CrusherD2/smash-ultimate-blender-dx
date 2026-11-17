@@ -462,6 +462,7 @@ def _set_slot(owner, value, attr='action_slot'):
 
 
 def _restore_anim(id_data, state):
+    from ..anim.data_overlay import BASE
     anim = id_data.animation_data
     if state is None:
         if anim is not None:
@@ -485,6 +486,9 @@ def _restore_anim(id_data, state):
         track.mute = saved['mute']
         track.lock = saved['lock']
         track.select = saved['select']
+        if track.name == BASE and not saved['strips']:
+            for strip in list(track.strips):
+                track.strips.remove(strip)
         for strip, s in zip(track.strips, saved['strips']):
             if strip.name != s['name']:
                 strip.name = s['name']
@@ -631,7 +635,7 @@ def set_layer_action(obj, index, action, *, id_data=None, rename=None):
     anim = owner.animation_data or owner.animation_data_create()
     if not (0 <= index < len(anim.nla_tracks)):
         raise IndexError(f'{owner.name} has no NLA layer {index}')
-    from ..blender_compat import ensure_action_slot
+    from ..blender_compat import playable_action_slot
     with paused():
         tweak = anim.use_tweak_mode
         if tweak:
@@ -641,8 +645,11 @@ def set_layer_action(obj, index, action, *, id_data=None, rename=None):
         # frame N); keep that timing, or AL asks to switch to a custom range.
         keep_timing = (owner is obj and anim_layers_enabled(obj) and index < len(obj.Anim_Layers)
                        and not obj.Anim_Layers[index].get('custom_frame_range', False))
+        preferred_slot = None
         if len(track.strips):
             strip = track.strips[0]
+            if strip.action == action:
+                preferred_slot = getattr(strip, 'action_slot', None)
             timing = {k: getattr(strip, k) for k in ('action_frame_start', 'action_frame_end',
                                                      'scale', 'repeat', 'frame_start', 'frame_end')}
             offset = strip.frame_start - strip.action_frame_start
@@ -655,7 +662,7 @@ def set_layer_action(obj, index, action, *, id_data=None, rename=None):
                 _set_timing(strip, timing)
             else:
                 _sync_strip_to_action(strip, action, offset)
-            _set_slot(strip, ensure_action_slot(action, owner))
+            _set_slot(strip, playable_action_slot(action, owner, preferred=preferred_slot))
         if owner is obj and anim_layers_enabled(obj) and index < len(obj.Anim_Layers):
             item = obj.Anim_Layers[index]
             item['action'] = action

@@ -488,9 +488,21 @@ class SUB_OP_apply_ik_animation_operator(bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     limbs: bpy.props.EnumProperty(name="Limbs", items=(('AUTO', "All present IK", ""), ('LEGS', "Legs only", ""), ('ARMS', "Arms only", ""), ('BOTH', "Arms and legs", "")), default='AUTO')
+    bake_exo: bpy.props.BoolProperty(
+        name="Exo Bones",
+        description="Key the helper-constraint pose of the H_Exo_ bones, then mute those constraints",
+        default=False,
+    )
 
     def invoke(self, context, event):
+        from .exo_bake import has_exo_bones
+        self.bake_exo = self.bake_exo and has_exo_bones(context.object)
         return context.window_manager.invoke_props_dialog(self)
+
+    def draw(self, context):
+        from .exo_bake import draw_exo_toggle
+        self.layout.prop(self, "limbs")
+        draw_exo_toggle(self.layout, self, context.object)
 
     def execute(self, context):
         armature_object = context.object
@@ -498,6 +510,11 @@ class SUB_OP_apply_ik_animation_operator(bpy.types.Operator):
         if not armature_object or armature_object.type != "ARMATURE":
             self.report({"ERROR"}, "No armature selected. Please select an armature in Object Mode.")
             return {"CANCELLED"}
+
+        from . import exo_bake
+        if self.bake_exo and exo_bake.has_exo_bones(armature_object):
+            start, end = _action_frame_range(armature_object, context.scene)
+            exo_bake.bake_exo_bones(context, armature_object, start, end)
 
         removed_fcurves, _ik_bone_names = bake_and_clean_current_action(
             context,

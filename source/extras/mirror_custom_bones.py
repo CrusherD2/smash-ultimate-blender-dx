@@ -1,36 +1,38 @@
-"""Rest-relative mirroring for bones authored outside the Smash importer."""
+"""Left / right animation mirror across the armature's rest symmetry plane.
+
+Every mirrored bone follows one rule: a vertex skinned to the source lands on
+its mirror image skinned to the target,
+
+    target world = R @ source world @ A^-1 @ R @ B
+
+with R the rest reflection and A, B the source and target rest matrices. When
+the parents follow it too they cancel, so the target basis is just the source
+basis conjugated by F = A^-1 @ R @ B, whatever the rig's bone axes. Trans
+keeps its direction of travel, the character keeps facing the same way, and
+IK controls cross to the other side like any other bone.
+
+Without an offset in F the change is linear in the channels, so the F-Curves
+are recombined exactly, handles and all. Bones whose two rests are not mirror
+images of each other are sampled on their own keyed frames instead.
+"""
+import math
 import re
 
-from mathutils import Matrix
+from mathutils import Euler, Matrix, Quaternion, Vector
 
-from .anim_flip import find_custom_mirror_bones, create_mirror_map, is_ik_control
-
-
-def custom_mirror_names(obj):
-    names = set(find_custom_mirror_bones(obj))
-    names.update(p.name for p in obj.pose.bones if p.bone.get('sub_component_control'))
-    return {name for name in names if not obj.data.bones[name].get('sub_face_helper')
-            and not name.startswith('BL_CC_MCH_')}
+from .anim_flip import (
+    collect_unchecked_custom_mirror_bones, create_mirror_map, is_face_rig_bone, mirrors_in_rest_space,
+    should_exclude_bone_from_mirroring,
+)
 
 
-# Smash's Z reflection becomes Blender armature-space Y for the posed body.
 _Y_REFLECTION = Matrix.Diagonal((1.0, -1.0, 1.0, 1.0))
 _X_REFLECTION = Matrix.Diagonal((-1.0, 1.0, 1.0, 1.0))
-# anim_flip negates each Smash bone's local Z (translateZ, rotateX/Y), which
-# is also Z in the imported Blender bone axes.
-_SMASH_LOCAL_FLIP = Matrix.Diagonal((1.0, 1.0, -1.0, 1.0))
-
-
-def _rest_axes(bone):
-    return bone.matrix_local.to_3x3().normalized().to_4x4()
 
 
 def rest_reflection(obj):
-    """The armature plane the rest skeleton is left/right symmetric across.
-
-    Imported Smash skeletons are symmetric across armature X even though
-    anim_flip mirrors the posed body across Y (the character turns around).
-    """
+    """The armature plane the rest skeleton is left/right symmetric across
+    (armature X for an imported Smash skeleton)."""
     bones = obj.data.bones
     spread = [0.0, 0.0]
     for source, target in create_mirror_map(bones.keys()).items():
@@ -41,64 +43,85 @@ def rest_reflection(obj):
     return _X_REFLECTION if spread[0] > spread[1] else _Y_REFLECTION
 
 
-class MirrorSpace:
-    """Target basis for a mirrored extra bone.
+def effective_rests(obj):
+    """The rest each bone's world ends up on.
 
-    Every mirrored bone satisfies target world = R @ source world @ S: R is
-    the posed-body reflection, S a fixed local flip. Smash bones use their
-    local Z flip. A parented extra bone inherits S through its rest offset,
-    so its basis is conjugated by S. A parentless bone (IK controls, floating
-    handles) has no mirrored parent, so its S comes from the rest symmetry.
+    A bone whose whole transform another bone copies lands on that bone's
+    rest: an IK rig's MATCH / PULL helpers feed the deform limb, so they
+    mirror by the limb's rest, not their own (Venom's hands are a few degrees
+    off symmetric while the helpers are built symmetric).
     """
+    copied_by = {}
+    for pose_bone in obj.pose.bones:
+        for con in pose_bone.constraints:
+            if (con.type == 'COPY_TRANSFORMS' and con.target == obj and con.subtarget in obj.pose.bones
+                    and con.mix_mode == 'REPLACE' and con.target_space == con.owner_space
+                    and con.target_space in ('WORLD', 'POSE')):
+                copied_by.setdefault(con.subtarget, pose_bone.name)
+    rests = {}
 
-    def __init__(self, obj, custom=None, pose_reflection=None):
+    def rest(name, seen):
+        if name not in rests:
+            consumer = copied_by.get(name)
+            rests[name] = (rest(consumer, seen | {name}) if consumer and consumer not in seen
+                           else obj.data.bones[name].matrix_local)
+        return rests[name]
+
+    return {name: rest(name, frozenset()) for name in obj.data.bones.keys()}
+
+
+class Mirror:
+    """Per-armature mirror setup: the rest reflection and effective rests."""
+
+    def __init__(self, obj, reflection=None):
         self.obj = obj
-        self.custom = custom_mirror_names(obj) if custom is None else custom
-        self.pose = _Y_REFLECTION if pose_reflection is None else pose_reflection
-        self.rest = rest_reflection(obj)
-        self._fix = {}
+        self.reflection = rest_reflection(obj) if reflection is None else reflection
+        self.rests = effective_rests(obj)
 
-    def world_fix(self, source_name, target_name):
-        if source_name not in self.custom:
-            return _SMASH_LOCAL_FLIP
-        key = (source_name, target_name)
-        if key not in self._fix:
-            source = self.obj.data.bones[source_name]
-            target = self.obj.data.bones[target_name]
-            if source.parent is None or target.parent is None:
-                fix = _rest_axes(source).inverted() @ self.rest @ _rest_axes(target)
-            else:
-                parent_fix = self.world_fix(source.parent.name, target.parent.name)
-                offset_s = _rest_axes(source.parent).inverted() @ _rest_axes(source)
-                offset_t = _rest_axes(target.parent).inverted() @ _rest_axes(target)
-                fix = offset_s.inverted() @ parent_fix @ offset_t
-            self._fix[key] = fix
-        return self._fix[key]
+    def maps(self, source, target):
+        """(P, Q): the target basis is P @ source basis @ Q.
 
-    def basis(self, source_name, target_name, basis):
-        source = self.obj.data.bones[source_name]
-        target = self.obj.data.bones[target_name]
-        if (source.parent is None or target.parent is None) and source_name != target_name:
-            # Full rest matrices: the posed and rest reflections differ, so the
-            # rest head itself moves when the body turns around. In place, a
-            # bone keeps its side and only its delta is reflected (below).
-            world = (self.pose @ source.matrix_local @ basis
-                     @ source.matrix_local.inverted() @ self.rest @ target.matrix_local)
-            return target.matrix_local.inverted() @ world
-        fix = self.world_fix(source_name, target_name)
-        return fix.inverted() @ basis @ fix
-
-    def world(self, source_name, target_name, source_world):
-        """Target world that mirrors the source's deformation.
-
-        A vertex skinned to the source maps to its mirror image skinned to
-        the target, so the mirrored mesh matches even when a vanilla rig
-        places its left and right bones slightly asymmetrically.
+        Q = E_s^-1 @ R @ E_t puts the target's world on the mirror image of
+        the source's, measured from their effective rests E. P undoes the
+        parent's own mirror, so the result holds whatever the parent does.
+        A bone mirrored onto itself (Selected Bones Only, or an off-centre
+        bone with no counterpart) keeps its side: its motion is reflected
+        about its own head.
         """
-        source = self.obj.data.bones[source_name]
-        target = self.obj.data.bones[target_name]
-        return (self.pose @ source_world @ source.matrix_local.inverted()
-                @ self.rest @ target.matrix_local)
+        bones, reflection = self.obj.data.bones, self.reflection
+        a, b = bones[source], bones[target]
+        if source == target:
+            change = a.matrix_local.inverted() @ reflection @ a.matrix_local
+            change.translation = (0.0, 0.0, 0.0)
+            return change.inverted(), change
+        q = self.rests[source].inverted() @ reflection @ self.rests[target]
+        if a.parent is None or b.parent is None:
+            left = reflection
+        else:
+            left = (b.parent.matrix_local @ self.rests[b.parent.name].inverted() @ reflection
+                    @ self.rests[a.parent.name] @ a.parent.matrix_local.inverted())
+        return b.matrix_local.inverted() @ left @ a.matrix_local, q
+
+
+def mirrored_basis(obj, source, target, basis, mirror=None):
+    pose_bone = obj.pose.bones[source]
+    if _is_weight_control(pose_bone):
+        basis = basis.copy()
+        if _flips_look(pose_bone):
+            basis.translation.x *= -1
+        return basis
+    left, right = (mirror or Mirror(obj)).maps(source, target)
+    mirrored = left @ basis @ right
+    # Non-uniform scale on axes the change does not keep would need shear,
+    # which bone channels cannot hold. Drop only the shear: the head and the
+    # bone's own axis (where its children hang) stay exact.
+    m = mirrored.to_3x3()
+    y = m.col[1].normalized()
+    x = (m.col[0] - y * y.dot(m.col[0])).normalized()
+    z = x.cross(y)
+    rotation = Matrix((x, y, z)).transposed()
+    scale = (x.dot(m.col[0]), m.col[1].length, z.dot(m.col[2]))
+    return Matrix.LocRotScale(mirrored.translation, rotation, scale)
 
 
 def _is_weight_control(pose_bone):
@@ -107,18 +130,9 @@ def _is_weight_control(pose_bone):
         pose_bone.name.endswith('_Look') and bool(pose_bone.bone.get('sub_face_owner')))
 
 
-def snapshot_custom_sources(obj, names):
-    """Per-bone (basis, world before own constraints, evaluated world)."""
-    result = {}
-    for name in names:
-        bone = obj.pose.bones[name]
-        rest = bone.bone.matrix_local
-        if bone.parent is None:
-            own = rest @ bone.matrix_basis
-        else:
-            own = bone.parent.matrix @ bone.parent.bone.matrix_local.inverted() @ rest @ bone.matrix_basis
-        result[name] = (bone.matrix_basis.copy(), own, bone.matrix.copy())
-    return result
+def _flips_look(pose_bone):
+    # Eye pads and Look X / Y use authored Left/Right channels.
+    return pose_bone.get('expression') == 'Look X / Y' or not pose_bone.get('expression')
 
 
 def _depth(bone):
@@ -128,186 +142,571 @@ def _depth(bone):
     return depth
 
 
-def mirrored_custom_pose(space, snapshot, mirror_map, in_place=False, excluded=()):
-    """Target bases for a snapshot, parents first.
+#########################################################################################
+# Channel remapping
+#########################################################################################
 
-    Call with the frame evaluated after every other bone was mirrored: a
-    target whose parent is not written here is posed against that parent's
-    actual mirrored matrix.
+_TRANSFORMS = ('location', 'rotation_quaternion', 'rotation_euler', 'rotation_axis_angle', 'scale')
+_ROTATIONS = {'QUATERNION': 'rotation_quaternion', 'AXIS_ANGLE': 'rotation_axis_angle'}
+_BONE_PATH = re.compile(r'^pose\.bones\["((?:[^"\\]|\\.)*)"\](.*)$')
+_POLE_ANGLE = re.compile(r'^\.constraints\["((?:[^"\\]|\\.)*)"\]\.pole_angle$')
+
+
+def _static_channels(pose_bone):
+    return {(path, i): value for path in _TRANSFORMS
+            for i, value in enumerate(getattr(pose_bone, path))}
+
+
+def _channel_terms(obj, source, target, mirror):
+    """{target (path, index): [(source (path, index) or None, coefficient)]},
+    or None when the pair has to be sampled. A None source is a constant.
+
+    Without an offset in Q the mirror P @ basis @ Q is linear in the
+    channels: location' = P loc + P's offset, the quaternion is multiplied
+    on both sides, and scale follows the axes Q carries it onto.
     """
-    obj = space.obj
-    targets = {}
-    for name, entry in snapshot.items():
-        target = name if in_place else mirror_map.get(name, name)
-        if target in obj.pose.bones and target not in excluded:
-            targets[target] = (name, entry)
-    written = {}
-    result = []
-    for target in sorted(targets, key=lambda n: _depth(obj.data.bones[n])):
-        name, (basis, own, evaluated) = targets[target]
-        source = obj.pose.bones[name]
-        if _is_weight_control(source):
-            basis = basis.copy()
-            # Eye pads and Look X / Y use authored Left/Right channels.
-            if source.get('expression') == 'Look X / Y' or not source.get('expression'):
-                basis.translation.x *= -1
-        elif in_place:
-            basis = space.basis(name, target, basis)
+    source_bone, target_bone = obj.pose.bones[source], obj.pose.bones[target]
+    if _is_weight_control(source_bone):
+        flip_x = _flips_look(source_bone)
+        return {key: [(key, -1.0 if key == ('location', 0) and flip_x else 1.0)]
+                for key in _static_channels(source_bone)}
+    mode = source_bone.rotation_mode
+    if mode != target_bone.rotation_mode:
+        return None
+    left, right = mirror.maps(source, target)
+    scale = max(1.0, obj.data.bones[source].head_local.length)
+    if right.translation.length > 1e-5 * scale:
+        return None
+    p, q = left.to_3x3(), right.to_3x3()
+
+    def terms_for(row):
+        return [(i, c) for i, c in enumerate(row) if abs(c) > 1e-6]
+
+    terms = {}
+    for j in range(3):
+        terms[('location', j)] = [(('location', i), c) for i, c in terms_for(p[j])]
+        if abs(left.translation[j]) > 1e-6:
+            terms[('location', j)].append((None, left.translation[j]))
+        terms[('scale', j)] = [(('scale', i), q[i][j] * q[i][j]) for i in range(3) if abs(q[i][j]) > 1e-6]
+    # Both factors are improper; their negatives are rotations.
+    qp, qq = (p * -1).to_quaternion(), (q * -1).to_quaternion()
+    if (qp @ qq).w < 0:
+        qp.negate()
+    unit = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))
+    columns = [qp @ Quaternion(e) @ qq for e in unit]
+    rotation = [[columns[k][j] for k in range(4)] for j in range(4)]
+    keeps_w = abs(rotation[0][0] - 1) < 1e-6 and all(
+        abs(rotation[0][k]) < 1e-6 and abs(rotation[k][0]) < 1e-6 for k in range(1, 4))
+    if mode == 'QUATERNION':
+        for j in range(4):
+            terms[('rotation_quaternion', j)] = [(('rotation_quaternion', k), c)
+                                                 for k, c in terms_for(rotation[j])]
+    elif mode == 'AXIS_ANGLE':
+        if not keeps_w:
+            return None
+        terms[('rotation_axis_angle', 0)] = [(('rotation_axis_angle', 0), 1.0)]
+        for j in range(1, 4):
+            terms[('rotation_axis_angle', j)] = [(('rotation_axis_angle', k), c)
+                                                 for k, c in terms_for(rotation[j]) if k]
+    else:
+        # An Euler order survives only a change that keeps every axis.
+        if not keeps_w or any([k for k, _c in terms_for(rotation[j])] != [j] for j in range(1, 4)):
+            return None
+        for j in range(3):
+            terms[('rotation_euler', j)] = [(('rotation_euler', j), rotation[j + 1][j + 1])]
+    return terms
+
+
+def _combine(terms, data, static):
+    """(curve data, scale, offset) for the sum of coefficient * source, a
+    constant when no source is keyed, or None when the keyed sources do not
+    share their key and handle frames."""
+    keyed = [(data[key], c) for key, c in terms if key in data]
+    constant = sum(c * (1.0 if key is None else static[key]) for key, c in terms if key not in data)
+    if not keyed:
+        return constant
+    if len(keyed) == 1:
+        return keyed[0][0], keyed[0][1], constant
+    first = keyed[0][0]
+    for curve, _c in keyed[1:]:
+        if curve['count'] != first['count'] or any(
+                abs(a - b) > 1e-4 for name in _KEY_FLOATS
+                for a, b in zip(curve[name][0::2], first[name][0::2])):
+            return None
+    combined = dict(first)
+    for name in _KEY_FLOATS:
+        values = list(first[name])
+        values[1::2] = [constant + sum(c * curve[name][2 * k + 1] for curve, c in keyed)
+                        for k in range(first['count'])]
+        combined[name] = values
+    # Summed auto handles are no longer auto; keep their shape.
+    smooth = {_HANDLE_TYPES[name] for name in ('AUTO', 'AUTO_CLAMPED', 'ALIGNED')}
+    for name in ('handle_left_type', 'handle_right_type'):
+        combined[name] = [
+            _HANDLE_TYPES['ALIGNED'] if all(curve[name][k] in smooth for curve, _c in keyed)
+            else _HANDLE_TYPES['FREE'] for k in range(first['count'])]
+    return combined, 1.0, 0.0
+
+
+#########################################################################################
+# Curves
+#########################################################################################
+
+_KEY_FLOATS = ('co', 'handle_left', 'handle_right')
+_KEY_ENUMS = ('interpolation', 'easing', 'handle_left_type', 'handle_right_type', 'type')
+_KEY_SCALARS = ('back', 'amplitude', 'period')
+_HANDLE_TYPES = {'FREE': 0, 'ALIGNED': 1, 'VECTOR': 2, 'AUTO': 3, 'AUTO_CLAMPED': 4}
+_INTERPOLATION = {'CONSTANT': 0, 'LINEAR': 1, 'BEZIER': 2}
+# The IK / FK switch mutes the inactive side's curves.
+_CURVE_FLAGS = ('mute', 'lock', 'hide')
+
+
+def _read_curve(fc):
+    points = fc.keyframe_points
+    count = len(points)
+    data = {'count': count, 'extrapolation': fc.extrapolation,
+            'group': fc.group.name if fc.group else '',
+            'flags': {name: getattr(fc, name) for name in _CURVE_FLAGS}}
+    for name in _KEY_FLOATS:
+        buffer = [0.0] * (2 * count)
+        points.foreach_get(name, buffer)
+        data[name] = buffer
+    for name in _KEY_ENUMS:
+        buffer = [0] * count
+        points.foreach_get(name, buffer)
+        data[name] = buffer
+    for name in _KEY_SCALARS:
+        buffer = [0.0] * count
+        points.foreach_get(name, buffer)
+        data[name] = buffer
+    data['cycles'] = [
+        (m.mode_before, m.mode_after, m.cycles_before, m.cycles_after)
+        for m in fc.modifiers if m.type == 'CYCLES']
+    return data
+
+
+def _write_curve(action, path, index, group, data, sign=1.0, offset=0.0):
+    """New curve with the keys of ``data``, values mapped to offset + sign * y."""
+    from ..anim.fcurve_compat import new_fcurve
+    fc = new_fcurve(action, path, index=index, action_group=group)
+    points = fc.keyframe_points
+    points.add(data['count'])
+    for name in _KEY_FLOATS:
+        values = list(data[name])
+        values[1::2] = [offset + sign * v for v in values[1::2]]
+        points.foreach_set(name, values)
+    for name in _KEY_ENUMS + _KEY_SCALARS:
+        points.foreach_set(name, data[name])
+    fc.extrapolation = data['extrapolation']
+    for name, value in data.get('flags', {}).items():
+        setattr(fc, name, value)
+    for mode_before, mode_after, cycles_before, cycles_after in data['cycles']:
+        modifier = fc.modifiers.new('CYCLES')
+        modifier.mode_before, modifier.mode_after = mode_before, mode_after
+        modifier.cycles_before, modifier.cycles_after = cycles_before, cycles_after
+    fc.update()
+    return fc
+
+
+def _channel(curves, bone, path, index, frame):
+    fc = curves.get((path, index))
+    if fc is not None:
+        return fc.evaluate(frame)
+    return getattr(bone, path)[index]
+
+
+def _basis_at(curves, bone, frame):
+    location = Vector([_channel(curves, bone, 'location', i, frame) for i in range(3)])
+    scale = Vector([_channel(curves, bone, 'scale', i, frame) for i in range(3)])
+    mode = bone.rotation_mode
+    if mode == 'QUATERNION':
+        quaternion = Quaternion([_channel(curves, bone, 'rotation_quaternion', i, frame) for i in range(4)])
+        rotation = quaternion.normalized().to_matrix() if quaternion.magnitude > 1e-12 else Matrix.Identity(3)
+    elif mode == 'AXIS_ANGLE':
+        angle, *axis = [_channel(curves, bone, 'rotation_axis_angle', i, frame) for i in range(4)]
+        axis = Vector(axis)
+        rotation = Matrix.Rotation(angle, 3, axis) if axis.length > 1e-12 else Matrix.Identity(3)
+    else:
+        rotation = Euler([_channel(curves, bone, 'rotation_euler', i, frame) for i in range(3)], mode).to_matrix()
+    return Matrix.LocRotScale(location, rotation, scale)
+
+
+def _basis_channels(basis, mode, previous=None, w=None):
+    """{path: values} for a pose basis, continuous with ``previous``. A
+    quaternion takes the sign of ``w`` when given: the mirror keeps the
+    rotation's w, so the source key's sign carries over."""
+    location, quaternion, scale = basis.decompose()
+    values = {'location': tuple(location), 'scale': tuple(scale)}
+    if mode == 'QUATERNION':
+        if w is not None and abs(w) > 1e-6:
+            if (quaternion.w < 0) != (w < 0):
+                quaternion.negate()
+        elif previous is not None and quaternion.dot(Quaternion(previous['rotation_quaternion'])) < 0:
+            quaternion.negate()
+        values['rotation_quaternion'] = tuple(quaternion)
+    elif mode == 'AXIS_ANGLE':
+        axis, angle = quaternion.to_axis_angle()
+        values['rotation_axis_angle'] = (angle, *axis)
+    else:
+        euler = (quaternion.to_euler(mode, Euler(previous['rotation_euler'], mode))
+                 if previous is not None else quaternion.to_euler(mode))
+        values['rotation_euler'] = tuple(euler)
+    return values
+
+
+def _set_channels(pose_bone, values):
+    for path, channel in values.items():
+        setattr(pose_bone, path, channel)
+
+
+def _key_channels(action, target, values, frame, interpolation=None):
+    from ..anim.fcurve_compat import find_fcurve, new_fcurve
+    for path, channel in values.items():
+        data_path = f'pose.bones["{_escape(target)}"].{path}'
+        for index, value in enumerate(channel):
+            fc = find_fcurve(action, data_path, index=index)
+            if fc is None:
+                fc = new_fcurve(action, data_path, index=index, action_group=target)
+            key = fc.keyframe_points.insert(frame, value)
+            if interpolation:
+                key.interpolation = interpolation
+
+
+def _escape(name):
+    return name.replace('\\', '\\\\').replace('"', '\\"')
+
+
+def _unescape(name):
+    return re.sub(r'\\(.)', r'\1', name)
+
+
+def _action_bone_curves(action):
+    """({bone: {(path, index): fcurve}}, [(bone, rest of path, fcurve)])."""
+    from ..anim.fcurve_compat import get_fcurves
+    transforms, extras = {}, []
+    for fc in get_fcurves(action):
+        match = _BONE_PATH.match(fc.data_path)
+        if not match:
+            continue
+        bone, rest = _unescape(match.group(1)), match.group(2)
+        if rest.startswith('.') and rest[1:] in _TRANSFORMS:
+            transforms.setdefault(bone, {})[(rest[1:], fc.array_index)] = fc
         else:
-            bone = obj.data.bones[target]
-            if bone.parent is None:
-                parent_space = bone.matrix_local
+            extras.append((bone, rest, fc))
+    return transforms, extras
+
+
+#########################################################################################
+# IK pole angles
+#########################################################################################
+
+def _chain_root(obj, owner, constraint):
+    bone = obj.data.bones[owner]
+    if not constraint.use_tail and bone.parent is not None:
+        bone = bone.parent
+    length = 1
+    while bone.parent is not None and (constraint.chain_count == 0 or length < constraint.chain_count):
+        bone, length = bone.parent, length + 1
+    return bone
+
+
+def _pole_offset(obj, source, target, name, reflection):
+    """c in target angle = c - source angle, or None without a pole.
+
+    A reflection reverses the chain's roll about its axis; c is the roll
+    between the reflected source root's X axis and the target root's own.
+    """
+    source_con = obj.pose.bones[source].constraints.get(name)
+    target_con = obj.pose.bones[target].constraints.get(name)
+    if (source_con is None or target_con is None or source_con.type != 'IK'
+            or target_con.type != 'IK' or source_con.pole_target is None
+            or target_con.pole_target is None):
+        return None
+    a = _chain_root(obj, source, source_con).matrix_local.to_3x3()
+    b = _chain_root(obj, target, target_con).matrix_local.to_3x3()
+    y = b.col[1].normalized()
+    x = reflection.to_3x3() @ a.col[0]
+    x = (x - y * x.dot(y)).normalized()
+    b_x = b.col[0].normalized()
+    return math.atan2(y.dot(x.cross(b_x)), x.dot(b_x))
+
+
+#########################################################################################
+# Mirror
+#########################################################################################
+
+def mirror_exclusions(obj, include_fingers, selected=(), unchecked=()):
+    """Bones the left/right mirror leaves alone: the face rig (swing bones
+    in it too, such as a tongue under the jaw), helper (H_) bones, fingers
+    unless included, and custom bones unchecked in the list. Other swing
+    bones and IK controls are mirrored."""
+    excluded = {
+        name for name in obj.pose.bones.keys()
+        if (should_exclude_bone_from_mirroring(name, obj, include_fingers)
+            and not mirrors_in_rest_space(name)) or is_face_rig_bone(obj, name)
+    }
+    return (excluded | set(unchecked)) - set(selected)
+
+
+def mirror_action_lr(context, obj, action, *, in_place=None, frame=None, include_fingers=False,
+                     custom_items=None):
+    """Mirror ``action`` left / right on armature ``obj``.
+
+    ``in_place`` (bone names) mirrors just those bones' motion without
+    swapping sides. ``frame`` changes only keys on that frame. Returns the
+    number of bones written.
+    """
+    from ..anim.fcurve_compat import remove_fcurve
+    mirror = Mirror(obj)
+    reflection = mirror.reflection
+    unchecked = collect_unchecked_custom_mirror_bones(obj, custom_items or [])
+    excluded = mirror_exclusions(obj, include_fingers, in_place or (), unchecked)
+    transforms, extras = _action_bone_curves(action)
+    bones = obj.pose.bones
+
+    def keyed(name):
+        curves = transforms.get(name, {})
+        if frame is None:
+            return bool(curves)
+        return any(abs(k.co.x - frame) < 1e-3 for fc in curves.values() for k in fc.keyframe_points)
+
+    if in_place is not None:
+        pairs = {name: name for name in in_place if name in bones and keyed(name)}
+    else:
+        mapping = control_mirror_map(obj, action)
+        pairs = {}
+        for name in bones.keys():
+            target = mapping.get(name, name)
+            if target not in bones or mapping.get(target, target) != name:
+                target = name
+            if name in excluded or target in excluded:
+                continue
+            if keyed(name) or keyed(target):
+                pairs[name] = target
+
+    # Read every source before anything is written: each target is also the
+    # source of its counterpart.
+    start = action.frame_range[0]
+    plans = []
+    for source, target in pairs.items():
+        curves = transforms.get(source, {})
+        terms = None if frame is not None else _channel_terms(obj, source, target, mirror)
+        if terms is not None:
+            data = {key: _read_curve(fc) for key, fc in curves.items()}
+            static = _static_channels(bones[source])
+            outputs = {}
+            for key, sources in terms.items():
+                if not any(k in data for k, _c in sources) and key not in transforms.get(target, {}):
+                    continue  # Neither side keys this channel.
+                outputs[key] = _combine(sources, data, static)
+                if outputs[key] is None:
+                    break
             else:
-                parent_world = written.get(bone.parent.name)
-                if parent_world is None:
-                    parent_world = obj.pose.bones[bone.parent.name].matrix
-                parent_space = parent_world @ bone.parent.matrix_local.inverted() @ bone.matrix_local
-            basis = parent_space.inverted() @ space.world(name, target, own)
-            written[target] = space.world(name, target, evaluated)
-        result.append((target, basis))
-    return result
+                # Curves of an unused rotation mode come along unchanged.
+                used = {k for sources in terms.values() for k, _c in sources}
+                outputs.update({key: (curve, 1.0, 0.0) for key, curve in data.items() if key not in used})
+                plans.append((source, target, outputs, None, None))
+                continue
+        frames = [frame] if frame is not None else sorted({
+            round(k.co.x, 4) for fc in curves.values() for k in fc.keyframe_points}) or [start]
+        interpolation = {}
+        for fc in curves.values():
+            for k in fc.keyframe_points:
+                interpolation.setdefault(round(k.co.x, 4), k.interpolation)
+        flags = next(({name: getattr(fc, name) for name in _CURVE_FLAGS} for fc in curves.values()), {})
+        quaternion = bones[source].rotation_mode == 'QUATERNION'
+        samples = [(f, mirrored_basis(obj, source, target, _basis_at(curves, bones[source], f), mirror),
+                    _channel(curves, bones[source], 'rotation_quaternion', 0, f) if quaternion else None)
+                   for f in frames]
+        plans.append((source, target, None, samples, (interpolation, flags)))
 
-
-def snapshot_custom_pose(obj, names, mirror_map, in_place=False, pose_reflection=None):
-    # Reflect the animation delta, not the rest translation: arbitrary custom
-    # rest poses and controller offsets must stay neutral when their channels
-    # are zero.
-    space = MirrorSpace(obj, pose_reflection=pose_reflection)
-    result = {}
-    for name in names:
-        source = obj.pose.bones[name]
-        target_name = name if in_place else mirror_map.get(name, name)
-        target = obj.pose.bones.get(target_name)
-        if target is None:
+    pole_plans = []
+    moved_extras = []
+    for bone, rest, fc in extras:
+        if bone not in pairs:
             continue
-        basis = source.matrix_basis.copy()
-        eye_pad = source.name.endswith('_Look') and source.bone.get('sub_face_owner')
-        if source.get('expression') or eye_pad:
-            # Expression slider values are weights, not spatial translations.
-            # Eye pads use authored Left/Right and Up/Down channels instead.
-            if source.get('expression') == 'Look X / Y' or eye_pad:
-                basis.translation.x *= -1
-        else:
-            basis = space.basis(name, target_name, basis)
-        result[target_name] = basis
-    return result
+        target = pairs[bone]
+        pole = _POLE_ANGLE.match(rest)
+        if pole:
+            name = _unescape(pole.group(1))
+            offset = _pole_offset(obj, bone, target, name, reflection)
+            if offset is not None:
+                pole_plans.append((bone, target, name, offset, fc))
+                continue
+        if target != bone:
+            try:
+                obj.path_resolve(f'pose.bones["{_escape(target)}"]{rest}')
+            except ValueError:
+                continue  # Nothing to receive it on the other side.
+            moved_extras.append((bone, target, rest, fc))
+    # A keyed pole whose counterpart is unkeyed is replaced by the
+    # counterpart's mirrored constant.
+    keyed_poles = {(bone, name) for bone, _t, name, _o, _fc in pole_plans}
+    static_poles = []
+    for source, target in pairs.items():
+        for con in bones[source].constraints:
+            if (source, con.name) in keyed_poles or (target, con.name) not in keyed_poles:
+                continue
+            offset = _pole_offset(obj, source, target, con.name, reflection)
+            if offset is not None:
+                static_poles.append((target, con.name, offset - con.pole_angle))
 
-
-def custom_mirror_sources(names, animated, mirror_map, obj=None):
-    """Custom bones to snapshot: the animated ones plus their counterparts.
-
-    An unanimated counterpart still has to be written (its rest pose becomes
-    the other side), otherwise a one-sided animation is duplicated, not moved.
-    With ``obj``, unanimated custom ancestors are written too: a chain whose
-    left and right rests differ can only be mirrored exactly as a whole.
-    """
-    names = set(names)
-    animated = names & set(animated)
-    sources = set(animated)
-    if obj is not None:
-        for name in animated:
-            parent = obj.data.bones[name].parent
-            while parent is not None and parent.name in names:
-                sources.add(parent.name)
-                parent = parent.parent
-    for name in list(sources):
-        sources.add(mirror_map.get(name, name))
-    for name in names:
-        if mirror_map.get(name, name) in sources:
-            sources.add(name)
-    return sources & names
-
-
-def snapshot_custom_frames(context, obj, names, frames):
-    """Source transforms for every frame, taken before anything is keyed:
-    a new key on the opposite side changes later source interpolation."""
-    scene = context.scene
-    original_frame = scene.frame_current
-    try:
-        snapshots = []
-        for frame in frames:
-            scene.frame_set(frame)
-            snapshots.append((frame, snapshot_custom_sources(obj, names)))
-        return snapshots
-    finally:
-        scene.frame_set(original_frame)
-
-
-def key_custom_pose(obj, pose, frame):
-    from .anim_flip import keyframe_pose_bones
-    bones = []
-    for name, basis in pose:
-        bone = obj.pose.bones[name]
-        bone.matrix_basis = basis
-        bones.append(bone)
-    keyframe_pose_bones(bones, frame)
-
-
-def mirror_custom_frames(context, obj, snapshots, mirror_map, in_place=False, excluded=(),
-                         pose_reflection=None):
-    """Key mirrored custom bones after every other bone has been mirrored."""
-    space = MirrorSpace(obj, pose_reflection=pose_reflection)
-    scene = context.scene
-    original_frame = scene.frame_current
-    try:
-        for frame, snapshot in snapshots:
-            scene.frame_set(frame)
-            pose = mirrored_custom_pose(space, snapshot, mirror_map, in_place, excluded)
-            key_custom_pose(obj, pose, frame)
-    finally:
-        scene.frame_set(original_frame)
-
-
-_POLE_ANGLE_PATH = re.compile(r'^pose\.bones\["([^"]+)"\](\.constraints\[.+\]\.pole_angle)$')
-
-
-def mirror_pole_angles(obj, action, names, mirror_map, in_place=False, frame=None):
-    """Swap keyed IK pole angles to the opposite side, negated.
-
-    A reflection reverses the pole's rotation about the root-to-target axis.
-    ``frame`` limits the swap to keys on that frame.
-    """
-    from ..anim.fcurve_compat import get_fcurves, new_fcurve, find_fcurve, remove_fcurve
-    moves = []
-    for fc in list(get_fcurves(action)):
-        match = _POLE_ANGLE_PATH.match(fc.data_path)
-        if not match or match.group(1) not in names:
-            continue
-        target = match.group(1) if in_place else mirror_map.get(match.group(1), match.group(1))
-        if target not in obj.pose.bones:
-            continue
-        target_path = f'pose.bones["{target}"]{match.group(2)}'
-        try:
-            obj.path_resolve(target_path)
-        except ValueError:
-            continue
-        keys = [(k.co.x, -k.co.y, k.handle_left.x, -k.handle_left.y,
-                 k.handle_right.x, -k.handle_right.y, k.interpolation)
-                for k in fc.keyframe_points
-                if frame is None or abs(k.co.x - frame) < 0.001]
-        moves.append((fc.data_path, fc.array_index, target_path, keys, fc.group.name if fc.group else ''))
     if frame is None:
-        for path, index, _target, _keys, _group in moves:
-            existing = find_fcurve(action, path, index=index)
-            if existing is not None:
-                remove_fcurve(action, existing)
-    for _path, index, target_path, keys, group in moves:
-        fc = find_fcurve(action, target_path, index=index)
-        if fc is None:
-            fc = new_fcurve(action, target_path, index=index, action_group=group)
-        for x, y, lx, ly, rx, ry, interpolation in keys:
-            key = fc.keyframe_points.insert(x, y)
-            key.handle_left = (lx, ly)
-            key.handle_right = (rx, ry)
-            key.interpolation = interpolation
+        pole_data = [(target, name, offset, _read_curve(fc))
+                     for _bone, target, name, offset, fc in pole_plans]
+        extra_data = [(target, rest, fc.array_index, _read_curve(fc))
+                      for _bone, target, rest, fc in moved_extras]
+        for source, _target, *_rest in plans:
+            for fc in transforms.get(source, {}).values():
+                remove_fcurve(action, fc)
+        for *_head, fc in pole_plans + moved_extras:
+            remove_fcurve(action, fc)
+        for source, target, remap, data, sampled in plans:
+            if remap is not None:
+                for (path, index), output in remap.items():
+                    data_path = f'pose.bones["{_escape(target)}"].{path}'
+                    if isinstance(output, (int, float)):
+                        # A source channel left unkeyed replaces a keyed one
+                        # with its constant.
+                        _key_extra(action, obj, data_path, index, start, output, target)
+                    else:
+                        curve, scale, offset = output
+                        _write_curve(action, data_path, index, target, curve, scale, offset)
+                continue
+            interpolation, flags = sampled
+            previous = None
+            rows = []
+            for f, basis, w in data:
+                previous = _basis_channels(basis, bones[target].rotation_mode, previous, w)
+                rows.append((f, previous))
+            for path in rows[0][1]:
+                for index in range(len(rows[0][1][path])):
+                    curve = {
+                        'count': len(rows), 'extrapolation': 'CONSTANT', 'group': target, 'cycles': [],
+                        'flags': flags,
+                        'co': [v for f, values in rows for v in (f, values[path][index])],
+                        'interpolation': [_INTERPOLATION.get(interpolation.get(f, 'BEZIER'), 2) for f, _v in rows],
+                        'easing': [0] * len(rows), 'type': [0] * len(rows),
+                        'back': [1.70158] * len(rows), 'amplitude': [0.8] * len(rows), 'period': [4.1] * len(rows),
+                    }
+                    curve['handle_left'] = curve['handle_right'] = curve['co']
+                    curve['handle_left_type'] = curve['handle_right_type'] = [_HANDLE_TYPES['AUTO_CLAMPED']] * len(rows)
+                    _write_curve(action, f'pose.bones["{_escape(target)}"].{path}', index, target, curve)
+        for target, name, offset, curve in pole_data:
+            _write_curve(action, f'pose.bones["{_escape(target)}"].constraints["{_escape(name)}"].pole_angle',
+                         0, curve['group'] or target, curve, -1.0, offset)
+        for target, rest, index, curve in extra_data:
+            _write_curve(action, f'pose.bones["{_escape(target)}"]{rest}', index, curve['group'] or target, curve)
+        for target, name, value in static_poles:
+            _key_extra(action, obj, f'pose.bones["{_escape(target)}"].constraints["{_escape(name)}"].pole_angle',
+                       0, start, value, target)
+    else:
+        # Read every value on this frame before writing any of them.
+        keyed_here = {(bone, rest): fc for bone, rest, fc in extras
+                      if any(abs(k.co.x - frame) < 1e-3 for k in fc.keyframe_points)}
+        writes = []
+        for source, target in pairs.items():
+            for con in bones[source].constraints:
+                offset = _pole_offset(obj, source, target, con.name, reflection)
+                if offset is None:
+                    continue
+                rest = f'.constraints["{_escape(con.name)}"].pole_angle'
+                if (source, rest) not in keyed_here and (target, rest) not in keyed_here:
+                    continue
+                fc = next((fc for bone, r, fc in extras if bone == source and r == rest), None)
+                value = fc.evaluate(frame) if fc is not None else con.pole_angle
+                writes.append((f'pose.bones["{_escape(target)}"]{rest}', 0, offset - value, target))
+        for bone, target, rest, fc in moved_extras:
+            if (bone, rest) in keyed_here:
+                writes.append((f'pose.bones["{_escape(target)}"]{rest}', fc.array_index,
+                               fc.evaluate(frame), target))
+        for source, target, _remap, samples, (interpolation, _flags) in plans:
+            values = _basis_channels(samples[0][1], bones[target].rotation_mode, w=samples[0][2])
+            _key_channels(action, target, values, frame, interpolation.get(round(frame, 4)))
+            _set_channels(bones[target], values)
+        for path, index, value, group in writes:
+            _key_extra(action, obj, path, index, frame, value, group)
+    return len(pairs)
 
+
+def _key_extra(action, obj, path, index, frame, value, group):
+    from ..anim.fcurve_compat import find_fcurve, new_fcurve
+    try:
+        obj.path_resolve(path)
+    except ValueError:
+        return
+    fc = find_fcurve(action, path, index=index)
+    if fc is None:
+        fc = new_fcurve(action, path, index=index, action_group=group)
+    fc.keyframe_points.insert(frame, value)
+
+
+#########################################################################################
+# Counterparts
+#########################################################################################
 
 # Side markers, plus the common "_flip" suffix for a mirrored copy.
 _SIDE_MARKERS = {'l', 'r', '_l', '_r', '.l', '.r', 'left', 'right', '_left', '_right',
                  'flip', '_flip'}
 
 
-def _pair_marked_counterparts(obj, mapping):
+_FLIP_PAIRS_CACHE = {}
+
+
+def flip_prc_path(obj, action=None):
+    """The fighter's flip.prc: beside the imported .nuanmb, else the vanilla
+    flip.prc chosen for model export."""
+    from pathlib import Path
+    import bpy
+    candidates = []
+    source = action.get('sub_anim_source_path', '') if action is not None else ''
+    if source:
+        candidates.append(Path(source).with_name('flip.prc'))
+    ssp = getattr(bpy.context.scene, 'sub_scene_properties', None)
+    vanilla = getattr(ssp, 'vanilla_flip_prc', '') if ssp is not None else ''
+    if vanilla:
+        candidates.append(Path(bpy.path.abspath(vanilla)))
+    return next((path for path in candidates if path.is_file()), None)
+
+
+def game_flip_pairs(obj, path):
+    """(pairs, singles) the game's flip.prc defines for this armature's bones.
+
+    The flip table is what the game itself uses to face a fighter the other
+    way, so it settles pairs no name rule can (Venom's TentaclesA / B).
+    """
+    import os
+    key = (str(path), os.path.getmtime(path), tuple(obj.data.bones.keys()))
+    if key in _FLIP_PAIRS_CACHE:
+        return _FLIP_PAIRS_CACHE[key]
+    from ...dependencies import pyprc
+    from ..model import flip_prc
+    by_hash = {flip_prc.hash40(name.lower()): name for name in obj.data.bones.keys()}
+    name_key, lhs_key, rhs_key = (flip_prc.hash40(k) for k in ('name', 'lhs_name', 'rhs_name'))
+    pairs, singles = {}, set()
+    for list_key, value in list(pyprc.param(str(path))):
+        if list_key.value not in flip_prc.KNOWN_LISTS or value.type != 11:
+            continue
+        for item in list(value):
+            if item.type != 12:
+                continue
+            fields = {field.value: field_value for field, field_value in list(item)
+                      if field_value.type == 9}
+            if lhs_key in fields and rhs_key in fields:
+                lhs = by_hash.get(fields[lhs_key].value.value)
+                rhs = by_hash.get(fields[rhs_key].value.value)
+                if lhs and rhs:
+                    pairs[lhs], pairs[rhs] = rhs, lhs
+            elif name_key in fields:
+                name = by_hash.get(fields[name_key].value.value)
+                if name:
+                    singles.add(name)
+    _FLIP_PAIRS_CACHE.clear()
+    _FLIP_PAIRS_CACHE[key] = (pairs, singles - set(pairs))
+    return _FLIP_PAIRS_CACHE[key]
+
+
+def _pair_marked_counterparts(obj, mapping, listed=()):
     """Pair bones like Hammer / HammerR or rope / rope_flip, where only one
     name carries a side.
 
@@ -319,7 +718,7 @@ def _pair_marked_counterparts(obj, mapping):
     from .anim_flip import _difference
     bones = obj.data.bones
     reflection = rest_reflection(obj).to_3x3()
-    lonely = sorted((b for b in bones if mapping.get(b.name, b.name) == b.name),
+    lonely = sorted((b for b in bones if mapping.get(b.name, b.name) == b.name and b.name not in listed),
                     key=lambda b: (_depth(b), b.name))
     for bone in lonely:
         if mapping.get(bone.name, bone.name) != bone.name:
@@ -342,10 +741,23 @@ def _pair_marked_counterparts(obj, mapping):
     return mapping
 
 
-def control_mirror_map(obj):
-    """Pair generated UUID/hash names through component bone assignments."""
+def control_mirror_map(obj, action=None):
+    """Bone counterparts: the fighter's flip.prc when one is found, then name
+    rules, mirrored positions, and component assignments for hashed names."""
     import json
-    mapping = _pair_marked_counterparts(obj, create_mirror_map(obj.pose.bones.keys()))
+    mapping = create_mirror_map(obj.pose.bones.keys())
+    listed = set()
+    path = flip_prc_path(obj, action)
+    if path is not None:
+        try:
+            pairs, singles = game_flip_pairs(obj, path)
+        except Exception as error:  # A damaged flip.prc must not block mirroring.
+            print(f'Mirror: could not read {path}: {error}')
+        else:
+            mapping.update(pairs)
+            mapping.update({name: name for name in singles})
+            listed = set(pairs) | singles
+    mapping = _pair_marked_counterparts(obj, mapping, listed)
     definitions = json.loads(obj.get('sub_custom_components', '[]'))
     owners = {}
     for definition in definitions:

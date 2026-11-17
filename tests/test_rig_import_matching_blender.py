@@ -1,4 +1,5 @@
 ﻿from pathlib import Path
+from unittest.mock import patch
 fixture=Path(__file__).with_name('test_custom_components_blender.py')
 exec(compile(fixture.read_text(encoding='utf-8').split('components = [')[0],str(fixture),'exec'))
 rig=importlib.import_module(MODULE+'.source.extras.create_animation_rig')
@@ -58,6 +59,25 @@ with tempfile.TemporaryDirectory() as folder:
     assert any('FootIK' in fc.data_path for fc in curves_now)
     assert any('BL_CC_' in fc.data_path for fc in curves_now)
     assert any(fingers.is_finger_control_bone(fc.data_path.split('"')[1]) for fc in curves_now if 'pose.bones["' in fc.data_path)
+    # The file entry point must solve once, with floor adjustment suspended.
+    floor = importlib.import_module(MODULE + '.source.extras.ik_floor_contact')
+    contact_limb = floor.setup_limb(bpy.context, obj, 'FootIKL', 'LEGS')
+    obj.sub_floor_contact.enabled = True
+    rig._set_ik_enabled(bpy.context, obj, True, 'LEGS')
+    observed = []
+    original_match = ik.match
+
+    def record_match(*args, **kwargs):
+        observed.append(contact_limb.solved.constraints['Floor Height'].mute)
+        return original_match(*args, **kwargs)
+
+    with patch.object(ik, 'match', side_effect=record_match):
+        assert importer.import_animation_file(
+            bpy.context, SimpleNamespace(report=lambda *args: None), obj, path, True, False, False, 1,
+        )
+    assert observed == [True], observed
+    assert obj.sub_floor_contact.enabled and not contact_limb.solved.constraints['Floor Height'].mute
+    obj.sub_floor_contact.enabled = False
     # Finger removal also removes the auto-matching helpers and constraints.
     fingers.bake_finger_slider_keys(bpy.context,obj)
     fingers.remove_finger_sliders(bpy.context,obj)

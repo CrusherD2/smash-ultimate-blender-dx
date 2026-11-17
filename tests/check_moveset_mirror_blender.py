@@ -8,8 +8,8 @@ SUB_MIRROR_MODEL=<fighter>/model/body/cXX  SUB_MIRROR_ANIM=<...>.nuanmb \
 
 The model folder is copied first, so the mod itself is never touched. Swing
 bones the animation leaves unkeyed get synthetic keys so they are exercised.
-Smash bones must follow anim_flip (Y @ opposite @ local Z flip); extra and
-swing bones must mirror the mesh deformation.
+Every mirrored bone must mirror the mesh deformation across the rest
+symmetry plane, Trans included.
 """
 from pathlib import Path
 import os
@@ -27,7 +27,6 @@ flip = importlib.import_module(MODULE + '.source.extras.anim_flip')
 
 source = Path(os.environ['SUB_MIRROR_MODEL'])
 animation = Path(os.environ['SUB_MIRROR_ANIM'])
-smash_y = os.environ.get('SUB_MIRROR_SMASH_Y', '1') == '1'
 
 
 class Reporter:
@@ -65,33 +64,33 @@ animated = mirror._action_bone_names(action)
 custom = set(flip.find_custom_mirror_bones(obj))
 excluded = flip.collect_excluded_bone_names(obj, include_fingers=True)
 custom_mirror = importlib.import_module(MODULE + '.source.extras.mirror_custom_bones')
-mirror_map = custom_mirror.control_mirror_map(obj)
+mirror_map = custom_mirror.control_mirror_map(obj, action)
+print('FLIP PRC', custom_mirror.flip_prc_path(obj, action))
 pairs = [(n, t) for n, t in mirror_map.items()
          if (n in animated or t in animated) and n not in excluded - custom]
+X = Matrix.Diagonal((-1, 1, 1, 1))
+# Off-centre bones with no counterpart are mirrored in place (they keep their
+# side); a mesh-mirror check cannot apply to them.
+in_place = sorted(n for n, t in mirror_map.items()
+                  if n == t and n in custom and n in animated
+                  and ((X.to_3x3() @ obj.data.bones[n].head_local) - obj.data.bones[n].head_local).length
+                  > max(1e-3, 0.02 * obj.data.bones[n].length))
+pairs = [(n, t) for n, t in pairs if n not in in_place]
 unpaired = sorted(n for n in custom if mirror_map.get(n, n) == n and n[-1:] in 'LR' and n in animated)
 
 before = {}
 for frame in frames:
     bpy.context.scene.frame_set(frame)
     before[frame] = {p.name: p.matrix.copy() for p in obj.pose.bones}
-ok, _ = mirror.apply_mirror_to_action(
-    bpy.context, obj, action, 'Y', smash_y_anim_flip=smash_y, include_fingers=True)
-assert ok
+assert mirror.apply_mirror_to_action(bpy.context, obj, action, 'Y', include_fingers=True)
 
-Y = Matrix.Diagonal((1, -1, 1, 1))
-X = Matrix.Diagonal((-1, 1, 1, 1))
-D = Matrix.Diagonal((1, 1, -1, 1))
 worst, bad = {}, []
 for frame in frames:
     bpy.context.scene.frame_set(frame)
     for src, dst in pairs:
-        if src in custom:
-            kind = 'swing' if src.startswith('S_') else 'extra'
-            expected = (Y @ before[frame][src] @ obj.data.bones[src].matrix_local.inverted()
-                        @ X @ obj.data.bones[dst].matrix_local)
-        else:
-            kind = 'body'
-            expected = Y @ before[frame][src] @ D
+        kind = ('swing' if src.startswith('S_') else 'extra') if src in custom else 'body'
+        expected = (X @ before[frame][src] @ obj.data.bones[src].matrix_local.inverted()
+                    @ X @ obj.data.bones[dst].matrix_local)
         got = obj.pose.bones[dst].matrix
         error = max((got.translation - expected.translation).length,
                     max(abs(got[r][c] - expected[r][c]) for r in range(3) for c in range(3)))
@@ -99,10 +98,11 @@ for frame in frames:
         if error > 1e-3:
             bad.append((round(error, 4), frame, src, dst))
 print('MODEL', source)
-print('ANIM', animation.name, 'frames', frames, 'smash_y', smash_y)
+print('ANIM', animation.name, 'frames', frames)
 print('SWING', len(swing), 'keyed by the animation', len(keyed_swing))
 print('EXTRA', sorted(n for n in custom if not n.startswith('S_'))[:60])
 print('UNPAIRED L/R-looking extras', unpaired)
+print('IN PLACE (no counterpart)', len(in_place), in_place[:12])
 print('PAIRED BY POSITION', sorted((n, t) for n, t in mirror_map.items()
                                   if n < t and flip.create_mirror_map(obj.pose.bones.keys()).get(n, n) == n))
 print('WORST', worst)

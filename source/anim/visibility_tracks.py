@@ -21,6 +21,17 @@ def visibility_name_from_mesh(mesh_name: str) -> str:
     return re.split(r"Shape|_VIS_|_O_", name, maxsplit=1, flags=re.IGNORECASE)[0]
 
 
+# Placeholder meshes from the exporter, not real visibility groups. Models ship
+# a "GamemodelShape" mesh and some animations a "Gamemodel" visibility node;
+# neither may ever become a visibility track entry.
+_EXCLUDED_VISIBILITY_NAMES = frozenset({"gamemodel"})
+
+
+def is_excluded_visibility_name(name: str) -> bool:
+    """True for names that must never be a visibility track (e.g. GamemodelShape)."""
+    return visibility_name_from_mesh(name).casefold() in _EXCLUDED_VISIBILITY_NAMES
+
+
 def model_visibility_names(armature_object) -> dict[str, str]:
     """Map case-folded vis names to the model's authoritative capitalization."""
     names = {}
@@ -32,7 +43,7 @@ def model_visibility_names(armature_object) -> dict[str, str]:
     )
     for mesh in meshes:
         name = visibility_name_from_mesh(mesh.name)
-        if name:
+        if name and not is_excluded_visibility_name(name):
             names.setdefault(name.casefold(), name)
     return names
 
@@ -47,7 +58,7 @@ def merge_imported_visibility_nodes(armature_object, nodes) -> list[tuple[str, l
     grouped = {}
     order = []
     for node in nodes:
-        if not node.tracks:
+        if not node.tracks or is_excluded_visibility_name(node.name):
             continue
         key = node.name.casefold()
         if key not in grouped:
@@ -76,6 +87,8 @@ def merge_exported_visibility_values(armature_object, named_values) -> list[tupl
     grouped = {}
     order = []
     for name, values in named_values:
+        if is_excluded_visibility_name(name):
+            continue
         key = name.casefold()
         if key not in grouped:
             grouped[key] = {"name": mesh_names.get(key, name), "values": list(values)}
@@ -99,7 +112,7 @@ def merge_raw_visibility_tracks(armature_object, tracks: list[dict]) -> list[dic
     for track in tracks:
         name = track.get("name", "")
         keys = sorted(track.get("keys", []), key=lambda key: float(key["frame"]))
-        if not name or not keys:
+        if not name or not keys or is_excluded_visibility_name(name):
             continue
         folded = name.casefold()
         if folded not in grouped:
@@ -161,9 +174,11 @@ def current_sap_action(armature_object):
         expected = bpy.data.actions.get(
             f"{armature_object.name} {bone_action.name} SAP Data"
         )
-        return expected
+        if expected is not None:
+            return expected
     data_animation = getattr(armature_object.data, "animation_data", None)
-    return getattr(data_animation, "action", None) if data_animation else None
+    from .data_overlay import base_action, base_track
+    return base_action(data_animation) if bone_action is None or base_track(data_animation) else None
 
 
 def remap_visibility_entry_order(armature_object, new_order: list[int]) -> int:

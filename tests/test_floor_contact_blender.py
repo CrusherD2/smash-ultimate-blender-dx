@@ -143,7 +143,16 @@ close(matrix(left.solved).translation.z, -1, 'disable restores source')
 arm.sub_floor_contact.enabled = True
 bpy.context.scene.sub_floor_height = 2
 close(matrix(left.solved).translation.z, 2.1, 'scene floor')
+# Per-limb offset raises only that limb's floor, on top of the shared height.
+left.floor_offset = .5
+close(matrix(left.solved).translation.z, 2.6, 'per-limb floor offset')
+right.floor_offset = 0
 bpy.context.scene.sub_floor_height = 0
+close(matrix(left.solved).translation.z, .6, 'offset follows shared floor')
+saved_offset = next(item for item in floor.serialize(arm)['limbs'] if item['control'] == 'FootIKL')
+assert saved_offset['floor_offset'] == .5, saved_offset
+left.floor_offset = 0
+close(matrix(left.solved).translation.z, .1, 'offset cleared')
 left.softness = .2
 control.location.z = -.8
 close(matrix(left.solved).translation.z, .175, 'soft approach')
@@ -204,7 +213,10 @@ control.rotation_euler.x = 1
 close(matrix(left.oriented).to_euler().x, .5, 'locked rotation')
 left.planted = left.lock_rotation = False
 control.rotation_euler.x = .5
+left.floor_offset, right.floor_offset = .5, .125
 floor.mirror(bpy.context, arm, left)
+close(right.floor_offset, left.floor_offset, 'mirror existing limb floor offset')
+left.floor_offset = right.floor_offset = 0
 for p, q in zip((left.heel, left.toe), (right.heel, right.toe)):
     close(p.location.z, q.location.z, 'symmetric calibration')
 saved = floor.serialize(arm)

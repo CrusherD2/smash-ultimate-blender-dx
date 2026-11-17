@@ -1,9 +1,9 @@
 """Collada (.dae) import for Blender 5.0+, which dropped its built-in importer.
 
 Only registered on Blender 5.0+ (older versions keep their own importer). It
-adds File > Import > Collada (.dae) and .dae drag and drop, and hides the
-BrawlBox add-on's "Brawlbox Model (.dae)" importer, which needs the removed
-native importer and so no longer works there.
+adds File > Import > Collada (.dae) and .dae drag and drop, and stands in for
+the removed bpy.ops.wm.collada_import so the BrawlBox add-on's "Brawlbox Model
+(.dae)" importer, which builds its bind pose on top of it, still works.
 
 Imports meshes (positions, normals, every UV and color set, materials and
 textures), the scene's node transforms, and armatures with skin weights.
@@ -11,7 +11,6 @@ Animations are not imported.
 """
 import math
 import os
-import sys
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 
@@ -29,9 +28,6 @@ ALBEDO_HINTS = ('_alb', '_albedo', '_diffuse', '_col', '_color', '_base')
 
 
 MIN_BLENDER = (5, 0, 0)
-# Registration rewrites a class's bl_idname to the C form, so match both.
-BRAWLBOX_COLLADA_OPERATOR = ('brawlbox.collada_import', 'BRAWLBOX_OT_collada_import')
-BRAWLBOX_COLLADA_FILE_HANDLER = 'OBJECT_FH_brawlbox_collada_import'
 
 
 def supported():
@@ -90,7 +86,12 @@ class _Document:
         self.root = ET.parse(filepath).getroot()
         tag = self.root.tag
         self.ns = tag[:tag.index('}') + 1] if tag.startswith('{') else ''
-        self.ids = {el.get('id'): el for el in self.root.iter() if el.get('id')}
+        # BrawlBox gives a mesh's scene node the same id as its geometry, so
+        # keep every element per id and let each lookup say what it expects.
+        self.ids = {}
+        for el in self.root.iter():
+            if el.get('id'):
+                self.ids.setdefault(el.get('id'), []).append(el)
         self.parents = {child: parent for parent in self.root.iter() for child in parent}
 
     def q(self, tag):
@@ -112,8 +113,13 @@ class _Document:
         found = self.find(el, path)
         return found.text.strip() if found is not None and found.text else ''
 
-    def by_url(self, url):
-        return self.ids.get(_ref(url))
+    def by_url(self, url, *tags):
+        found = self.ids.get(_ref(url))
+        if not found:
+            return None
+        if tags:
+            return next((el for el in found if self.local(el) in tags), None)
+        return found[0]
 
     def source(self, source_el):
         """Return a <source> as a list of tuples (numbers) or a list of names."""
@@ -123,7 +129,7 @@ class _Document:
         count = int(accessor.get('count', '-1')) if accessor is not None else -1
         array = None
         if accessor is not None and accessor.get('source'):
-            array = self.by_url(accessor.get('source'))
+            array = self.by_url(accessor.get('source'), 'float_array', 'Name_array', 'IDREF_array', 'int_array', 'bool_array')
         if array is None:
             for tag in ('float_array', 'Name_array', 'IDREF_array', 'int_array', 'bool_array'):
                 array = self.find(source_el, tag)
@@ -387,7 +393,7 @@ class _Materials:
         if image_id in self.images:
             return self.images[image_id]
         doc = self.doc
-        image = doc.ids.get(image_id)
+        image = doc.by_url(image_id, 'image')
         # A dangling reference is usually the texture's file name without an <image> entry.
         raw = image_id
         if image is not None:
@@ -416,12 +422,12 @@ class _Materials:
         if material_id in self.cache:
             return self.cache[material_id]
         doc = self.doc
-        element = doc.ids.get(material_id)
+        element = doc.by_url(material_id, 'material')
         name = (element.get('name') if element is not None else None) or material_id or 'Collada Material'
         effect = None
         if element is not None:
             instance = doc.find(element, 'instance_effect')
-            effect = doc.by_url(instance.get('url')) if instance is not None else None
+            effect = doc.by_url(instance.get('url'), 'effect') if instance is not None else None
         material = bpy.data.materials.new(name)
         _build_material(material, self._read_effect(effect) if effect is not None else {})
         self.cache[material_id] = material
@@ -617,11 +623,11 @@ def _build_material(material, channels):
 class _Skin:
     def __init__(self, doc, controller):
         skin = doc.find(controller, 'skin')
-        self.geometry = doc.by_url(skin.get('source'))
+        self.geometry = doc.by_url(skin.get('source'), 'geometry', 'controller')
         # A morph controller can sit between the skin and the geometry.
         if self.geometry is not None and doc.local(self.geometry) == 'controller':
             morph = doc.find(self.geometry, 'morph')
-            self.geometry = doc.by_url(morph.get('source')) if morph is not None else None
+            self.geometry = doc.by_url(morph.get('source'), 'geometry') if morph is not None else None
         self.bind_shape = _matrix(_floats(doc.text(skin, 'bind_shape_matrix'))) \
             if doc.find(skin, 'bind_shape_matrix') is not None else Matrix.Identity(4)
         sources = {s.get('id'): s for s in doc.findall(skin, 'source')}
@@ -672,7 +678,7 @@ class _Skin:
 # ---------------------------------------------------------------- Import
 
 class _Importer:
-    def __init__(self, filepath, context, import_rig, import_units, bone_orientation):
+    def __init__(self, filepath, context, import_rig, import_units, bone_orientation, axes_on_objects=False):
         self.doc = _Document(filepath)
         self.context = context
         self.import_rig = import_rig
@@ -681,6 +687,12 @@ class _Importer:
         correction = self.doc.up_axis_matrix()
         if import_units:
             correction = correction @ Matrix.Scale(self.doc.unit_scale(), 4)
+        # Blender's old importer kept meshes and bones in file space and put the
+        # up axis and unit on the top-level objects instead; scripts written
+        # against it (BrawlBox) rely on that.
+        self.object_correction = correction if axes_on_objects else None
+        if axes_on_objects:
+            correction = Matrix.Identity(4)
         self.correction = correction
         self.correction_inverse = correction.inverted_safe()
         self.materials = _Materials(self.doc)
@@ -696,7 +708,7 @@ class _Importer:
     def visual_scene(self):
         doc = self.doc
         instance = doc.find(doc.root, 'scene/instance_visual_scene')
-        scene = doc.by_url(instance.get('url')) if instance is not None else None
+        scene = doc.by_url(instance.get('url'), 'visual_scene') if instance is not None else None
         if scene is None:
             scene = next(doc.iter(doc.root, 'visual_scene'), None)
         return scene
@@ -712,7 +724,7 @@ class _Importer:
             for child in reversed(doc.findall(node, 'node')):
                 stack.append((child, node, world))
             for instance in doc.findall(node, 'instance_node'):
-                target = doc.by_url(instance.get('url'))
+                target = doc.by_url(instance.get('url'), 'node')
                 if target is not None:
                     stack.append((target, node, world))
 
@@ -846,8 +858,8 @@ class _Importer:
         materials = []
         for symbol in symbols:
             target = bindings.get(symbol)
-            element = self.doc.ids.get(symbol) if target is None and symbol else None
-            if element is not None and self.doc.local(element) == 'material':
+            element = self.doc.by_url(symbol, 'material') if target is None and symbol else None
+            if element is not None:
                 target = symbol
             materials.append(self.materials.get(target) if target else None)
         return symbols, materials
@@ -923,13 +935,13 @@ class _Importer:
         skinned = []  # (skin, instance_controller element, node, world, skeleton roots)
         for node, _parent, world in nodes:
             for instance in doc.findall(node, 'instance_controller'):
-                controller = doc.by_url(instance.get('url'))
+                controller = doc.by_url(instance.get('url'), 'controller')
                 if controller is None or doc.find(controller, 'skin') is None:
                     continue
                 skin = _Skin(doc, controller)
                 if skin.geometry is None:
                     continue
-                roots = [doc.by_url(s.text.strip()) for s in doc.findall(instance, 'skeleton') if s.text]
+                roots = [doc.by_url(s.text.strip(), 'node') for s in doc.findall(instance, 'skeleton') if s.text]
                 skinned.append((skin, instance, node, world, [r for r in roots if r is not None]))
 
         if self.import_rig and nodes:
@@ -942,7 +954,7 @@ class _Importer:
 
         for node, parent, world in nodes:
             for instance in doc.findall(node, 'instance_geometry'):
-                geometry = doc.by_url(instance.get('url'))
+                geometry = doc.by_url(instance.get('url'), 'geometry')
                 if geometry is None:
                     continue
                 obj = self.add_static(node, world, geometry, self.bindings(instance))
@@ -953,6 +965,12 @@ class _Importer:
             # No scene graph: bring in every geometry where it was modeled.
             for geometry in doc.iter(doc.root, 'geometry'):
                 self.add_static(None, Matrix.Identity(4), geometry, {})
+
+        if self.object_correction is not None:
+            for obj in self.objects:
+                if obj.parent is None:
+                    obj.matrix_world = self.object_correction @ obj.matrix_world
+            self.context.view_layer.update()
 
         self.select_result()
         return self.objects
@@ -1060,154 +1078,77 @@ class IMPORT_SCENE_FH_collada(FileHandler):
 
     @classmethod
     def poll_drop(cls, context):
-        hide_brawlbox_collada()
         return context.area is not None and context.area.type in {'VIEW_3D', 'OUTLINER'}
+
+
+class WM_OT_collada_import(Operator):
+    """Import a Collada (.dae) file (stands in for Blender's removed importer)"""
+    # Same name and options as the importer Blender 5.0 removed, so add-ons
+    # that call bpy.ops.wm.collada_import (e.g. BrawlBox) keep working.
+    bl_idname = 'wm.collada_import'
+    bl_label = 'Import Collada'
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
+
+    filepath: StringProperty(subtype='FILE_PATH', options={'SKIP_SAVE'})
+    import_units: BoolProperty(name='Import Units', default=False)
+    custom_normals: BoolProperty(name='Custom Normals', default=True)
+    fix_orientation: BoolProperty(name='Fix Leaf Bones', default=False)
+    find_chains: BoolProperty(name='Find Bone Chains', default=False)
+    auto_connect: BoolProperty(name='Auto Connect', default=False)
+    min_chain_length: bpy.props.IntProperty(name='Minimum Chain Length', default=0, min=0)
+    keep_bind_info: BoolProperty(name='Keep Bind Info', default=False)
+
+    def execute(self, context):
+        if not os.path.isfile(self.filepath):
+            self.report({'ERROR'}, f'File not found: {self.filepath}')
+            return {'CANCELLED'}
+        if context.mode != 'OBJECT' and context.view_layer.objects.active is not None:
+            bpy.ops.object.mode_set(mode='OBJECT')
+        orientation = 'CHILD' if self.fix_orientation else 'JOINT'
+        try:
+            importer = _Importer(self.filepath, context, True, False, orientation, axes_on_objects=True)
+            objects = importer.run()
+        except ET.ParseError as error:
+            self.report({'ERROR'}, f'Could not read {os.path.basename(self.filepath)}: {error}')
+            return {'CANCELLED'}
+        if self.import_units:
+            # Like the old importer: adopt the file's unit, leave the data in file units.
+            units = context.scene.unit_settings
+            units.system = 'METRIC'
+            units.scale_length = importer.doc.unit_scale()
+        return {'FINISHED'} if objects else {'CANCELLED'}
 
 
 def menu_func_import(self, _context):
     self.layout.operator(IMPORT_SCENE_OT_collada.bl_idname, text='Collada (.dae)')
 
 
-# ---------------------------------------------------------------- BrawlBox
-
-class _SkipOperatorLayout:
-    """Stands in for a menu's layout, dropping one operator and passing the rest through."""
-
-    def __init__(self, layout, skip):
-        self._layout = layout
-        self._skip = skip
-
-    def operator(self, idname, *args, **kwargs):
-        if idname in self._skip:
-            return _IgnoredProperties()
-        return self._layout.operator(idname, *args, **kwargs)
-
-    def __getattr__(self, name):
-        return getattr(self._layout, name)
-
-
-class _IgnoredProperties:
-    def __setattr__(self, _name, _value):
-        pass
-
-    def __getattr__(self, _name):
-        return None
-
-
-class _MenuWithLayout:
-    def __init__(self, menu, layout):
-        self._menu = menu
-        self.layout = layout
-
-    def __getattr__(self, name):
-        return getattr(self._menu, name)
-
-
-class _HideBrawlboxCollada:
-    """Draws BrawlBox's import entries except "Brawlbox Model (.dae)".
-
-    It compares equal to the function it wraps, so BrawlBox's own
-    TOPBAR_MT_file_import.remove() still finds and removes it.
-    """
-
-    def __init__(self, draw_func):
-        self.draw_func = draw_func
-
-    def __call__(self, menu, context):
-        layout = _SkipOperatorLayout(menu.layout, BRAWLBOX_COLLADA_OPERATOR)
-        self.draw_func(_MenuWithLayout(menu, layout), context)
-
-    def __eq__(self, other):
-        return other is self or other is self.draw_func
-
-    def __hash__(self):
-        return hash(self.draw_func)
-
-    def __getattr__(self, name):
-        # Blender reads _owner to skip entries of disabled add-ons.
-        return getattr(self.draw_func, name)
-
-
-def _draws_brawlbox_collada(draw_func):
-    module = sys.modules.get(getattr(draw_func, '__module__', None) or '')
-    if module is None:
-        return False
-    return any(getattr(value, 'bl_idname', None) in BRAWLBOX_COLLADA_OPERATOR
-               for value in vars(module).values() if isinstance(value, type))
-
-
-_brawlbox_poll_drop = {}
-
-
-def hide_brawlbox_collada():
-    """Hide BrawlBox's .dae menu entry and drop handler. Safe to call repeatedly.
-
-    BrawlBox may be enabled before or after this add-on, so this also runs
-    whenever the import menu draws or a .dae is dragged in.
-    """
-    draw_funcs = bpy.types.TOPBAR_MT_file_import._dyn_ui_initialize()
-    for index, draw_func in enumerate(draw_funcs):
-        if not isinstance(draw_func, _HideBrawlboxCollada) and _draws_brawlbox_collada(draw_func):
-            draw_funcs[index] = _HideBrawlboxCollada(draw_func)
-
-    handler = bpy.types.FileHandler.bl_rna_get_subclass_py(BRAWLBOX_COLLADA_FILE_HANDLER)
-    if handler is not None and handler not in _brawlbox_poll_drop:
-        _brawlbox_poll_drop[handler] = handler.__dict__.get('poll_drop')
-        handler.poll_drop = classmethod(lambda _cls, _context: False)
-
-
-def restore_brawlbox_collada():
-    draw_funcs = bpy.types.TOPBAR_MT_file_import._dyn_ui_initialize()
-    for index, draw_func in enumerate(draw_funcs):
-        if isinstance(draw_func, _HideBrawlboxCollada):
-            draw_funcs[index] = draw_func.draw_func
-    for handler, poll_drop in _brawlbox_poll_drop.items():
-        if poll_drop is None:
-            del handler.poll_drop
-        else:
-            handler.poll_drop = poll_drop
-    _brawlbox_poll_drop.clear()
-
-
-def _hide_brawlbox_hook(_menu, _context):
-    # Prepended, so it runs before BrawlBox's entry draws.
-    hide_brawlbox_collada()
-
-
-def _hide_brawlbox_after_startup():
-    hide_brawlbox_collada()
-    return None
-
-
 classes = (IMPORT_SCENE_OT_collada, IMPORT_SCENE_FH_collada)
 _registered = False
+_registered_stand_in = False
 
 
 def register():
-    global _registered
+    global _registered, _registered_stand_in
     if not supported():
         return
     for cls in classes:
         bpy.utils.register_class(cls)
-    import_menu = bpy.types.TOPBAR_MT_file_import
-    import_menu.prepend(_hide_brawlbox_hook)
-    import_menu.append(menu_func_import)
-    hide_brawlbox_collada()
-    # Catches BrawlBox when it is enabled after this add-on at startup.
-    bpy.app.timers.register(_hide_brawlbox_after_startup, first_interval=0.1)
+    if not native_collada_available():
+        bpy.utils.register_class(WM_OT_collada_import)
+        _registered_stand_in = True
+    bpy.types.TOPBAR_MT_file_import.append(menu_func_import)
     _registered = True
 
 
 def unregister():
-    global _registered
+    global _registered, _registered_stand_in
     if not _registered:
         return
-    if bpy.app.timers.is_registered(_hide_brawlbox_after_startup):
-        bpy.app.timers.unregister(_hide_brawlbox_after_startup)
-    import_menu = bpy.types.TOPBAR_MT_file_import
-    import_menu.remove(menu_func_import)
-    import_menu.remove(_hide_brawlbox_hook)
-    restore_brawlbox_collada()
+    bpy.types.TOPBAR_MT_file_import.remove(menu_func_import)
+    if _registered_stand_in:
+        bpy.utils.unregister_class(WM_OT_collada_import)
+        _registered_stand_in = False
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
     _registered = False

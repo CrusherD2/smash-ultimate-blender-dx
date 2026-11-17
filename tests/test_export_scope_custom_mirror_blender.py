@@ -53,7 +53,7 @@ flip.store_smash_pose_cache(action, {'1': {'Trans': {'translation':[0,0,0], 'rot
 # Interleaved one-sided keys exercise snapshotting before destination writes.
 obj.pose.bones['Accessory.L'].location.y = 2.1
 obj.pose.bones['Accessory.L'].keyframe_insert('location',frame=3)
-frames = mirror._frames_for_action(action,False,bpy.context.scene)
+frames = (1,3,5,9)
 source = {}
 for frame in frames:
     bpy.context.scene.frame_set(frame)
@@ -61,7 +61,7 @@ for frame in frames:
 # Axis-angle is also keyed correctly.
 obj.pose.bones['Ribbon'].rotation_mode = 'AXIS_ANGLE'
 bpy.context.scene.frame_set(5)
-mirror.mirror_action_smash_y(action, context=bpy.context, include_fingers=True)
+assert mirror.apply_mirror_to_action(bpy.context, obj, action, 'Y', include_fingers=True)
 assert bpy.context.scene.frame_current == 5
 H = Matrix.Diagonal((1,-1,1,1))
 def error(a,b):
@@ -103,13 +103,12 @@ assert controls[isolated['Accessory.R']] == isolated['Accessory.L']
 pad = next(p for p in obj.pose.bones if p.name.endswith('_Look'))
 assert not flip.should_exclude_bone_from_mirroring(pad.name,obj)
 pad.location = (.3,.7,0)
-snapshot = custom.snapshot_custom_pose(obj,{pad.name},controls)
-assert abs(snapshot[pad.name].translation.x+.3)<1e-6
-assert abs(snapshot[pad.name].translation.y-.7)<1e-6
+mirrored = custom.mirrored_basis(obj,pad.name,controls.get(pad.name,pad.name),pad.matrix_basis)
+assert abs(mirrored.translation.x+.3)<1e-6
+assert abs(mirrored.translation.y-.7)<1e-6
 # Rest poses remain neutral even for repositioned and rolled controls.
 for name in isolated.values():
-    obj.pose.bones[name].matrix_basis = Matrix.Identity(4)
-snapshot = custom.snapshot_custom_pose(obj,set(isolated.values()),controls)
-assert all(error(m,Matrix.Identity(4))<1e-5 for m in snapshot.values())
+    mirrored = custom.mirrored_basis(obj,name,controls[name],Matrix.Identity(4))
+    assert error(mirrored,Matrix.Identity(4))<1e-5, name
 assert 'ArmR' in flip.mirror_smash_pose_data({'ArmL':{'translation':[1,2,3],'rotation':[0,0,0,1]}})
 print('EXPORT SCOPE AND CUSTOM MIRROR TEST PASSED')
