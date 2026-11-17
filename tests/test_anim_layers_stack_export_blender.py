@@ -190,6 +190,7 @@ with tempfile.TemporaryDirectory() as folder:
 
     # 3.4: layered camera -- base move x = f/10, Add shake x += 0.25, lens layered +5.
     cam = F.build_camera()
+    cam.data.sensor_fit = 'VERTICAL'
     to_nla(cam)
     to_nla(cam.data)
     def key_x(c):

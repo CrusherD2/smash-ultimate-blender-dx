@@ -12,6 +12,9 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 
 ## Unreleased
 
+- Camera animation import handles constant tracks and named camera nodes. Perspective export uses the scene's render aspect and pixel aspect to sample the vertical field of view.
+- Transfer Swing Collisions copies shapes and assigns them to matching swing bones or to the selected chain by bone order. Existing assignments are kept.
+- Port Visibility Animation previews and copies explicitly mapped tracks between matching .nuanmb files. It writes changed animations to a separate output folder and can hold or trim visibility when durations differ.
 - Plugin Updates defaults to Stable (main). Testers can opt into Development (dev) for commit-based update prompts and return to the published Stable build through Preferences.
 - Import timed material and visibility overlays from the Animation Importer's Material and Visibility Layers panel. The overlays use Blender's NLA, preserve the pose action and play only over their strip range. Browse a folder, import checked files, and mute or remove each overlay independently.
 - Animation export follows the evaluated NLA stack, including visibility, materials and camera settings. Mute reference tracks before exporting. For batch export, turn on Apply Other Layers to include the layers above the base action.

@@ -133,6 +133,7 @@ for frame in (1, 30):
     obj.location.x = frame / 10
     obj.keyframe_insert('location', frame=frame)
 context_without_ui = SimpleNamespace(active_object=obj, scene=bpy.context.scene,
+    evaluated_depsgraph_get=bpy.context.evaluated_depsgraph_get,
     window_manager=NoExportUI(), workspace=NoExportUI())
 with tempfile.TemporaryDirectory() as folder:
     for number in range(2):

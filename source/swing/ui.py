@@ -39,6 +39,7 @@ class SUB_PT_swing_io(Panel):
         row.operator('sub.swing_import', icon='IMPORT')  
         row = layout.row(align=True)
         row.operator('sub.swing_export', icon='EXPORT')
+        layout.operator('sub.swing_transfer_collisions', icon='COPYDOWN')
 
     def draw_header_preset(self, context):
         from ..ui_help import draw_panel_help

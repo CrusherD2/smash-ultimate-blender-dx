@@ -1,4 +1,4 @@
-"""Single-action exports must stay byte-identical to the pre-layers baselines.
+"""Single-action exports must stay byte-identical to their expected baselines.
 
 Set SUB_WRITE_BASELINE=1 to (re)write tests/fixtures/anim_layers_baseline/.
 """
