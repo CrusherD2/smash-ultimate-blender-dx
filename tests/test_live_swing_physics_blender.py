@@ -107,8 +107,49 @@ assert times == [30.5, 1.] and alpha == 0. and not reset
 assert live._clock(scene, 12., 6., True, 0.)[2]
 assert live._clock(scene, 1., 2., False, 0.)[2]
 
+# Blender emits no new frame number when the preview range is a single pose.
+# Test wind on that pose against an otherwise identical no-wind run.
+scene.use_preview_range = True
+scene.frame_preview_start = scene.frame_preview_end = 1
+scene.frame_set(1)
+arm.sub_live_swing_paused = False
+arm.sub_live_swing_whole_frames = True
+
+
+def held_pose(wind):
+    arm.sub_live_swing_wind = wind
+    with patch.object(live, 'monotonic', return_value=0.) as clock:
+        live._advance(bpy.context, state, command='RESET')
+        with patch.object(live, '_playback_active', return_value=True):
+            live._timer()
+            tips = []
+            for tick in range(1, 13):
+                clock.return_value = tick / 60.
+                live._timer()
+                assert scene.frame_current == 1 and not state.error, state.error
+                tips.append(arm.pose.bones['S_Ribbon1_null'].head.copy())
+            arm.sub_live_swing_paused = True
+            clock.return_value += .1
+            live._timer()
+            assert (arm.pose.bones['S_Ribbon1_null'].head - tips[-1]).length < 1e-5
+            arm.sub_live_swing_paused = False
+        live._timer()
+        clock.return_value += .1
+        live._timer()
+        assert (arm.pose.bones['S_Ribbon1_null'].head - tips[-1]).length < 1e-5
+    return tips
+
+
+calm = held_pose((0., 0., 0.))
+windy = held_pose((0., 200., 0.))
+assert (windy[-1] - calm[-1]).length > .02
+assert ((windy[-1] - calm[-1]) - (windy[0] - calm[0])).length > .02
+arm.sub_live_swing_wind_axes = 'STUDIO'
+studio_wind = held_pose((0., 0., -200.))
+assert all((studio - blender).length < 1e-5 for studio, blender in zip(studio_wind, windy))
+
 arm.sub_live_swing_enabled = False
 assert not any(bone.constraints for bone in arm.pose.bones)
 assert not any(obj.get(live._TAG) is not None for obj in bpy.data.objects)
 assert not live._STATES
-print('LIVE SWING STEP, PAUSE, SAVE/EXPORT CLEANUP AND CLOCK PASSED')
+print('LIVE SWING STEP, PAUSE, SAVE/EXPORT CLEANUP, CLOCK AND HELD WIND PASSED')

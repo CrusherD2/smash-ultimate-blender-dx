@@ -312,7 +312,9 @@ Enable **Live Swing Physics** in the Swing panel. Use the armature's editable
 swing data or attach a Swing PRC for a read-only preview. Play the timeline to
 simulate, **Pause Physics** to hold the
 simulation while the animation continues, **Reset** to rebind at the current
-pose, or **Step 1/60 s** to advance once. Wind uses Blender world axes.
+pose, or **Step 1/60 s** to advance once. A one-frame playback range simulates
+the same pose continuously. Set **Wind Axes** to **SSBH Studio** to enter Studio's
+Y-up XYZ values directly. **Blender** uses Z-up world axes.
 **Show Collisions** displays the collision overlays, and **Whole Frames**
 displays completed physics steps without interpolation. The preview
 automatically reads a companion `swingblend.prc` beside the imported swing file

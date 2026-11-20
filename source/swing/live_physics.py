@@ -8,7 +8,7 @@ from time import monotonic
 import bpy
 from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, EnumProperty, FloatVectorProperty, StringProperty
-from mathutils import Matrix, Vector
+from mathutils import Matrix
 
 from . import live_overlay, swing_native
 from .swing_motion import motion_source
@@ -130,6 +130,7 @@ class _State:
         self.animation = None
         self.previous = None
         self.fraction = 0.
+        self.held_frame_time = None
         self.status = {}
         self.error = ''
         self.binding_error = ''
@@ -289,30 +290,39 @@ def suspend(armature=None):
         _suspended -= 1
 
 
-def _clock(scene, previous, target, playing, fraction):
+def _playback_range(scene):
+    if scene.use_preview_range:
+        return scene.frame_preview_start, scene.frame_preview_end
+    return scene.frame_start, scene.frame_end
+
+
+def _clock(scene, previous, target, playing, fraction, held_seconds=0.):
     """Return 60 Hz scene-frame samples, interpolation, and seek/reset state."""
     if previous is None:
         return [], 0., True
     delta = target - previous
-    if abs(delta) < 1e-8:
+    held = abs(delta) < 1e-8
+    if held and not held_seconds:
         return [], fraction, False
     if not playing:
         return [], 0., True
     fps = scene.render.fps / scene.render.fps_base
     interval = fps / 60.
-    start = scene.frame_preview_start if scene.use_preview_range else scene.frame_start
-    end = scene.frame_preview_end if scene.use_preview_range else scene.frame_end
+    start, end = _playback_range(scene)
     length = end - start + 1
     # Only a backwards jump across the playback range is a forward loop.
     jump = max(1, scene.frame_step)
     wrap = delta < 0 and previous >= end - jump + 1 and target <= start + jump - 1
     if wrap:
         delta += length
-    if delta < 0 or delta / interval > 15:
+    ticks = held_seconds * 60. if held else delta / interval
+    if ticks < 0 or ticks > 15:
         return [], 0., True
-    total = fraction + delta / interval
+    total = fraction + ticks
     count = math.floor(total + 1e-7)
     fraction = max(0., total - count)
+    if held:
+        return [target] * count, fraction, False
     samples = [target - (fraction + i) * interval for i in range(count - 1, -1, -1)]
     if wrap:
         samples = [start + (sample - start) % length for sample in samples]
@@ -330,12 +340,22 @@ def is_sampling():
 
 def _advance(context, state, *, playing=False, command=''):
     global _sampling
-    from ..extras import smash_viewport as vp
     armature = state.armature
     scene = context.scene
     frame = float(scene.frame_current) + float(scene.frame_subframe)
     now = monotonic()
-    if not command and not state.dirty and state.previous == frame and now - state.last_check < .25:
+    paused = armature.sub_live_swing_paused
+    start, end = _playback_range(scene)
+    # A one-frame loop plays without changing Blender's frame number.
+    held_seconds = 0.
+    if playing and not paused and start == end == frame:
+        if state.held_frame_time is not None:
+            held_seconds = now - state.held_frame_time
+        state.held_frame_time = now
+    else:
+        state.held_frame_time = None
+    same_frame = not command and not state.dirty and state.previous == frame and not held_seconds
+    if same_frame and now - state.last_check < .25:
         return
     path = _source_file(armature)
     motion, blend, animation, clip_frame, duration = motion_source(scene, armature, path)
@@ -366,11 +386,10 @@ def _advance(context, state, *, playing=False, command=''):
             state.binding_error = ''
 
     state.sync_overlays(context.view_layer)
-    if not command and not state.dirty and state.previous == frame and state.animation == animation:
+    if same_frame and not state.dirty and state.previous == frame and state.animation == animation:
         return
 
-    paused = armature.sub_live_swing_paused
-    frames, fraction, reset = _clock(scene, state.previous, frame, playing, state.fraction)
+    frames, fraction, reset = _clock(scene, state.previous, frame, playing, state.fraction, held_seconds)
     if state.animation != animation or state.animation_dirty:
         frames, fraction, reset = [], 0., True
     if paused:
@@ -380,7 +399,9 @@ def _advance(context, state, *, playing=False, command=''):
     state.animation = animation
     state.previous = frame
     state.fraction = fraction
-    wind = vp._Z_UP_TO_Y_UP.to_3x3() @ Vector(armature.sub_live_swing_wind)
+    x, y, z = armature.sub_live_swing_wind
+    # Blender is Z-up. Studio and the solver use the game's Y-up axes.
+    wind = (x, z, -y) if armature.sub_live_swing_wind_axes == 'BLENDER' else (x, y, z)
 
     def sample(at, animated, mode):
         state.session.sample(animated, clip_frame(at), duration, motion, mode, wind)
@@ -622,6 +643,7 @@ def draw(layout, context):
     row.prop(armature, 'sub_live_swing_paused', toggle=True)
     row.operator(SUB_OP_live_swing_command.bl_idname, text='Reset').command = 'RESET'
     row.operator(SUB_OP_live_swing_command.bl_idname, text='Step 1/60 s').command = 'STEP'
+    box.prop(armature, 'sub_live_swing_wind_axes')
     box.prop(armature, 'sub_live_swing_wind')
     box.prop(armature, 'sub_live_swing_show_collisions')
     box.prop(armature, 'sub_live_swing_whole_frames')
@@ -663,7 +685,13 @@ def register():
         name='Pause Physics', description='Freeze swing dynamics while animation continues',
         update=_settings_changed)
     bpy.types.Object.sub_live_swing_wind = FloatVectorProperty(
-        name='Wind', description='Preview wind in Blender world axes', size=3, update=_settings_changed)
+        name='Wind', description='Preview wind force in the selected world axes',
+        size=3, subtype='XYZ', update=_settings_changed)
+    bpy.types.Object.sub_live_swing_wind_axes = EnumProperty(
+        name='Wind Axes',
+        items=(('BLENDER', 'Blender', 'Use Blender world axes with Z up'),
+               ('STUDIO', 'SSBH Studio', 'Enter the same XYZ values as Studio, with Y up')),
+        default='BLENDER', update=_settings_changed)
     bpy.types.Object.sub_live_swing_show_collisions = BoolProperty(
         name='Show Collisions', description='Show the swing collision overlays during live preview',
         update=_settings_changed)
@@ -697,7 +725,7 @@ def unregister():
         if handler in handlers:
             handlers.remove(handler)
     for name in ('sub_live_swing_collider_list', 'sub_live_swing_prc', 'sub_live_swing_source', 'sub_live_swing_whole_frames',
-                 'sub_live_swing_show_collisions', 'sub_live_swing_wind',
+                 'sub_live_swing_show_collisions', 'sub_live_swing_wind_axes', 'sub_live_swing_wind',
                  'sub_live_swing_paused', 'sub_live_swing_enabled'):
         if hasattr(bpy.types.Object, name):
             delattr(bpy.types.Object, name)
