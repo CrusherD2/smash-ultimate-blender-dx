@@ -1028,6 +1028,49 @@ def _bind_plain(obj, context=None):
 
 
 @contextmanager
+def isolated_action(obj, context, action, slot):
+    """Evaluate a specific pose action without changing the rig's layer stack."""
+    from ..swing.live_physics import suspend
+    from .face_picker import snapshot_pose_channels
+
+    with suspend(obj), snapshot(obj, context), plain_scope(obj):
+        pose = [(owner, snapshot_pose_channels(owner)) for owner in (obj, *obj.pose.bones)]
+        paths = {
+            curve.data_path
+            for layer in action.layers
+            for strip in layer.strips
+            if strip.type == 'KEYFRAME' and (bag := strip.channelbag(slot)) is not None
+            for curve in bag.fcurves
+        }
+        non_transforms = {}
+        for path in paths:
+            if _split_path(path)[1] in {
+                'location', 'rotation_euler', 'rotation_quaternion', 'rotation_axis_angle', 'rotation_mode', 'scale',
+            }:
+                continue
+            value = _resolve(obj, path)
+            if value is not None:
+                non_transforms[path] = (
+                    dict(enumerate(value)) if hasattr(value, '__len__') and not isinstance(value, str)
+                    else {-1: value}
+                )
+        anim = obj.animation_data_create()
+        if anim.use_tweak_mode:
+            anim.use_tweak_mode = False
+        anim.use_nla = False
+        anim.action = action
+        anim.action_slot = slot
+        try:
+            yield anim
+        finally:
+            for owner, channels in pose:
+                for property_name, value in channels.items():
+                    setattr(owner, property_name, value)
+            for path, values in non_transforms.items():
+                _set_path(obj, path, values)
+
+
+@contextmanager
 def plain_action_mode(obj, context=None):
     """For tools that transform whole actions (mirror, reset): AL paused, NLA
     off, no tweak mode and the active layer's action assigned for the

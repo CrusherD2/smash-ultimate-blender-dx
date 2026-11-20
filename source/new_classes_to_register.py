@@ -133,6 +133,7 @@ classes = [
     source.extras.face_picker.SUB_PT_face_picker,
     source.extras.face_picker.SUB_PT_face_picker_window,
     source.extras.apply_ik_animation.SUB_OP_apply_ik_animation_operator,
+    source.extras.rotate_animation.SUB_OP_rotate_animation,
     source.extras.ik_influence_toggle.SUB_OP_toggle_ik_influence,
     source.extras.hip_animation_transfer.SUB_OP_transfer_hip_animation,
     source.extras.idle_pose_library.SUB_OP_store_idle_pose,

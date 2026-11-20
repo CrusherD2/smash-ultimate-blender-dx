@@ -75,6 +75,7 @@ class SUB_PT_animation_tools(Panel):
         if arm is not None and armature_has_animation_rig(arm):
             layout.operator("sub.bake_and_remove_rig", text="Bake and Remove Rig", icon="ACTION")
 
+        layout.operator("sub.rotate_animation", icon="DRIVER_ROTATIONAL_DIFFERENCE")
         layout.separator()
 
         # Add IK Tools collapsible section (similar to Idle Pose Library)
