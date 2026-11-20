@@ -40,6 +40,7 @@ class SUB_PT_swing_io(Panel):
         row = layout.row(align=True)
         row.operator('sub.swing_export', icon='EXPORT')
         layout.operator('sub.swing_transfer_collisions', icon='COPYDOWN')
+        layout.operator('sub.add_null_swing_bones', icon='BONE_DATA')
 
     def draw_header_preset(self, context):
         from ..ui_help import draw_panel_help

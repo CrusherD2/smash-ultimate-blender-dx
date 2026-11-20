@@ -42,7 +42,7 @@ with patch.object(eye, '_solid_texture_viewport_open', return_value=True):
         assert classified.call_count == 0, classified.call_count
         assert published.call_count == 0, published.call_count
         assert all(call.args[0] != body_material for call in updated.call_args_list)
-        assert updated.call_count == 20, updated.call_count
+        assert updated.call_count == 0, updated.call_count
         print(f'VISIBILITY PERFORMANCE: 20 switches, {elapsed:.4f}s; '
               '0 material reindexes, 0 classifications, 0 texture uploads, 0 unrelated updates')
     # A shared material must still refresh when its visible mesh membership changes.
@@ -103,3 +103,38 @@ with patch.object(eye, '_solid_texture_viewport_open', return_value=True):
         assert any(call.args[0] == mat for call in updated.call_args_list)
         assert preview._inputs[token][1][0] == (.5, .5, .5, 1)
 print('SOLID_FRAME_SKIP_OK')
+
+# hide_viewport, unlike hide_set, can tag unchanged meshes in the depsgraph.
+# A never-shown expression should also be ready before its first visible frame.
+cold = obj.copy()
+cold.data = obj.data.copy()
+cold_material = mat.copy()
+cold.data.materials[0] = cold_material
+cold.hide_viewport = True
+scene.collection.objects.link(cold)
+other.hide_set(True)
+with patch.object(eye, '_solid_texture_viewport_open', return_value=True):
+    bpy.context.view_layer.update()
+    preview._load(None)
+    preview.sync(scene)
+    assert cold_material.as_pointer() in preview._cache
+    with patch.object(preview, '_playing', return_value=True):
+        for _ in range(2):
+            bpy.context.view_layer.update()
+            preview.sync(scene, frame_changed=True)
+        with patch.object(preview, '_entry', wraps=preview._entry) as indexed, \
+             patch.object(preview, '_publish', wraps=preview._publish) as published, \
+             patch.object(preview, 'update_material', wraps=preview.update_material) as updated:
+            for frame in range(20):
+                obj.hide_viewport = frame % 2 == 0
+                cold.hide_viewport = frame % 2 != 0
+                bpy.context.view_layer.update()
+                preview.sync(scene, frame_changed=True)
+            assert indexed.call_count == published.call_count == updated.call_count == 0
+        # Edits made during playback still invalidate the prepared result on stop.
+        cold_material.sub_matl_data.vectors['CustomVector13'].value = (.2, .4, .6, 1)
+        cold_material.update_tag()
+        bpy.context.view_layer.update()
+    preview.sync(scene)
+    assert all(abs(a - b) < 1e-6 for a, b in zip(preview._inputs[cold_material.as_pointer()][1][0], (.2, .4, .6, 1)))
+print('SOLID HIDDEN EXPRESSION WARMUP AND PLAYBACK EDITS PASSED')

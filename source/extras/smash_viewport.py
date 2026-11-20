@@ -70,7 +70,6 @@ _timer_running = False
 _ignore_update = False
 _in_tick = False
 _saved_engines = {}
-_saved_color = {}
 _saved_grids = {}
 _last_tick_key = None
 _last_pose_fp = None
@@ -1024,7 +1023,7 @@ def _gpu_model_visible(scene, arm, view_layer, space):
 
 def _sync_gpu_model_visibility(context, force=False):
     """Match SSBH Editor's per-folder eye: skip draw/skin uploads for hidden models."""
-    global _last_model_vis_state
+    global _last_model_vis_state, _last_pose_fp, _last_vis_state
     fn = getattr(_lib, "ssbh_preview_set_model_visible", None)
     if fn is None or _preview is None:
         return False
@@ -1063,6 +1062,11 @@ def _sync_gpu_model_visibility(context, force=False):
             fn(_preview, index, vis)
         except Exception:
             return False
+    if state != _last_model_vis_state:
+        # A hidden model missed pose uploads and may have had Blender deform disabled.
+        _last_pose_fp = None
+        _last_vis_state = None
+        _schedule_mesh_draw_sync()
     _last_model_vis_state = state
     _vis_cache["models"] = key
     return True
@@ -2341,6 +2345,7 @@ def visibility_key(context, space):
         return (
             _scene_edit_serial, _id_key(scene), _id_key(view_layer), _id_key(space), local,
             _loaded_folder, len(_extra_mesh_map), tuple(_extra_gpu_order), hidden.tobytes(),
+            tuple(obj.hide_get(view_layer=view_layer) for obj in objects),
         )
     except Exception:
         return None
@@ -2811,71 +2816,10 @@ def _find_preview_view():
     return None
 
 
-def _apply_smash_color(scene):
-    """Smash lighting is display-referred. AgX/Filmic wash it out."""
-    if scene is None:
-        return
-    view = scene.view_settings
-    key = _id_key(scene)
-    if key not in _saved_color:
-        _saved_color[key] = (
-            str(view.view_transform),
-            str(getattr(view, "look", "None")),
-            float(getattr(view, "exposure", 0.0)),
-        )
-    current = str(view.view_transform)
-    if current not in {"Standard", "sRGB"}:
-        for name in ("Standard", "sRGB"):
-            try:
-                view.view_transform = name
-                break
-            except Exception:
-                continue
-    if str(getattr(view, "look", "None")) != "None":
-        try:
-            view.look = "None"
-        except Exception:
-            pass
-    # Mac CPU blit + ssbh bloom reads as overexposed. Pull exposure a bit even
-    # on older dylibs that still bloom.
-    if sys.platform == "darwin":
-        try:
-            if float(getattr(view, "exposure", 0.0)) > -0.4:
-                view.exposure = -0.4
-        except Exception:
-            pass
-
-
-def _restore_smash_color(scene):
-    if scene is None:
-        return
-    saved = _saved_color.pop(_id_key(scene), None)
-    if saved is None:
-        return
-    if len(saved) >= 3:
-        transform, look, exposure = saved[0], saved[1], saved[2]
-    else:
-        transform, look, exposure = saved[0], saved[1], 0.0
-    view = scene.view_settings
-    try:
-        view.view_transform = transform
-    except Exception:
-        pass
-    try:
-        view.look = look
-    except Exception:
-        pass
-    try:
-        view.exposure = float(exposure)
-    except Exception:
-        pass
-
-
 def _restore_engine(scene):
     if scene is None:
         return
     _restore_armature_mod_viewport()
-    _restore_smash_color(scene)
     _set_smash_bones_in_front(False)
     _set_viewport_meshes_visible(True)
     if scene.render.engine != ENGINE_ID:
@@ -2933,7 +2877,6 @@ def _on_engine_changed():
     scene = getattr(bpy.context, "scene", None)
     _sync_checkbox(scene)
     if _engine_is_smash(scene):
-        _apply_smash_color(scene)
         _set_viewport_meshes_visible(True)
         _set_smash_bones_in_front(True)
         _use_rendered_shading()
@@ -2942,7 +2885,6 @@ def _on_engine_changed():
         _sync_armature_mod_viewport()
         _tag_preview_redraw()
     else:
-        _restore_smash_color(scene)
         _set_smash_bones_in_front(False)
         _set_viewport_meshes_visible(True)
         _stop_timer()
@@ -3360,7 +3302,6 @@ def _enable_smash_viewport(scene):
     load_native_library()
     _ensure_preview()
     _apply_engine(scene)
-    _apply_smash_color(scene)
     _set_viewport_meshes_visible(True)
     _set_smash_bones_in_front(True)
     _use_rendered_shading()
@@ -4177,7 +4118,6 @@ def update_smash_viewport(self, context):
     _restore_armature_mod_viewport()
     _set_smash_bones_in_front(False)
     _set_viewport_meshes_visible(True)
-    _restore_smash_color(scene)
     shutdown_preview()
 
 

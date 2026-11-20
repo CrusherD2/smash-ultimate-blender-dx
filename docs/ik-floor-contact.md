@@ -66,6 +66,79 @@ order chooses one pivot; this is not a solver that pins multiple separate toes.
   pivot; otherwise, horizontal planting uses the midpoint. Your rotation drives
   the roll; the assistant does not generate foot animation.
 
+## Pin in Place
+
+**Pin in Place** (in **IK Tools**, below Live Floor Contact) is the simple,
+exact way to plant a foot or hand. It does not need floor calibration.
+
+1. In Pose Mode, select the IK control (for example `FootIKL`).
+2. On the first contact frame, choose **Pin Here**. The limb's actual pose on
+   that frame (the deform `FootL`, not just the control) is recorded.
+3. On the last contact frame, choose **End Pin Here**. The foot holds that
+   spot through that frame inclusive and returns to its animation on the next
+   frame. Pinning on 13 and ending on 20 holds frame 13's foot for 13-20.
+
+To put the foot back on exactly the same spot later (the foot returns to the
+same contact), go to the frame it lands again and choose **Resume Pin**
+instead of Pin Here. It holds the latest earlier pin's recorded spot, not
+that frame's pose, so the two contacts match exactly; End Pin Here works as
+usual. To reuse a different earlier pin, set **From Pin Frame** in the Adjust
+Last Operation panel to any frame of that pin (0 = the latest pin before the
+current frame).
+
+How it works: pins use hidden duplicate skeletons, the **IK Pin Ghost**
+armatures (solve, Pre and Out) in the **IK Pins** collection. They are copies
+of the armature data, so pinning never enters Edit Mode or adds bones to your
+rig. Imported animations often move the knee and foot along the leg (the leg
+stretches from frame to frame), so the solve works on the leg's segments: the
+ghost thigh spans hip to animated knee and the ghost shin animated knee to
+animated foot, at that frame's lengths, and an IK swings them until the foot
+is on the snapshot. The shin may also stretch a little, so the foot always
+reaches. Where the animation squashes the shin (the foot pulled up close to
+the knee), the knee takes less of the shin's swing and the foot slides the
+last bit instead, so the knee cannot spin between frames. The deform thigh
+and knee then take only that swing on top of their
+own animated pose, the deform foot copies its snapshot exactly
+(`SUB Pin Out` constraints), and the IK control is held at its own snapshot
+(`SUB Pin`). The ghosts are deleted with the last limb pin.
+
+Because pinned frames keep the animation's own bone offsets and differ only
+by that swing, exported pins play cleanly at subframes (slowdown, Witch
+Time), where the game blends each bone between whole frames. Where a pin
+releases while the animated foot is far from the planted spot, the foot
+still snaps back in one frame; a Release Blend of a few frames smooths that
+too.
+
+Influence is keyed with constant interpolation, so the timing shows in the
+Dope Sheet.
+
+This bypasses the per-frame match corrections (`BL_SUB_IK_MATCH_*`) that
+make a matched rig reproduce the imported animation. Those corrections belong
+to each frame, so holding only the IK control would still let the foot
+wander. Because the pin is live, you can keep posing or keying the body
+inside a pinned range and the foot stays planted.
+
+The snapshots are parented to the armature object: the foot stays put while
+`Trans`, the hips or any other parent move, and it moves with the character if
+you relocate the whole armature object. Bones that are not IK controls are
+held directly at their snapshot.
+
+- If the body moves too far for the leg to reach the pinned spot, End Pin
+  Here lists the frames that miss. Shorten the pin or bring the body closer.
+- **Release Blend** sets the number of frames used to ease from the pin back
+  into the animation when you choose End Pin Here. With 0, the bone releases on the next frame.
+- With no bones selected, End Pin Here ends every pin running on the current
+  frame, and the X button clears them.
+- **Re-pin Here** inside a pin starts a new snapshot from that frame.
+  **End Pin Here** after a pin has ended extends that pin to the current frame.
+- The **X** button clears the pin covering the current frame. Each pinned bone
+  is listed with its frame ranges. Its trash button removes all of that bone's
+  pins and its part of the ghost skeleton.
+- Use these buttons to edit pins rather than moving the `SUB Pin` influence
+  keys in the Dope Sheet.
+- Bake & Remove IK/FK bakes pinned results into the deform bones. Removing an
+  IK limb also removes its pins.
+
 ## Foot roll and toe curl
 
 To keep the toe still while lifting the heel, leave `FootIK` and `ToeIK` in

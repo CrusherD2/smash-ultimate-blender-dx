@@ -301,8 +301,10 @@ Select an armature in the viewport, then open **Ultimate → Swing** to access
 the import/export controls. Edit the imported data in the armature's **Object
 Data Properties → Ultimate Swing Data**. Bone Properties shows chain membership
 and collisions for an active swing bone. Swing chain bones must start with
-`S_`; terminal `_null` bones are needed by the chain but carry no individual
-physics settings. Inspect the chains and collision assignments before exporting.
+`S_`; terminal `_null` bones mark the end of the chain and carry no individual
+physics settings. In Edit or Pose Mode, select the terminal swing bones and
+choose **Ultimate → Swing → Add Null Swing Bones** to extend each with a
+matching endpoint. Inspect the chains and collision assignments before exporting.
 The sidebar's Swing exporter writes physics data separately from model and
 animation exports.
 

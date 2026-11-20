@@ -288,6 +288,7 @@ classes = [
     source.swing.ui.SUB_UL_swing_data_connections,
     source.swing.ui.SUB_MT_swing_data_connections_context_menu,
     source.swing.operators.SUB_OP_swing_bone_chain_add,
+    source.swing.operators.SUB_OP_add_null_swing_bones,
     source.swing.operators.SUB_OP_swing_bone_chain_auto_detect,
     source.swing.operators.SUB_OP_swing_bone_chain_remove,
     source.swing.operators.SUB_OP_swing_bone_chain_length_edit,

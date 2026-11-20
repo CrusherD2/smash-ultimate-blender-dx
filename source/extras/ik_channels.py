@@ -214,6 +214,48 @@ def solve_bone(obj, names):
     return obj.pose.bones[PREFIX + limb_path(obj, names)[-2]]
 
 
+def _standard_leg(job):
+    kind, names, target, pole = job
+    suffix = names[0][3:]
+    return (kind == 'LEGS' and re.fullmatch(r'[LR]\d*(?:\.\d{3})*', suffix) is not None
+            and names == ('Leg' + suffix, 'Knee' + suffix, 'Foot' + suffix)
+            and target == 'FootIK' + suffix and pole == 'KneeIK' + suffix)
+
+
+def _knee_pole_direction(axis, bend, parent_delta=None):
+    # Smash character forward is -Y in armature rest space. A leg pointing
+    # along that axis still needs an off-axis pole to define its bend plane.
+    forward = Vector((0.0, -1.0, 0.0))
+    if parent_delta is not None:
+        forward = (parent_delta.to_3x3() @ forward).normalized()
+    return forward if forward.cross(axis).length > 1e-5 else bend
+
+
+def _seed_straight_leg(path, matrices):
+    """Give a collinear solver seed a small bend so a lifted foot can flex it."""
+    root, knee, foot = (matrices[name].translation for name in path)
+    axis = foot - root
+    if axis.length < 1e-8:
+        return {}
+    direction = axis.normalized()
+    offset = knee - root
+    if (offset - direction * offset.dot(direction)).length >= 1e-6:
+        return {}
+    side = matrices[path[0]].to_3x3().col[0]
+    side = (side - direction * side.dot(direction)).normalized()
+    if side.length < 1e-8:
+        side = direction.orthogonal().normalized()
+    joint = knee + side * max(axis.length * .001, 1e-5)
+    seeds = {}
+    for name, head, tail in ((path[0], root, joint), (path[1], joint, foot)):
+        basis = matrices[name].to_3x3()
+        rotation = basis.col[1].rotation_difference(tail - head)
+        seed = (rotation.to_matrix() @ basis).to_4x4()
+        seed.translation = head
+        seeds[name] = seed
+    return seeds
+
+
 def create_controls(context, obj, limbs='BOTH', custom_only=False, custom_targets=None):
     """One idempotent creation path for IK Tools and the Animation Rig."""
     from . import create_animation_rig as rig, anim_layers_compat
@@ -256,7 +298,8 @@ def _create_controls(context, obj, limbs, jobs, fresh_controls):
     with rig.defer_pose_tool_updates(), rig._disable_autokey(context), anim_layers_compat.anim_layers_paused():
         bpy.ops.object.mode_set(mode='EDIT')
         bones = obj.data.edit_bones
-        for _, names, target, pole in jobs:
+        for job in jobs:
+            _, names, target, pole = job
             root, mid, end = [bones[n] for n in (names[0], bend_name(obj, names), names[-1])]
             if target not in bones:
                 control = bones.new(target)
@@ -271,8 +314,11 @@ def _create_controls(context, obj, limbs, jobs, fresh_controls):
                 bend = mid.head-root.head-axis*(mid.head-root.head).dot(axis)
                 if bend.length < 1e-6:
                     bend = axis.orthogonal()
+                bend.normalize()
                 control = bones.new(pole)
-                control.head = mid.head + bend.normalized() * (root.length + mid.length)
+                direction = (_knee_pole_direction(axis, bend) if _standard_leg(job) and limb_path(obj, names) == names
+                             else bend)
+                control.head = mid.head + direction * (root.length + mid.length)
                 control.tail = control.head + Vector((0, max(mid.length*.25, .1), 0))
                 control.parent = None
                 control.use_deform = False
@@ -1133,15 +1179,19 @@ _POLE_REFINE_STEPS = 4
 def _chain_cache(obj, jobs):
     """Per-chain topology and pole angle, resolved once instead of per frame."""
     cache = {}
-    for _kind, names, target, _pole in jobs:
+    for job in jobs:
+        _, names, target, _ = job
         path = limb_path(obj, names)
         solver_root = obj.pose.bones.get(PREFIX + path[0]) if path else None
         parent = solver_root.parent if solver_root is not None else None
+        knee_calibration = _standard_leg(job) and path == names
         cache[target] = {
             'path': path,
             # The solver chain hangs off the FK root's parent, which sits
             # outside the limb and so needs sampling as a placement reference.
             'parent': parent.name if parent is not None else None,
+            'knee_calibration': knee_calibration,
+            'parent_rest_inverse': parent.bone.matrix_local.inverted_safe() if parent and knee_calibration else None,
             'angle': None,
             'foot': foot_controls(names, obj),
             'articulation': toe_articulation(obj, names),
@@ -1184,14 +1234,20 @@ def _match_chain_steps(obj, job, matrices, frame, key, writer, entry, previous_p
     # cannot model falls back to the setter, which does need a barrier -- and
     # then the solver has to be muted so it does not fight the placement.
     parent_world = matrices.get(entry['parent'])
+    pulling = (pole_pull_value(obj, pole, kind) > 0.0
+               and getattr(obj.data, 'sub_ik_stretch_' + kind.lower())
+               and getattr(obj.data, 'sub_ik_stretch_chain_' + kind.lower()))
+    calibrate_knee = entry['knee_calibration'] and not pulling
+    seed_matrices = _seed_straight_leg(path, matrices) if calibrate_knee else {}
     for index, name in enumerate(path):
         pose_bone = obj.pose.bones[PREFIX + name]
-        reference = matrices[path[index - 1]] if index else parent_world
-        if not pose_math.apply_world(pose_bone, matrices[name], reference):
+        reference = seed_matrices.get(path[index - 1], matrices[path[index - 1]]) if index else parent_world
+        placement = seed_matrices.get(name, matrices[name])
+        if not pose_math.apply_world(pose_bone, placement, reference):
             con.mute = True
             for endpoint in endpoints:
                 endpoint.mute = True
-            pose_bone.matrix = matrices[name]
+            pose_bone.matrix = placement
             yield
 
     # Independent seed channels preserve animated bone length,
@@ -1251,12 +1307,14 @@ def _match_chain_steps(obj, job, matrices, frame, key, writer, entry, previous_p
         yield
         current = pole_pb.matrix.copy()
     placed = current.copy()
-    if pole_pull_value(obj, pole, kind) > 0.0 \
-            and getattr(obj.data, 'sub_ik_stretch_' + kind.lower()) \
-            and getattr(obj.data, 'sub_ik_stretch_chain_' + kind.lower()):
+    if pulling:
         placed.translation = mid
     else:
-        placed.translation = mid + bend * max((mid-root).length + (end-mid).length, 0.5)
+        direction = bend
+        if calibrate_knee:
+            parent_delta = parent_world @ entry['parent_rest_inverse'] if parent_world is not None else None
+            direction = _knee_pole_direction(axis, bend, parent_delta)
+        placed.translation = mid + direction * max((mid-root).length + (end-mid).length, 0.5)
     if not pose_math.apply_world(pole_pb, placed, None):
         pole_pb.matrix = placed
         yield
@@ -1406,6 +1464,12 @@ def _match_chain_steps(obj, job, matrices, frame, key, writer, entry, previous_p
             angle = yield from best((angle, a, b))
     if native is not None:
         native.close()
+    if calibrate_knee:
+        # Use the seed bend in the upper leg's basis. Fitting the FK bend to
+        # the new pole can point the solved knee away from it when the foot lifts.
+        basis = matrices[path[0]].to_3x3()
+        calibration = seed_matrices[path[1]].translation - mid if seed_matrices else bend
+        angle = math.atan2(calibration.dot(basis.col[2]), calibration.dot(basis.col[0]))
     entry['angle'] = angle
 
     con.pole_angle = math.atan2(math.sin(angle), math.cos(angle))
@@ -1678,6 +1742,8 @@ def remove(context, obj, limbs='BOTH', targets=None):
         if solver:
             for constraint in solver.constraints:
                 constraint.driver_remove('influence')
+    from . import ik_pin
+    ik_pin.remove_bones(obj, names)
     paths = tuple(obj.pose.bones[n].path_from_id() + '.' for n in names if n in obj.pose.bones)
     for action in rig._iter_armature_actions(obj):
         for fc in list(get_all_action_fcurves(action, id_type='OBJECT')):
