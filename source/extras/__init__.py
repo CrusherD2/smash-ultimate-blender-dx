@@ -34,6 +34,8 @@ from . import user_poses
 # Import reset_animation module and ensure it's properly registered
 from . import reset_animation
 from . import mirror_animation
+from . import rotate_animation
+from . import vis_mesh_bake
 from . import roll_copy
 from . import stage_tools
 
@@ -112,6 +114,7 @@ def register():
     
     # Register misc_panel first since IK panel depends on it
     _register_module(misc_panel)
+    _register_module(vis_mesh_bake)
     # Ensure user_poses module is imported so class references are available
     # (classes are registered via new_classes_to_register)
     
@@ -170,4 +173,5 @@ def unregister():
     _unregister_module(bulk_ik)
     
     # Unregister misc_panel last
+    _unregister_module(vis_mesh_bake)
     _unregister_module(misc_panel)

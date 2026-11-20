@@ -2224,14 +2224,14 @@ def setup_sap_material_properties(context, material_group):
                     raise TypeError(f'Unsupported track name {track.name}')         
             
 
-def setup_visibility_drivers(arma:bpy.types.Object):
+def setup_visibility_drivers(arma:bpy.types.Object, *, meshes=None):
     # Setup Vis Drivers
     vis_track_entries = arma.data.sub_anim_properties.vis_track_entries
     entry_indices_by_case = {
         entry.name.casefold(): index
         for index, entry in enumerate(vis_track_entries)
     }
-    mesh_children = [child for child in arma.children if child.type == 'MESH']
+    mesh_children = meshes if meshes is not None else [child for child in arma.children if child.type == 'MESH']
     for mesh in mesh_children:
         true_mesh_name = visibility_name_from_mesh(mesh.name)
         entries_index = entry_indices_by_case.get(true_mesh_name.casefold())
