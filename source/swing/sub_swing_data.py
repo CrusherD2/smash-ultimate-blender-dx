@@ -332,6 +332,7 @@ class SUB_PG_swing_connection(PropertyGroup):
 
 # Armature.sub_swing_data
 class SUB_PG_sub_swing_data(PropertyGroup):
+    source_path: StringProperty(name='Swing PRC Source', subtype='FILE_PATH', options={'HIDDEN'})
     swing_bone_chains: CollectionProperty(type=SUB_PG_swing_bone_chain)
     spheres: CollectionProperty(type=SUB_PG_swing_sphere)
     ovals: CollectionProperty(type=SUB_PG_swing_oval)

@@ -1,0 +1,81 @@
+name: Build Live Swing Physics
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths:
+      - native/swing_physics/**
+      - .github/workflows/build-swing-physics.yml
+
+concurrency:
+  group: live-swing-physics-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: windows-latest
+            filename: sub_swing_physics.dll
+          - runner: ubuntu-latest
+            filename: libsub_swing_physics.so
+          - runner: macos-latest
+            filename: libsub_swing_physics.dylib
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: native/swing_physics
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked
+      - if: runner.os != 'macOS'
+        run: |
+          cargo build --locked --release
+          mkdir -p ../bin
+          cp target/release/${{ matrix.filename }} ../bin/
+      - if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --locked --release --target aarch64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
+          mkdir -p ../bin
+          lipo -create -output ../bin/${{ matrix.filename }} \
+            target/aarch64-apple-darwin/release/${{ matrix.filename }} \
+            target/x86_64-apple-darwin/release/${{ matrix.filename }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: swing-${{ matrix.runner }}
+          path: native/bin/${{ matrix.filename }}
+
+  package:
+    if: github.ref == 'refs/heads/dev'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: swing-*
+          merge-multiple: true
+          path: native/bin
+      - name: Update packaged libraries
+        run: |
+          git diff --quiet "${{ github.sha }}" -- native/swing_physics || exit 1
+          git add native/bin/sub_swing_physics.dll native/bin/libsub_swing_physics.so native/bin/libsub_swing_physics.dylib
+          if ! git diff --cached --quiet; then
+            git -c user.name=github-actions -c user.email=github-actions@github.com \
+              commit -m "Update packaged Live Swing Physics libraries"
+            git push origin HEAD:dev
+          fi

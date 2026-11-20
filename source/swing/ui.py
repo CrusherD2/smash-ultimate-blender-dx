@@ -7,6 +7,7 @@ from bpy.types import (
 # Local Project Imports
 from .sub_swing_data import *
 from .operators import *
+from . import live_physics
 from ..blender_property_extensions import SubSceneProperties
 
 class SUB_PT_swing_io(Panel):
@@ -41,6 +42,7 @@ class SUB_PT_swing_io(Panel):
         row.operator('sub.swing_export', icon='EXPORT')
         layout.operator('sub.swing_transfer_collisions', icon='COPYDOWN')
         layout.operator('sub.add_null_swing_bones', icon='BONE_DATA')
+        live_physics.draw(layout, context)
 
     def draw_header_preset(self, context):
         from ..ui_help import draw_panel_help

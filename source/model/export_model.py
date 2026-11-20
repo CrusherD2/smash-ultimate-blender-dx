@@ -637,15 +637,17 @@ def _save_files(operator, folder: Path, files: list[tuple[str, Any]]) -> bool:
 def export_model(operator: bpy.types.Operator, context, directory, include_numdlb, include_numshb, include_numshexb, include_nusktb,
                 include_numatb, include_nuhlpb, include_nutexb, linked_nusktb_settings, optimize_mesh_weights:str, armature_position: str,
                 apply_modifiers: str, split_shape_keys: str, ignore_underscore_meshes:str):
+    from ..swing.live_physics import suspend
     arma: bpy.types.Object = context.scene.sub_scene_properties.model_export_arma
     # Export un-hides meshes, removes visibility drivers, may switch to the rest
     # pose and changes the selection; put all of that back however it ends.
     state = _SceneState(context, arma)
     try:
-        _export_model(operator, context, arma, Path(directory), include_numdlb, include_numshb, include_numshexb,
-                      include_nusktb, include_numatb, include_nuhlpb, include_nutexb, linked_nusktb_settings,
-                      optimize_mesh_weights, armature_position, apply_modifiers, split_shape_keys,
-                      ignore_underscore_meshes)
+        with suspend(arma):
+            _export_model(operator, context, arma, Path(directory), include_numdlb, include_numshb, include_numshexb,
+                          include_nusktb, include_numatb, include_nuhlpb, include_nutexb, linked_nusktb_settings,
+                          optimize_mesh_weights, armature_position, apply_modifiers, split_shape_keys,
+                          ignore_underscore_meshes)
     finally:
         state.restore(context, arma)
         update_progress(1.0)
