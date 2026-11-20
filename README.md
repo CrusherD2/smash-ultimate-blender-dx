@@ -308,6 +308,17 @@ matching endpoint. Inspect the chains and collision assignments before exporting
 The sidebar's Swing exporter writes physics data separately from model and
 animation exports.
 
+Enable **Live Swing Physics** in the Swing panel. Use the armature's editable
+swing data or attach a Swing PRC for a read-only preview. Play the timeline to
+simulate, **Pause Physics** to hold the
+simulation while the animation continues, **Reset** to rebind at the current
+pose, or **Step 1/60 s** to advance once. Wind uses Blender world axes.
+**Show Collisions** displays the collision overlays, and **Whole Frames**
+displays completed physics steps without interpolation. The preview
+automatically reads a companion `swingblend.prc` beside the imported swing file
+or in the active motion folder. Preview transforms are temporary, and regular
+exports use the source animation.
+
 ### Armature Collection Presets
 
 The **Armature Collection Presets** panel in the Ultimate tab saves and restores an armature's organization and viewport setup. Presets can include scene collections and object placement, materials, bone collections, bone colors/custom shapes, and armature display settings. Each section can be enabled independently.

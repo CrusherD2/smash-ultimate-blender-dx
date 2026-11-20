@@ -1388,6 +1388,7 @@ def export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: bp
     from contextlib import nullcontext
     from ..extras.apply_ik_animation import temporary_export_bake
     from ..extras import data_layers, anim_layers_compat as layers
+    from ..swing.live_physics import suspend
     from .throw_preview import without_link
     data_layers.sync(arma)
     if include_transform_track and layers.needs_stack_eval(arma):
@@ -1403,7 +1404,7 @@ def export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: bp
                 break
     include_sap = include_material_track or include_visibility_track
     bake = temporary_export_bake(context, arma, first_blender_frame, last_blender_frame, include_transform_track, include_material_track, include_sap) if include_transform_track or include_sap else nullcontext()
-    with without_link(context, arma), bake:
+    with suspend(arma), without_link(context, arma), bake:
         yield from _export_model_anim_fast_steps(context, operator, arma, filepath, include_transform_track, include_material_track, include_visibility_track, first_blender_frame, last_blender_frame, transform_compensate_scale, transform_override_translation, transform_override_rotation, transform_override_scale, transform_override_compensate_scale, override_bone_names, use_exclude_list, transform_keep_bone_names, strip_translation)
 
 

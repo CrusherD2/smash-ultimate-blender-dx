@@ -1579,6 +1579,8 @@ def swing_prc_import(operator: Operator, context: Context, filepath: str):
     arma_obj: bpy.types.Object = context.object
     arma_data: bpy.types.Armature = arma_obj.data
     ssd: SUB_PG_sub_swing_data = arma_data.sub_swing_data
+    filepath = os.path.abspath(bpy.path.abspath(filepath))
+    prc_root = pyprc.param(filepath)
     
     # Clear existing swing data & Blender Objects before importing
     master_collection = get_swing_mesh_master_collection(context, arma_obj)
@@ -1628,6 +1630,7 @@ def swing_prc_import(operator: Operator, context: Context, filepath: str):
         bpy.data.collections.remove(master_collection)
 
     # Clear Property Group Data
+    ssd.source_path = ''
     ssd.spheres.clear()
     ssd.ovals.clear()
     ssd.ellipsoids.clear()
@@ -1641,7 +1644,6 @@ def swing_prc_import(operator: Operator, context: Context, filepath: str):
         bone.sub_swing_blender_bone_data.swing_bone_chain_index = -1
         bone.sub_swing_blender_bone_data.swing_bone_index = -1
     
-    prc_root = pyprc.param(filepath)
     load_param_labels()
 
     raw_hash_to_blender_bone = {pyprc.hash(bone.name.lower()) : bone for bone in arma_data.bones}
@@ -1868,6 +1870,8 @@ def swing_prc_import(operator: Operator, context: Context, filepath: str):
             current_blender_bone.sub_swing_blender_bone_data.swing_bone_chain_index = chain_index
             current_blender_bone.sub_swing_blender_bone_data.swing_bone_index = bone_index
             current_blender_bone = current_blender_bone.children[0]
+
+    ssd.source_path = filepath
 
 def get_collision_info(ssd, collision_name):
     ssd: SUB_PG_sub_swing_data = ssd
@@ -2411,13 +2415,11 @@ def new_prc_struct():
 def new_prc_hash(hash_name: str|int, hash_value: str|int):
     regex = r"^0x[\da-f]{10}$"
     if isinstance(hash_name, str):
-        add_hash_label(hash_name)
         matches = re.match(regex, hash_name)
         if matches is not None:
             hash_name = int(hash_name, base=16)
 
     if isinstance(hash_value, str):
-        add_hash_label(hash_value)
         matches = re.match(regex, hash_value)
         if matches is not None:
             hash_value = int(hash_value, base=16)
@@ -2465,7 +2467,6 @@ class PrcStruct():
 
 class PrcList(PrcStruct):
     def __init__(self, list_name: str):
-        add_hash_label(list_name)
         self._prc_struct = pyprc.param.struct([
             (pyprc.hash(list_name), pyprc.param.list([]))
         ])
@@ -2484,7 +2485,6 @@ class PrcHash40():
     _prc_param = None
     def __init__(self, hash_value):
         if isinstance(hash_value, str):
-            add_hash_label(hash_value)
             regex = r"0x[\da-f]{10}"
             matches = re.match(regex, hash_value)
             if matches is not None:
@@ -2499,8 +2499,8 @@ class PrcHash40():
 from ..export_progress import export_progress
 
 
-@export_progress
-def swing_prc_export(operator: Operator, context: Context, filepath: str):
+def build_swing_prc(armature_data: Armature):
+    """Pack the editable swing configuration without writing labels or files."""
     # forward declaration for typechecking.
     swing_bone_chain: SUB_PG_swing_bone_chain
     swing_bone: SUB_PG_swing_bone 
@@ -2512,8 +2512,7 @@ def swing_prc_export(operator: Operator, context: Context, filepath: str):
     plane: SUB_PG_swing_plane
     connection: SUB_PG_swing_connection
 
-    arma_data: bpy.types.Armature = context.object.data
-    ssd: SUB_PG_sub_swing_data = arma_data.sub_swing_data
+    ssd: SUB_PG_sub_swing_data = armature_data.sub_swing_data
     prc_root = PrcStruct()
     # Add 'swingbones' list
     swing_bone_chains_list = PrcList('swingbones')
@@ -2539,7 +2538,7 @@ def swing_prc_export(operator: Operator, context: Context, filepath: str):
             swing_bone_param_list,
             new_prc_byte('isskirt', swing_bone_chain.is_skirt),
             new_prc_int('rotateorder', swing_bone_chain.rotate_order),
-            new_prc_byte('curverotatex', swing_bone_chain.is_skirt),
+            new_prc_byte('curverotatex', swing_bone_chain.curve_rotate_x),
         ])
         if swing_bone_chain.has_unk_8 == True:
             swing_bone_chain_struct += new_prc_byte(0x0f7316a113, swing_bone_chain.unk_8)
@@ -2710,6 +2709,15 @@ def swing_prc_export(operator: Operator, context: Context, filepath: str):
                     c = ssd.planes[swing_bone_collision.collision_index]
                 swing_bone_collision_list += PrcHash40(c.name)
             prc_root += swing_bone_collision_list
+
+    return prc_root.get_param()
+
+
+@export_progress
+def swing_prc_export(operator: Operator, context: Context, filepath: str):
+    armature_data = context.object.data
+    ssd = armature_data.sub_swing_data
+    prc_root = build_swing_prc(armature_data)
 
     # Save all hashes used in the export to ParamLabels.csv
     operator.report({'INFO'}, "Saving hashes to ParamLabels.csv...")

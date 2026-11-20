@@ -3872,6 +3872,9 @@ def _on_frame_change(*args):
     global _last_error
     if not _viewport_enabled():
         return
+    from ..swing.live_physics import is_sampling
+    if is_sampling():
+        return
     depsgraph = next((arg for arg in reversed(args) if hasattr(arg, "updates")), None)
     try:
         presubmit_frame(bpy.context, depsgraph)

@@ -386,6 +386,7 @@ def export_raw_animation(
         source_fcurves = get_all_action_fcurves(action, id_type="OBJECT")
 
     from . import raw_rig
+    from ..swing.live_physics import suspend
     keep_names = set(transform_keep_bone_names) if transform_keep_bone_names is not None else None
     def serialize_curves(curves, filter_pose=False):
         entries=[]
@@ -422,6 +423,8 @@ def export_raw_animation(
             operator.report({"ERROR"}, "No pose or visibility keyframes to export in the selected frame range.")
         return False
 
+    with suspend(arma):
+        rig = raw_rig.capture(arma) if keep_names is None else None
     payload = {
         "format": RAW_ANIM_FORMAT,
         "version": RAW_ANIM_VERSION,
@@ -431,7 +434,7 @@ def export_raw_animation(
         "frame_end": int(frame_end),
         "fcurves": fcurve_entries,
         "data_fcurves": data_entries,
-        "rig": raw_rig.capture(arma) if keep_names is None else None,
+        "rig": rig,
         "strip_translation": strip_translation,
         "visibility_tracks": visibility_tracks,
     }
