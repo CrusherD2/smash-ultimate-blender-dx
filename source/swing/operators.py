@@ -12,6 +12,7 @@ from mathutils import Vector
 from ...dependencies import pyprc
 # Local Project Imports
 from ..extras import create_meshes
+from ..blender_compat import ensure_bone_collection
 from ..param_labels import add_hash_label, load_param_labels
 from .sub_swing_data import *
 import os
@@ -116,6 +117,75 @@ def is_one_child_only_chain(bone: bpy.types.Bone) -> tuple[bool, bpy.types.Bone]
 
 def is_end_bone_valid(end_bone: bpy.types.Bone) -> bool:
     return len(end_bone.children) == 1
+
+
+class SUB_OP_add_null_swing_bones(Operator):
+    bl_idname = 'sub.add_null_swing_bones'
+    bl_label = 'Add Null Swing Bones'
+    bl_description = 'Extend each selected terminal swing bone with a matching _null child'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        armature = context.object
+        return (armature is not None and armature.type == 'ARMATURE' and armature.data.is_editable
+                and context.mode in {'EDIT_ARMATURE', 'POSE'})
+
+    def execute(self, context):
+        armature = context.object.data
+        in_pose_mode = context.mode == 'POSE'
+        if in_pose_mode:
+            selected = [bone.bone for bone in context.selected_pose_bones_from_active_object or ()]
+            bones = armature.bones
+        else:
+            bones = armature.edit_bones
+            selected = [bone for bone in bones if bone.select and not bone.hide_select and not bone.hide]
+
+        names = {bone.name.casefold() for bone in bones}
+        parents = [bone for bone in selected if bone.name.startswith('S_') and not bone.name.endswith('_null')]
+        eligible = [bone.name for bone in parents if not bone.children
+                    and (bone.name + '_null').casefold() not in names]
+        if not eligible:
+            self.report({'WARNING'}, 'Select a childless S_ bone with an unused _null name')
+            return {'CANCELLED'}
+
+        if in_pose_mode:
+            bpy.ops.object.mode_set(mode='EDIT')
+        added = 0
+        try:
+            bones = armature.edit_bones
+            for parent_name in eligible:
+                parent = bones[parent_name]
+                name = parent_name + '_null'
+                child = bones.new(name)
+                if child.name != name:
+                    # Blender truncates long bone names. Keep the required suffix intact.
+                    bones.remove(child)
+                    continue
+                child.head = parent.tail
+                child.tail = parent.tail + (parent.tail - parent.head)
+                child.roll = parent.roll
+                child.parent = parent
+                child.use_connect = True
+                child.use_deform = False
+                for collection_name in ('Swing Bones', 'Null Swing Bones'):
+                    ensure_bone_collection(armature, collection_name).assign(child)
+                child.color.palette = 'THEME10'
+                added += 1
+        finally:
+            if in_pose_mode:
+                bpy.ops.object.mode_set(mode='POSE')
+
+        if not added:
+            self.report({'WARNING'}, 'The selected bone names are too long to append _null')
+            return {'CANCELLED'}
+        skipped = len(parents) - added
+        message = f'Added {added} null swing bone(s)'
+        if skipped:
+            message += f'. Skipped {skipped} with existing children or unavailable _null names'
+        self.report({'INFO'}, message)
+        return {'FINISHED'}
+
 
 class SUB_OP_swing_bone_chain_add(Operator):
     bl_description = 'Create a physics chain between the chosen start and end bones'

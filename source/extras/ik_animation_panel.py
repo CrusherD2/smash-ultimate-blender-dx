@@ -66,6 +66,8 @@ class SUB_PT_ik_animation_tools(Panel):
         # Animation Tools section
         from . import ik_floor_contact
         ik_floor_contact.draw(layout, context, arm)
+        from . import ik_pin
+        ik_pin.draw(layout, context, arm)
 
         box = layout.box()
         box.label(text="Bake Animation", icon="ANIM")

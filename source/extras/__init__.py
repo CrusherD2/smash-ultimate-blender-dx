@@ -45,6 +45,7 @@ from . import dopesheet_split
 from . import refresh_bone_drawing
 from . import collection_presets
 from . import ik_floor_contact
+from . import ik_pin
 from . import custom_ik
 from . import custom_components
 from . import mirror_bone
@@ -95,6 +96,7 @@ def register():
     _register_module(refresh_bone_drawing)
     _register_module(collection_presets)
     _register_module(ik_floor_contact)
+    _register_module(ik_pin)
     _register_module(data_layers)
     _register_module(startup_gate)
     _register_module(anim_layers_prompt)
@@ -133,6 +135,7 @@ def unregister():
     _unregister_module(eye_rig)
     _unregister_module(create_animation_rig)
     _unregister_module(viewport_capture)
+    _unregister_module(ik_pin)
     _unregister_module(ik_floor_contact)
     _unregister_module(anim_layers_prompt)
     _unregister_module(startup_gate)

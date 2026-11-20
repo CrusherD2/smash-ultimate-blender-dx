@@ -57,7 +57,8 @@ def _drop_target(context, imported_armatures):
             armature = obj.find_armature()
             if armature is not None:
                 return armature
-    armatures = [o for o in context.view_layer.objects if o.type == 'ARMATURE']
+    # Skip the hidden IK pin ghost: it is a helper, not a rig to drop onto.
+    armatures = [o for o in context.view_layer.objects if o.type == 'ARMATURE' and 'sub_pin_owner' not in o]
     return armatures[0] if len(armatures) == 1 else None
 
 

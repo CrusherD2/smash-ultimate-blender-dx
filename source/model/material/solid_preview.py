@@ -16,7 +16,11 @@ _revisions = {}
 _mesh_revisions = {}
 _uv_signatures = {}
 _inputs = {}
+_prepared = {}
 _dirty = set()
+_deferred_mesh_edits = set()
+_deferred_material_edits = set()
+_deferred_reindex = False
 _index = None
 _structure_dirty = True
 _engaged = False
@@ -344,6 +348,7 @@ def _activate(material, node, meshes):
     if nodes.active != node:
         node.select = True
         nodes.active = node
+    _prepared[material.as_pointer()] = (node.name, tuple(obj.data.as_pointer() for obj in meshes))
     for obj in meshes:
         mesh = obj.data
         base = mesh.uv_layers.get('map1')
@@ -518,7 +523,7 @@ def _visible_entries(scene):
 
 
 def sync(scene, *, frame_changed=False):
-    global _busy, _engaged, _needs_restore
+    global _busy, _engaged, _needs_restore, _structure_dirty, _deferred_reindex
     if _busy or bpy.app.is_job_running('RENDER'):
         return
     from ...extras import eye_rig
@@ -529,10 +534,21 @@ def sync(scene, *, frame_changed=False):
         return
     _busy = True
     try:
+        if (_deferred_reindex or _deferred_material_edits) and not _playing():
+            _structure_dirty |= _deferred_reindex
+            for token in _deferred_mesh_edits:
+                _mesh_revisions[token] = _mesh_revisions.get(token, 0) + 1
+            if _index and _deferred_mesh_edits:
+                _dirty.update(token for token, entry in _index['catalog'].items()
+                              if any(obj.data.as_pointer() in _deferred_mesh_edits for obj in entry['meshes']))
+            _dirty.update(_deferred_material_edits)
+            _deferred_mesh_edits.clear()
+            _deferred_material_edits.clear()
+            _deferred_reindex = False
         entries = _visible_entries(scene)
-        if not _engaged:
-            _dirty.update(entries)
         catalog = _index['catalog']
+        if not _engaged:
+            _dirty.update(catalog)
         changed = _dirty.intersection(catalog)
         _dirty.difference_update(changed)
         animation = _animation_key(catalog, scene)
@@ -554,15 +570,26 @@ def sync(scene, *, frame_changed=False):
             if animation_changed:
                 changed.update(entries)
         entries.update((token, catalog[token]) for token in entries)
-        pending = (changed.intersection(entries) | _index['activated']
+        # Warm hidden expressions as well, so their first visibility key can reuse the preview.
+        activated = _index['activated']
+        pending = (changed | activated
                    | {token for token, entry in entries.items()
                       if entry['dynamic'] and (frame_changed or entry['poll'])})
-        forced = changed | _index['activated']
         for token in sorted(pending):
-            entry = entries[token]
-            if token not in forced and _inputs_unchanged(entry['material'], entry['arma'], scene):
-                continue
-            update_material(entry['material'], _index['visible_meshes'][token], entry['arma'], scene, check_uv=False)
+            entry = catalog[token]
+            material, arma = entry['material'], entry['arma']
+            meshes = _index['visible_meshes'].get(token, entry['meshes'])
+            if token not in changed and _inputs_unchanged(material, arma, scene):
+                if token not in activated:
+                    continue
+                prepared = _prepared.get(token)
+                # A shared material can need different UVs as its visible meshes change.
+                if prepared and prepared[1] == tuple(obj.data.as_pointer() for obj in meshes):
+                    node = material.node_tree.nodes.get(prepared[0])
+                    if node is not None and node.image is not None:
+                        _activate(material, node, meshes)
+                        continue
+            update_material(material, meshes, arma, scene, check_uv=False)
         _engaged = True
     finally:
         _busy = False
@@ -575,13 +602,17 @@ def _frame(scene, _depsgraph=None):
 
 @persistent
 def _load(_dummy):
-    global _index, _structure_dirty, _engaged, _needs_restore
+    global _index, _structure_dirty, _engaged, _needs_restore, _deferred_reindex
     _cache.clear()
     _revisions.clear()
     _mesh_revisions.clear()
     _uv_signatures.clear()
     _inputs.clear()
+    _prepared.clear()
     _dirty.clear()
+    _deferred_mesh_edits.clear()
+    _deferred_material_edits.clear()
+    _deferred_reindex = False
     _index = None
     _structure_dirty = True
     _engaged = False
@@ -591,11 +622,12 @@ def _load(_dummy):
 
 @persistent
 def _changed(_scene, depsgraph):
-    global _structure_dirty
+    global _structure_dirty, _deferred_reindex
     if _busy:
         return
-    entries = _index['entries'] if _index else {}
+    entries = _index['catalog'] if _index else {}
     trees = {entry['material'].node_tree.as_pointer(): token for token, entry in entries.items()}
+    playing = _playing()
     for update in depsgraph.updates:
         data = update.id.original
         token = data.as_pointer()
@@ -603,15 +635,23 @@ def _changed(_scene, depsgraph):
             _revisions[token] = _revisions.get(token, 0) + 1
             _dirty.update(entries)
         elif isinstance(data, bpy.types.Material):
-            _dirty.add(token)
+            (_deferred_material_edits if playing else _dirty).add(token)
         elif isinstance(data, bpy.types.NodeTree) and token in trees:
-            _dirty.add(trees[token])
+            (_deferred_material_edits if playing else _dirty).add(trees[token])
         elif isinstance(data, bpy.types.Mesh):
+            # Evaluating a visibility driver during playback can tag unchanged geometry.
+            if playing and not data.is_editmode:
+                _deferred_mesh_edits.add(token)
+                _deferred_reindex = True
+                continue
             _structure_dirty = True
             _mesh_revisions[token] = _mesh_revisions.get(token, 0) + 1
             _dirty.update(key for key, entry in entries.items() if any(obj.data == data for obj in entry['meshes']))
         elif isinstance(data, bpy.types.Object) and update.is_updated_shading:
-            _structure_dirty = True
+            if playing and data.mode != 'EDIT':
+                _deferred_reindex = True
+            else:
+                _structure_dirty = True
         elif isinstance(data, bpy.types.Action) and _index:
             _index['animation'] = None
 
@@ -620,7 +660,7 @@ def _edited():
     # RNA notifications cover user edits, not animation evaluation. They are
     # coalesced until the next timer tick rather than rescanning on every frame.
     if _index:
-        _dirty.update(_index['entries'])
+        _dirty.update(_index['catalog'])
 
 
 def _subscribe_edits():
@@ -666,7 +706,7 @@ def register():
 
 
 def unregister():
-    global _index, _structure_dirty, _engaged, _needs_restore
+    global _index, _structure_dirty, _engaged, _needs_restore, _deferred_reindex
     if bpy.app.timers.is_registered(_timer):
         bpy.app.timers.unregister(_timer)
     bpy.msgbus.clear_by_owner(_message_owner)
@@ -683,7 +723,11 @@ def unregister():
     _mesh_revisions.clear()
     _uv_signatures.clear()
     _inputs.clear()
+    _prepared.clear()
     _dirty.clear()
+    _deferred_mesh_edits.clear()
+    _deferred_material_edits.clear()
+    _deferred_reindex = False
     _index = None
     _structure_dirty = True
     _engaged = _needs_restore = False

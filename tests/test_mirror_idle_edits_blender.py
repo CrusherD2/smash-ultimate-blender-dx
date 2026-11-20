@@ -40,3 +40,27 @@ assert result=={'FINISHED'},message
 assert not any('LegC' in fc.data_path or 'ClavicleC' in fc.data_path
                for fc in curves.get_all_action_fcurves(action))
 print('LIVE EDIT MIRROR AND IDLE FIXED-BONE EXCLUSION PASSED')
+
+# Mirrored library imports swap and reflect asymmetric finger poses.
+bpy.ops.object.mode_set(mode='EDIT')
+for name in ('FingerL11', 'FingerR11'):
+    bone = obj.data.edit_bones.new(name)
+    bone.head, bone.tail = (0, 0, 1), (0, 0, 2)
+bpy.ops.object.mode_set(mode='POSE')
+finger_pose = {
+    'FingerL11': {'translation': [.2, .4, .7], 'rotation': [.2, 0, 0, .9797959], 'scale': [1, 1, 1]},
+    'FingerR11': {'translation': [.8, .3, -.1], 'rotation': [0, .3, 0, .9539392], 'scale': [1, 1, 1]},
+}
+expected = {}
+for name, data in flip.mirror_smash_pose_data(finger_pose).items():
+    bone = obj.pose.bones[name]
+    bone.rotation_mode = 'QUATERNION'
+    flip.apply_smash_node_to_bone(bone, data)
+    bpy.context.view_layer.update()
+    expected[name] = bone.matrix.copy()
+result, message = idle.apply_pose_with_options(bpy.context, json.dumps(finger_pose), mirrored=True)
+assert result == {'FINISHED'}, message
+for name, wanted in expected.items():
+    actual = obj.pose.bones[name].matrix
+    assert max(abs(actual[i][j] - wanted[i][j]) for i in range(4) for j in range(4)) < 1e-5, name
+print('IDLE MIRRORED FINGERS PASSED')

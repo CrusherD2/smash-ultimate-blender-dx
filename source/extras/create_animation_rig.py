@@ -140,6 +140,7 @@ def find_target_armature(context):
     smush = [
         obj for obj in context.scene.objects
         if obj.type == 'ARMATURE' and SMUSH_ARMATURE_PREFIX in obj.name.lower()
+        and 'sub_pin_owner' not in obj
     ]
     if not smush:
         return None
@@ -3699,7 +3700,7 @@ def _pose_tool_load_post(_dummy):
 
 def _ensure_ik_drivers_on_loaded_rigs():
     for obj in bpy.data.objects:
-        if obj.type != 'ARMATURE':
+        if obj.type != 'ARMATURE' or 'sub_pin_owner' in obj:   # Pin in Place ghosts
             continue
         from .finger_sliders import upgrade_finger_curl
         upgrade_finger_curl(obj)
