@@ -30,13 +30,13 @@ for frame in range(1, 31):
     foot.location = (0.03 * math.sin(frame * .7), 0.02 * math.cos(frame * .5), 0)
     foot.keyframe_insert('location', frame=frame)
 assert bpy.ops.sub.create_ik_bones('EXEC_DEFAULT', match_position=True) == {'FINISHED'}
-# Real rigs (scaled SSBU legs) leave large residuals; model one directly:
-# the final foot = solver foot @ residual(frame), with the residual changing
-# every frame independently of the IK control.
-correction = arm.pose.bones['BL_SUB_IK_MATCH_FootL']
+# Real rigs (scaled/sliding SSBU legs) leave per-frame offsets on the pose bone:
+# the final foot follows BL_SUB_IK_POSE_* (or BL_SUB_IK_PULL_* when stretch is on),
+# changing every frame independently of the IK control.
+pose_foot = arm.pose.bones['BL_SUB_IK_POSE_FootL']
 for frame in range(1, 31):
-    correction.location = (0.04 * math.sin(frame * .6), 0.03 * math.cos(frame * .45), 0.02 * math.sin(frame * .3))
-    correction.keyframe_insert('location', frame=frame)
+    pose_foot.location = (0.04 * math.sin(frame * .6), 0.03 * math.cos(frame * .45), 0.02 * math.sin(frame * .3))
+    pose_foot.keyframe_insert('location', frame=frame)
 
 
 def world(name, frame):
@@ -80,9 +80,10 @@ def check_planted(label, snapshot):
         # knee-to-foot offset's direction (the shin may stretch a little), so
         # local channels match the unpinned animation's and blend at subframes.
         leg = world('LegL', f)
-        pull_knee = (world('BL_SUB_IK_PULL_LegL', f).inverted() @ world('BL_SUB_IK_PULL_KneeL', f)).translation
+        src_leg, src_knee, src_foot = (pin._source(arm, n) for n in ('LegL', 'KneeL', 'FootL'))
+        pull_knee = (world(src_leg, f).inverted() @ world(src_knee, f)).translation
         assert ((leg.inverted() @ knee).translation - pull_knee).length < 2e-3, (label, 'knee offset', f)
-        pull = (world('BL_SUB_IK_PULL_KneeL', f).inverted() @ world('BL_SUB_IK_PULL_FootL', f)).translation
+        pull = (world(src_knee, f).inverted() @ world(src_foot, f)).translation
         offset = (knee.inverted() @ held).translation
         assert offset.angle(pull) < 1e-3, (label, 'leg disconnected', f, offset, pull)
         assert 0.7 < offset.length / pull.length < 1.4, (label, 'shin stretch', f)
@@ -132,6 +133,17 @@ for frame in range(1, 31):
     trans.location = (0.015 * frame, 0, 0.004 * frame)
     trans.keyframe_insert('location', frame=frame)
 check_planted('after body edit', raw[5])
+
+# Live: toggling Stretch switches the active source between POSE and PULL;
+# refresh_sources must retarget the pin ghost so the foot stays planted.
+arm.data.sub_ik_stretch_legs = True
+bpy.context.view_layer.update()
+assert pin._source(arm, 'FootL') == 'BL_SUB_IK_PULL_FootL'
+check_planted('with stretch enabled', raw[5])
+arm.data.sub_ik_stretch_legs = False
+bpy.context.view_layer.update()
+assert pin._source(arm, 'FootL') == 'BL_SUB_IK_POSE_FootL'
+check_planted('with stretch disabled', raw[5])
 
 # Removing the IK limb removes the helper chain and its constraints.
 ik = importlib.import_module(MODULE + '.source.extras.ik_channels')

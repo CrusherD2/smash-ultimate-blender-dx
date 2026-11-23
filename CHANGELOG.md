@@ -12,6 +12,9 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 
 ## Unreleased
 
+- Revamped IK solver and matching (revision 3): replaces correction/fade/pole-orbit helpers with a single hidden IK solve per limb, pose/rotation-offset bones that preserve sliding FK joints 1:1, and on-demand stretch/scale/pull constraints. Includes Follow Parent/Child for stretched chains, endpoint-only Pose Mode hiding (with per-limb Hide Hand and Hide Foot/Toe options), hand/foot control scale pass-through, orange HandIK/FootIK rig widgets, combined Animation Rig creation matching, and safe in-place IK rig upgrades (adapted to preserve Pin in Place, Leg Pull, styled vs plain IK controls, and Animation Layers).
+- Retargeting alignment and proximity mapping upgrades: persistent Scale/Rotation Offset controls inside Retargeting > Actions > Conversion (using non-destructive source parent empties), categorized proximity bone mapping, Add Selected Bones for custom bones, empty custom-list preservation, and safer legacy-slot/copy-snapshot batch baking.
+- Smash Viewport and workflow fixes: live textured Edit Mode preview, faster pose uploads and undo model reuse, stale deleted-armature guards, isolated-component follows-parent toggle and standalone import matching, and Mirror Animation defaulting to include fingers.
 - Rotate Animation creates a turned copy of the base action, keeping travel and gameplay-root keys. Choose the pivot and rotate the whole action, scene range, or current frame.
 - Model Tools > VIS Mesh Bake samples facial poses into new Smash meshes, maps weights onto the destination rig, and links any existing matching visibility tracks.
 - Live Swing Physics previews swing chains, collisions, connections, wind, and motion-specific blend data during Blender playback. The Swing panel includes pause, reset, single-step, and collision visibility controls.

@@ -96,6 +96,11 @@ leg_jobs = list(ik.chains(leg_obj, 'LEGS'))
 leg_poles = [leg_obj.pose.bones[pole] for _, _, _, pole in leg_jobs]
 assert len(leg_poles) == 2
 leg_driver_paths = {pole.bone.path_from_id() + '.sub_ik_leg_pull' for pole in leg_poles}
+leg_obj.data.sub_ik_stretch_legs = True
+leg_obj.data.sub_ik_stretch_chain_legs = True
+for pole in leg_poles:
+    pole.bone.sub_ik_leg_pull = 0.5
+bpy.context.view_layer.update()
 leg_pull_driver_paths = set()
 for fcurve in leg_obj.animation_data.drivers:
     if 'SUB IK Leg Pull' not in fcurve.data_path:
@@ -107,6 +112,9 @@ for fcurve in leg_obj.animation_data.drivers:
     leg_pull_driver_paths.add(targets['pull'])
 assert leg_pull_driver_paths == leg_driver_paths, leg_pull_driver_paths
 assert not any('SUB IK Arm Pull' in fc.data_path for fc in leg_obj.animation_data.drivers)
+for pole in leg_poles:
+    pole.bone.sub_ik_leg_pull = 0.0
+bpy.context.view_layer.update()
 
 
 def knee_offset(obj, kind_names):

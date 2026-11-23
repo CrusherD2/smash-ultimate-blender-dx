@@ -284,12 +284,101 @@ def _copy(pb, name, target, subtarget=''):
 
 
 def _source(arm, name):
-    """The unpinned bone a deform limb bone copies (IK pull or solver bone)."""
+    """The unpinned bone a deform limb bone copies (active IK output bone)."""
     from . import ik_channels
-    for source in (ik_channels.PULL_PREFIX + name, ik_channels.PREFIX + name):
+    pb = arm.pose.bones.get(name)
+    if pb is not None:
+        blend = pb.constraints.get(ik_channels.OUTPUT)
+        if blend is not None and blend.target == arm and blend.subtarget in arm.pose.bones:
+            return blend.subtarget
+    for source in (ik_channels.POSE_PREFIX + name, ik_channels.PULL_PREFIX + name, ik_channels.PREFIX + name):
         if source in arm.pose.bones:
             return source
     return None
+
+
+def refresh_sources(arm):
+    """Keep active pin ghosts pointed at the current IK output bone (pose vs pull)
+    and keep each deform bone's pin constraint after SUB IK Blend."""
+    pinned = pinned_bones(arm)
+    if not pinned:
+        return
+    solve = ghost(arm, 'ghost')
+    pre = ghost(arm, 'ghost_pre')
+    out = ghost(arm, 'ghost_out')
+    bend = ghost(arm, 'ghost_bend')
+    for pb in pinned:
+        meta = _meta(arm, pb)
+        names = tuple(meta['chain']) if meta and meta.get('chain') else None
+        if not names or not all(n in arm.pose.bones for n in names):
+            continue
+        upper, lower, end_ = names
+        sources = {n: _source(arm, n) for n in names}
+        if not all(sources.values()):
+            continue
+        for ghost_obj in (solve, pre):
+            if ghost_obj is None:
+                continue
+            for bone_name, toward in ((upper, lower), (lower, end_)):
+                gp = ghost_obj.pose.bones.get(bone_name)
+                if gp is None:
+                    continue
+                follow = gp.constraints.get(FOLLOW)
+                if follow is not None:
+                    follow.subtarget = sources[bone_name]
+                for cname in (AIM, STRETCH):
+                    con = gp.constraints.get(cname)
+                    if con is not None:
+                        con.subtarget = sources[toward]
+        for ghost_obj, targets in ((out, (upper, lower)), (bend, (lower,))):
+            if ghost_obj is None:
+                continue
+            for bone_name in targets:
+                gp = ghost_obj.pose.bones.get(bone_name)
+                offset = gp.constraints.get(OFFSET) if gp is not None else None
+                if offset is not None:
+                    offset.subtarget = sources[bone_name]
+        if out is not None and out.animation_data is not None:
+            knee = out.pose.bones.get(lower)
+            mix = knee.constraints.get(BEND) if knee is not None else None
+            if mix is not None:
+                path = mix.path_from_id('influence')
+                fc = out.animation_data.drivers.find(path)
+                if fc is not None and fc.driver.variables:
+                    var = fc.driver.variables[0]
+                    if len(var.targets) >= 2:
+                        var.targets[0].bone_target = sources[lower]
+                        var.targets[1].bone_target = sources[end_]
+        for name in names:
+            deform = arm.pose.bones.get(name)
+            con = deform.constraints.get(OUT) if deform is not None else None
+            if con is not None:
+                _last(deform, con)
+
+
+def snapshot_pins(arm):
+    """Capture active pin metadata per control bone so an IK rig upgrade can rebuild them."""
+    saved = []
+    for pb in pinned_bones(arm):
+        meta = _meta(arm, pb)
+        if meta and meta.get('segments'):
+            saved.append((pb.name, json.loads(json.dumps(meta))))
+    return saved
+
+
+def restore_pins(context, arm, saved):
+    """Rebuild previously snapshotted pins on ``arm``."""
+    for bone_name, meta in saved:
+        pb = arm.pose.bones.get(bone_name)
+        if pb is None:
+            continue
+        names = tuple(meta['chain']) if meta.get('chain') else None
+        if names and not all(n in arm.pose.bones and _source(arm, n) for n in names):
+            meta['chain'] = None
+        obj = _new_holder(context, arm, pb.name, 'control')
+        _copy(pb, CONSTRAINT, obj)
+        _store(obj, meta)
+        rebuild(context, arm, pb)
 
 
 def _ghost_con(pb, name, kind):
