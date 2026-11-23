@@ -354,41 +354,54 @@ class HumanSkeleton:
         trg_fingers = target_skeleton.right_fingers
         fingers_mapping(self.right_fingers, trg_fingers)
         
+        categorized_sources = set(bone_map)
+        categorized_targets = set(bone_map.values())
+
         # Legacy support for single custom bone
-        if self.custom and self.custom.name and target_skeleton.custom and target_skeleton.custom.name:
-            bone_map[self.custom.name] = target_skeleton.custom.name
+        src_custom = getattr(self, "custom", None)
+        tgt_custom = getattr(target_skeleton, "custom", None)
+        if src_custom and getattr(src_custom, "name", "") and tgt_custom and getattr(tgt_custom, "name", ""):
+            if src_custom.name not in categorized_sources and tgt_custom.name not in categorized_targets:
+                bone_map[src_custom.name] = tgt_custom.name
             
         # Support for dynamic custom bone properties
-        if self.custom and target_skeleton.custom:
+        if src_custom and tgt_custom:
             # Get all custom bone properties from source and target
             src_props = {}
             trg_props = {}
             
             # Process source custom properties
-            for attr_name in dir(self.custom):
-                if (callable(getattr(self.custom, attr_name)) or 
+            for attr_name in dir(src_custom):
+                if (callable(getattr(src_custom, attr_name)) or 
                     attr_name.startswith('__') or 
                     attr_name == 'name'):
                     continue
                 
-                bone_name = getattr(self.custom, attr_name)
+                bone_name = getattr(src_custom, attr_name)
                 if bone_name and isinstance(bone_name, str):
                     src_props[attr_name] = bone_name
             
             # Process target custom properties
-            for attr_name in dir(target_skeleton.custom):
-                if (callable(getattr(target_skeleton.custom, attr_name)) or 
+            for attr_name in dir(tgt_custom):
+                if (callable(getattr(tgt_custom, attr_name)) or 
                     attr_name.startswith('__') or 
                     attr_name == 'name'):
                     continue
                 
-                bone_name = getattr(target_skeleton.custom, attr_name)
+                bone_name = getattr(tgt_custom, attr_name)
                 if bone_name and isinstance(bone_name, str):
                     trg_props[attr_name] = bone_name
+
+            if hasattr(src_custom, 'get_bones'):
+                src_props = dict(src_custom.get_bones())
+            if hasattr(tgt_custom, 'get_bones'):
+                trg_props = dict(tgt_custom.get_bones())
             
             # Map source bones to target bones by matching property names
             for prop_name in src_props:
-                if prop_name in trg_props:
+                if (prop_name in trg_props
+                        and src_props[prop_name] not in categorized_sources
+                        and trg_props[prop_name] not in categorized_targets):
                     bone_map[src_props[prop_name]] = trg_props[prop_name]
 
         return bone_map

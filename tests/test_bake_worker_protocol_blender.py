@@ -58,6 +58,7 @@ def check(mode):
         return process
     fake_bpy = SimpleNamespace(
         app=SimpleNamespace(binary_path='blender'),
+        ops=SimpleNamespace(wm=SimpleNamespace(save_as_mainfile=lambda *a, **k: None)),
         data=SimpleNamespace(scenes=[], libraries=SimpleNamespace(write=lambda *a, **k: None)))
     context = SimpleNamespace(scene=SimpleNamespace(name='Scene'), view_layer=SimpleNamespace(name='ViewLayer'))
     obj = SimpleNamespace(name='Armature')
