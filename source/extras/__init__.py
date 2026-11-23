@@ -48,6 +48,7 @@ from . import refresh_bone_drawing
 from . import collection_presets
 from . import ik_floor_contact
 from . import ik_pin
+from . import ik_rig_upgrade
 from . import custom_ik
 from . import custom_components
 from . import mirror_bone
@@ -111,6 +112,7 @@ def register():
     _register_module(performance_probe)
     _register_module(smash_toolbar)
     _register_module(create_animation_rig)
+    _register_module(ik_rig_upgrade)
     
     # Register misc_panel first since IK panel depends on it
     _register_module(misc_panel)
@@ -136,6 +138,7 @@ def unregister():
     _unregister_module(face_picker)
     _unregister_module(smash_viewport)
     _unregister_module(eye_rig)
+    _unregister_module(ik_rig_upgrade)
     _unregister_module(create_animation_rig)
     _unregister_module(viewport_capture)
     _unregister_module(ik_pin)

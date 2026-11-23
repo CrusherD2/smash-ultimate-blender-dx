@@ -44,9 +44,14 @@ for name in names:
 for suffix in cases:
     pole = arm.pose.bones['KneeIK' + suffix]
     offset = pole.head - arm.pose.bones['Knee' + suffix].head
-    expected = rotated_forward if suffix in ('L2', 'R2') else forward
-    if suffix == 'L3':
+    if suffix in ('L2', 'R2'):
+        # Strong lateral rest bends (~7.7% of limb length) align the pole along the real bend.
+        bend_dir = Vector((-1, 0, 0)) if suffix == 'L2' else Vector((1, 0, 0))
+        expected = ((hip.matrix @ hip.bone.matrix_local.inverted_safe()).to_3x3() @ bend_dir).normalized()
+    elif suffix == 'L3':
         expected = Vector((-1, 0, 0))
+    else:
+        expected = forward
     assert offset.normalized().dot(expected) > .999, (suffix, offset)
     control = arm.pose.bones['FootIK' + suffix]
     matrix = control.matrix.copy()

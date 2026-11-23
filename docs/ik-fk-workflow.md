@@ -10,7 +10,7 @@ Enable **Stretch Chain** beside an IK Stretch control to distribute the target's
 
 Under **Create IK Controls**, expand **Custom IK Bones**. Choose a setup name, root, bend bone, endpoint, and Arms/Legs switch group. The bones must lie on one parent path and cannot overlap another IK setup. Custom chains participate in matching, switching, and Bake & Remove IK. Presets are stored as JSON in Blender's version-specific user scripts directory under `presets/smash_custom_ik`.
 
-Matching samples the scene frame range. A newly loaded action, newly created controls, or an unmatched limb makes the match button appear. Matching only one frame does not mark the entire animation matched. Rematch after changing the source FK animation if you want those changes copied into IK.
+Matching samples the scene frame range. A newly loaded action, newly created controls, or an unmatched limb makes the match button appear. Matching only one frame does not mark the entire animation matched. Rematch after changing the source FK animation if you want those changes copied into IK. Matching keys the hidden solver with the FK rotations and places the target and pole where that pose is already solved, so IK reproduces FK 1:1 on every matched frame, twist included, with nothing to fade out when you edit a control. On frames where a limb is less than 1% bent, the hidden solver is bent very slightly toward its pole (never the original bones) so it folds the right way when you move the control; those frames can differ from FK by up to about 1.5 degrees.
 
 Position IK Controls evaluates independent limbs together to reduce scene updates, including when Entire Animation is enabled. Solver iterations, pole fitting precision, and keyframe sampling are unchanged. Rigs with external or cross-limb dependencies, unsupported drivers, or animated constraint settings use sequential matching. Interactive pose-tool refreshes are deferred until matching finishes.
 
@@ -22,7 +22,7 @@ Restart Blender after updating the addon. Use Match IK to Current Animation for 
 
 ## Implementation and checks
 
-Hidden, nondeforming `BL_SUB_IK_` bones own the independent solver animation. Position-only `BL_SUB_IK_PULL_` outputs provide chain stretch and per-chain ArmIK pull without scaling the solver. Original bones blend to these generated outputs through driven constraints. Matching stores solver seed transforms, end targets, poles, and pole angles without changing the FK source curves. Pole fitting considers both bone orientations and stabilizes near-straight chains.
+Hidden, nondeforming `BL_SUB_IK_` bones are an exact copy of the limb with one IK constraint on its end bone. When FK slides a joint with location keys, matching turns and scales the hidden bones so they pass through the same joints, and hidden `BL_SUB_IK_OFS_` bones store the small rotation back to FK. `BL_SUB_IK_POSE_` bones take those rotations and re-add the FK location keys, which Blender's IK ignores. `BL_SUB_IK_PULL_` bones exist for Stretch, Stretch Chain, Arm Pull and Progressive Scale and only carry constraints while one of those is on or animated. Each original bone has a single driven constraint that blends it to this output. Matching keys the solver, target, pole and one pole angle per limb without changing the FK source curves.
 
 Run `blender --background --factory-startup --python-exit-code 1 --python tests/ik_regression.py`. An optional `-- path/to/character.blend` loads only an armature datablock for the stress test; it never saves the fixture.
 

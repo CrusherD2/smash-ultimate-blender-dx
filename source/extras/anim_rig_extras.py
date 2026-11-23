@@ -89,6 +89,8 @@ def _draw_ik_stretch_rows(layout, arm, has_arms=None, has_legs=None):
         values.prop(arm.data, 'sub_ik_stretch_chain_' + suffix, text='Chain', toggle=True)
         # Sliders need the full width to show their names.
         column = layout.column(align=True)
+        if chain:
+            column.prop(arm.data, 'sub_ik_stretch_follow_' + suffix, slider=True)
         column.prop(arm.data, 'sub_ik_progressive_scale_' + suffix, text='Progressive Scale', slider=True)
         poles = [arm.pose.bones[pole] for _kind, _names, _target, pole in chains(arm, kind)
                  if pole in arm.pose.bones]
