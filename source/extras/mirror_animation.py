@@ -631,7 +631,7 @@ class SUB_OT_mirror_action(Operator):
     include_fingers : BoolProperty(
         name="Include Fingers",
         description="Include finger bones (FingerL11, FingerR23, etc.) in the mirroring process",
-        default=False
+        default=True
     )
 
     selected_bone_names: bpy.props.StringProperty(
@@ -663,6 +663,9 @@ class SUB_OT_mirror_action(Operator):
             )
         else:
             self.selected_bone_names = ""
+        ssp = getattr(context.scene, "sub_scene_properties", None)
+        if ssp is not None:
+            self.include_fingers = ssp.mirror_include_fingers
         return context.window_manager.invoke_props_dialog(self)
 
     def draw(self, context):
@@ -694,6 +697,7 @@ class SUB_OT_mirror_action(Operator):
 
         armature = context.active_object
         ssp = context.scene.sub_scene_properties
+        ssp.mirror_include_fingers = self.include_fingers
         captured_bones = self._parse_bone_names(self.selected_bone_names)
         if self.selected_bones_only and armature.type == 'ARMATURE':
             selected_bones = captured_bones or _selected_pose_bone_names(context)
@@ -769,7 +773,7 @@ class SUB_OT_mirror_all_actions(Operator):
     include_fingers : BoolProperty(
         name="Include Fingers",
         description="Include finger bones in the mirroring process",
-        default=False
+        default=True
     )
 
     selected_bone_names: bpy.props.StringProperty(
@@ -791,6 +795,9 @@ class SUB_OT_mirror_all_actions(Operator):
             )
         else:
             self.selected_bone_names = ""
+        ssp = getattr(context.scene, "sub_scene_properties", None)
+        if ssp is not None:
+            self.include_fingers = ssp.mirror_include_fingers
         return context.window_manager.invoke_props_dialog(self)
 
     def draw(self, context):
@@ -818,6 +825,7 @@ class SUB_OT_mirror_all_actions(Operator):
     def _execute(self, context):
         armature = context.object
         ssp = context.scene.sub_scene_properties
+        ssp.mirror_include_fingers = self.include_fingers
         actions = get_armature_actions(armature)
         if not actions:
             self.report({"ERROR"}, "No animations found for this armature")
