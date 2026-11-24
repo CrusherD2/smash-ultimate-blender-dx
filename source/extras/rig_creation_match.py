@@ -27,11 +27,12 @@ class CreationIKMatch:
     def finish(self):
         from ..anim import fcurve_bulk
         if self.plans and self.samples:
-            writer = fcurve_bulk.PoseKeyWriter(self.obj)
+            writer = ik._StoredSink(self.obj, fcurve_bulk.PoseKeyWriter(self.obj))
             ik._write_match(self.obj, self.plans, self.samples, writer)
             writer.flush()
-            ik._linear_match_curves(self.obj, self.plans)
-            ik._refine_offsets(bpy.context, self.obj, self.plans, self.samples, writer=ik._KeySink())
+            refined = ik._StoredSink(self.obj, fcurve_bulk.PoseKeyWriter(self.obj))
+            ik._refine_offsets(bpy.context, self.obj, self.plans, self.samples, writer=refined)
+            refined.flush()
             ik._linear_match_curves(self.obj, self.plans)
         from .anim_rig_extras import mark_ik_matched
         for kind in sorted({job[0] for job in self.jobs}):

@@ -448,6 +448,32 @@ def mirror_exclusions(obj, include_fingers, selected=(), unchecked=()):
     return (excluded | set(unchecked)) - set(selected)
 
 
+def _stored_ik_maps(obj):
+    """Lookup tables translating 5.1.1 stored control properties <-> hidden IK bones."""
+    from . import ik_channels as ik
+    stored_bones = set()
+    from_extra = {}       # (owner_name, prop_rest) -> (hidden_name, attr)
+    to_extra = {}         # (hidden_name, attr) -> (owner_name, prop_rest, prop_name)
+    owner_children = {}   # owner_name -> [hidden_name, ...]
+    pole_from_extra = {}  # (pole_name, prop_rest) -> (solve_name, 'SUB IK Solve')
+    pole_to_extra = {}    # (solve_name, 'SUB IK Solve') -> (pole_name, prop_rest, prop_name)
+    pole_rest = f'["{_escape(ik.POLE_ANGLE_PROP)}"]'
+    for pb in obj.pose.bones:
+        owner = pb.bone.get(ik.STORE_KEY)
+        if isinstance(owner, str) and owner in obj.pose.bones:
+            stored_bones.add(pb.name)
+            owner_children.setdefault(owner, []).append(pb.name)
+            for attr, _size, prop in ik.stored_channels(pb):
+                rest = f'["{_escape(prop)}"]'
+                from_extra[(owner, rest)] = (pb.name, attr)
+                to_extra[(pb.name, attr)] = (owner, rest, prop)
+        pole = pb.bone.get(ik.POLE_STORE_KEY)
+        if isinstance(pole, str) and pole in obj.pose.bones and pb.constraints.get('SUB IK Solve') is not None:
+            pole_from_extra[(pole, pole_rest)] = (pb.name, 'SUB IK Solve')
+            pole_to_extra[(pb.name, 'SUB IK Solve')] = (pole, pole_rest, ik.POLE_ANGLE_PROP)
+    return stored_bones, from_extra, to_extra, owner_children, pole_from_extra, pole_to_extra
+
+
 def mirror_action_lr(context, obj, action, *, in_place=None, frame=None, include_fingers=False,
                      custom_items=None):
     """Mirror ``action`` left / right on armature ``obj``.
@@ -461,17 +487,49 @@ def mirror_action_lr(context, obj, action, *, in_place=None, frame=None, include
     reflection = mirror.reflection
     unchecked = collect_unchecked_custom_mirror_bones(obj, custom_items or [])
     excluded = mirror_exclusions(obj, include_fingers, in_place or (), unchecked)
-    transforms, extras = _action_bone_curves(action)
+    transforms, raw_extras = _action_bone_curves(action)
     bones = obj.pose.bones
+    (stored_bones, stored_from_extra, stored_to_extra,
+     owner_children, pole_from_extra, pole_to_extra) = _stored_ik_maps(obj)
+
+    # Unpack stored hidden-bone and pole-angle properties into their logical bone
+    # channels so the standard mirror math mirrors them without duplication.
+    extras = []
+    pole_keyed_bones = set()
+    for bone, rest, fc in raw_extras:
+        mapped = stored_from_extra.get((bone, rest))
+        if mapped is not None:
+            hidden_name, attr = mapped
+            transforms.setdefault(hidden_name, {})[(attr, fc.array_index)] = fc
+            continue
+        pole_mapped = pole_from_extra.get((bone, rest))
+        if pole_mapped is not None:
+            solve_name, con_name = pole_mapped
+            extras.append((solve_name, f'.constraints["{_escape(con_name)}"].pole_angle', fc))
+            pole_keyed_bones.add(solve_name)
+            continue
+        extras.append((bone, rest, fc))
 
     def keyed(name):
         curves = transforms.get(name, {})
         if frame is None:
-            return bool(curves)
-        return any(abs(k.co.x - frame) < 1e-3 for fc in curves.values() for k in fc.keyframe_points)
+            return bool(curves) or name in pole_keyed_bones
+        if any(abs(k.co.x - frame) < 1e-3 for fc in curves.values() for k in fc.keyframe_points):
+            return True
+        if name in pole_keyed_bones:
+            return any(
+                b == name and any(abs(k.co.x - frame) < 1e-3 for k in fc.keyframe_points)
+                for b, _r, fc in extras
+            )
+        return False
 
     if in_place is not None:
-        pairs = {name: name for name in in_place if name in bones and keyed(name)}
+        expanded = list(in_place)
+        for name in list(expanded):
+            for child in owner_children.get(name, ()):
+                if child not in expanded:
+                    expanded.append(child)
+        pairs = {name: name for name in expanded if name in bones and keyed(name)}
     else:
         mapping = control_mirror_map(obj, action)
         pairs = {}
@@ -539,6 +597,31 @@ def mirror_action_lr(context, obj, action, *, in_place=None, frame=None, include
             except ValueError:
                 continue  # Nothing to receive it on the other side.
             moved_extras.append((bone, target, rest, fc))
+    def _target_channel(target, path):
+        stored = stored_to_extra.get((target, path))
+        if stored is not None:
+            owner_name, prop_rest, _prop = stored
+            return f'pose.bones["{_escape(owner_name)}"]{prop_rest}', owner_name, True
+        if target in stored_bones:
+            return None, None, True
+        return f'pose.bones["{_escape(target)}"].{path}', target, False
+
+    def _target_pole(target, con_name):
+        stored = pole_to_extra.get((target, con_name))
+        if stored is not None:
+            pole_name, prop_rest, prop = stored
+            return f'pose.bones["{_escape(pole_name)}"]{prop_rest}', pole_name, True, (pole_name, prop)
+        return f'pose.bones["{_escape(target)}"].constraints["{_escape(con_name)}"].pole_angle', target, False, None
+
+    def _source_pole_value(source, con):
+        stored = pole_to_extra.get((source, con.name))
+        if stored is not None:
+            pole_name, _rest, prop = stored
+            value = bones[pole_name].get(prop)
+            if isinstance(value, (int, float)):
+                return float(value)
+        return con.pole_angle
+
     # A keyed pole whose counterpart is unkeyed is replaced by the
     # counterpart's mirrored constant.
     keyed_poles = {(bone, name) for bone, _t, name, _o, _fc in pole_plans}
@@ -549,8 +632,9 @@ def mirror_action_lr(context, obj, action, *, in_place=None, frame=None, include
                 continue
             offset = _pole_offset(obj, source, target, con.name, reflection)
             if offset is not None:
-                static_poles.append((target, con.name, offset - con.pole_angle))
+                static_poles.append((target, con.name, offset - _source_pole_value(source, con)))
 
+    wrote_stored = False
     if frame is None:
         pole_data = [(target, name, offset, _read_curve(fc))
                      for _bone, target, name, offset, fc in pole_plans]
@@ -564,14 +648,21 @@ def mirror_action_lr(context, obj, action, *, in_place=None, frame=None, include
         for source, target, remap, data, sampled in plans:
             if remap is not None:
                 for (path, index), output in remap.items():
-                    data_path = f'pose.bones["{_escape(target)}"].{path}'
+                    data_path, group, is_stored = _target_channel(target, path)
+                    if data_path is None:
+                        continue
                     if isinstance(output, (int, float)):
                         # A source channel left unkeyed replaces a keyed one
                         # with its constant.
-                        _key_extra(action, obj, data_path, index, start, output, target)
+                        fc = _key_extra(action, obj, data_path, index, start, output, group)
+                        if is_stored and fc is not None:
+                            fc.hide = True
                     else:
                         curve, scale, offset = output
-                        _write_curve(action, data_path, index, target, curve, scale, offset)
+                        fc = _write_curve(action, data_path, index, group, curve, scale, offset)
+                        if is_stored:
+                            fc.hide = True
+                    wrote_stored = wrote_stored or is_stored
                 continue
             interpolation, flags = sampled
             previous = None
@@ -580,10 +671,16 @@ def mirror_action_lr(context, obj, action, *, in_place=None, frame=None, include
                 previous = _basis_channels(basis, bones[target].rotation_mode, previous, w)
                 rows.append((f, previous))
             for path in rows[0][1]:
+                data_path, group, is_stored = _target_channel(target, path)
+                if data_path is None:
+                    continue
                 for index in range(len(rows[0][1][path])):
+                    curve_flags = dict(flags)
+                    if is_stored:
+                        curve_flags['hide'] = True
                     curve = {
-                        'count': len(rows), 'extrapolation': 'CONSTANT', 'group': target, 'cycles': [],
-                        'flags': flags,
+                        'count': len(rows), 'extrapolation': 'CONSTANT', 'group': group, 'cycles': [],
+                        'flags': curve_flags,
                         'co': [v for f, values in rows for v in (f, values[path][index])],
                         'interpolation': [_INTERPOLATION.get(interpolation.get(f, 'BEZIER'), 2) for f, _v in rows],
                         'easing': [0] * len(rows), 'type': [0] * len(rows),
@@ -591,20 +688,33 @@ def mirror_action_lr(context, obj, action, *, in_place=None, frame=None, include
                     }
                     curve['handle_left'] = curve['handle_right'] = curve['co']
                     curve['handle_left_type'] = curve['handle_right_type'] = [_HANDLE_TYPES['AUTO_CLAMPED']] * len(rows)
-                    _write_curve(action, f'pose.bones["{_escape(target)}"].{path}', index, target, curve)
+                    _write_curve(action, data_path, index, group, curve)
+                wrote_stored = wrote_stored or is_stored
         for target, name, offset, curve in pole_data:
-            _write_curve(action, f'pose.bones["{_escape(target)}"].constraints["{_escape(name)}"].pole_angle',
-                         0, curve['group'] or target, curve, -1.0, offset)
+            ys = curve['co'][1::2]
+            if ys:
+                mid = 0.5 * (min(ys) + max(ys))
+                offset = math.remainder(offset - mid, math.tau) + mid
+            data_path, group, is_stored, _pole_ref = _target_pole(target, name)
+            fc = _write_curve(action, data_path, 0, group if is_stored else (curve['group'] or group), curve, -1.0, offset)
+            if is_stored:
+                fc.hide = True
+                wrote_stored = True
         for target, rest, index, curve in extra_data:
             _write_curve(action, f'pose.bones["{_escape(target)}"]{rest}', index, curve['group'] or target, curve)
         for target, name, value in static_poles:
-            _key_extra(action, obj, f'pose.bones["{_escape(target)}"].constraints["{_escape(name)}"].pole_angle',
-                       0, start, value, target)
+            value = math.remainder(value, math.tau)
+            data_path, group, is_stored, _pole_ref = _target_pole(target, name)
+            fc = _key_extra(action, obj, data_path, 0, start, value, group)
+            if is_stored and fc is not None:
+                fc.hide = True
+                wrote_stored = True
     else:
         # Read every value on this frame before writing any of them.
         keyed_here = {(bone, rest): fc for bone, rest, fc in extras
                       if any(abs(k.co.x - frame) < 1e-3 for k in fc.keyframe_points)}
         writes = []
+        stored_pole_sets = []
         for source, target in pairs.items():
             for con in bones[source].constraints:
                 offset = _pole_offset(obj, source, target, con.name, reflection)
@@ -614,31 +724,61 @@ def mirror_action_lr(context, obj, action, *, in_place=None, frame=None, include
                 if (source, rest) not in keyed_here and (target, rest) not in keyed_here:
                     continue
                 fc = next((fc for bone, r, fc in extras if bone == source and r == rest), None)
-                value = fc.evaluate(frame) if fc is not None else con.pole_angle
-                writes.append((f'pose.bones["{_escape(target)}"]{rest}', 0, offset - value, target))
+                value = fc.evaluate(frame) if fc is not None else _source_pole_value(source, con)
+                mirrored_angle = math.remainder(offset - value, math.tau)
+                data_path, group, is_stored, pole_ref = _target_pole(target, con.name)
+                writes.append((data_path, 0, mirrored_angle, group, is_stored))
+                if pole_ref is not None:
+                    stored_pole_sets.append((pole_ref[0], pole_ref[1], mirrored_angle))
         for bone, target, rest, fc in moved_extras:
             if (bone, rest) in keyed_here:
                 writes.append((f'pose.bones["{_escape(target)}"]{rest}', fc.array_index,
-                               fc.evaluate(frame), target))
+                               fc.evaluate(frame), target, False))
         for source, target, _remap, samples, (interpolation, _flags) in plans:
             values = _basis_channels(samples[0][1], bones[target].rotation_mode, w=samples[0][2])
-            _key_channels(action, target, values, frame, interpolation.get(round(frame, 4)))
-            _set_channels(bones[target], values)
-        for path, index, value, group in writes:
-            _key_extra(action, obj, path, index, frame, value, group)
+            if target in stored_bones:
+                for path, channel in values.items():
+                    stored = stored_to_extra.get((target, path))
+                    if stored is None:
+                        continue
+                    owner_name, prop_rest, prop = stored
+                    data_path = f'pose.bones["{_escape(owner_name)}"]{prop_rest}'
+                    bones[owner_name][prop] = [float(v) for v in channel]
+                    for index, value in enumerate(channel):
+                        fc = _key_extra(action, obj, data_path, index, frame, value, owner_name,
+                                        interpolation=interpolation.get(round(frame, 4)))
+                        if fc is not None:
+                            fc.hide = True
+                    wrote_stored = True
+            else:
+                _key_channels(action, target, values, frame, interpolation.get(round(frame, 4)))
+                _set_channels(bones[target], values)
+        for path, index, value, group, is_stored in writes:
+            fc = _key_extra(action, obj, path, index, frame, value, group)
+            if is_stored and fc is not None:
+                fc.hide = True
+                wrote_stored = True
+        for pole_name, prop, value in stored_pole_sets:
+            bones[pole_name][prop] = float(value)
+            wrote_stored = True
+    if wrote_stored:
+        obj.update_tag(refresh={'OBJECT'})
     return len(pairs)
 
 
-def _key_extra(action, obj, path, index, frame, value, group):
+def _key_extra(action, obj, path, index, frame, value, group, interpolation=None):
     from ..anim.fcurve_compat import find_fcurve, new_fcurve
     try:
         obj.path_resolve(path)
     except ValueError:
-        return
+        return None
     fc = find_fcurve(action, path, index=index)
     if fc is None:
         fc = new_fcurve(action, path, index=index, action_group=group)
-    fc.keyframe_points.insert(frame, value)
+    key = fc.keyframe_points.insert(frame, value)
+    if interpolation:
+        key.interpolation = interpolation
+    return fc
 
 
 #########################################################################################

@@ -30,13 +30,14 @@ for frame in range(1, 31):
     foot.location = (0.03 * math.sin(frame * .7), 0.02 * math.cos(frame * .5), 0)
     foot.keyframe_insert('location', frame=frame)
 assert bpy.ops.sub.create_ik_bones('EXEC_DEFAULT', match_position=True) == {'FINISHED'}
-# Real rigs (scaled/sliding SSBU legs) leave per-frame offsets on the pose bone:
-# the final foot follows BL_SUB_IK_POSE_* (or BL_SUB_IK_PULL_* when stretch is on),
-# changing every frame independently of the IK control.
-pose_foot = arm.pose.bones['BL_SUB_IK_POSE_FootL']
+# Real rigs (scaled/sliding SSBU legs) leave per-frame offsets on the stored pose channel:
+# FootIKL["_IK Pose FootL Location"] drives BL_SUB_IK_POSE_FootL (and BL_SUB_IK_PULL_FootL
+# when stretch is on), changing every frame independently of the IK control's own transform.
+foot_ik = arm.pose.bones['FootIKL']
+pose_prop = '_IK Pose FootL Location'
 for frame in range(1, 31):
-    pose_foot.location = (0.04 * math.sin(frame * .6), 0.03 * math.cos(frame * .45), 0.02 * math.sin(frame * .3))
-    pose_foot.keyframe_insert('location', frame=frame)
+    foot_ik[pose_prop] = [0.04 * math.sin(frame * .6), 0.03 * math.cos(frame * .45), 0.02 * math.sin(frame * .3)]
+    foot_ik.keyframe_insert(f'["{pose_prop}"]', frame=frame)
 
 
 def world(name, frame):
