@@ -104,8 +104,10 @@ class PoseKeyWriter:
         channel['frames'].append(float(frame))
         channel['values'].append(float(value))
 
-    def stash_vector(self, data_path, frame, values, group=''):
+    def stash_vector(self, data_path, frame, values, group='', quaternion=False):
         values = tuple(values)
+        if quaternion:
+            self._quaternion_paths.add(data_path)
         vector = self._vectors.get(data_path)
         if vector is None:
             if any((data_path, index) in self._channels for index in range(len(values))):
