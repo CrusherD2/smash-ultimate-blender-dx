@@ -12,6 +12,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 
 ## Unreleased
 
+- Retargeting workflow redesign: a six-step panel (Groundwork, Line Up, Map Bones, Bind, Check the Motion, Bake) with a collapsible Guided Mode, motion browsing, adjustment-pose tools, improved mapping controls and pose/foot/toe matching, front-orthographic Line Up framing, the SmashIK preset applied after creating arm and leg IK controls, binding from edited mappings (name matching off by default), and stale retarget constraints on unmapped IK-driven bones removed on full rebind.
 - Swing Data panel redesign: two-column chain/bone lists with Bone, Chain, Collisions and Presets tabs, collision shape icons on chain and bone rows, one Collision Shapes panel (All view plus per-type filters) with an in-panel add form, "Collide with" buttons for the active swing bone or its chain, Select Active Bone, and Follow Viewport Selection. Import/Export swing.prc moved to the top of Ultimate Swing Data; the sidebar Swing panel keeps Live Swing Physics, Transfer Collisions, and Add Null Swing Bones.
 - Swing Auto-Detect (161s to 0.4s) and swing.prc import (24s to 0.7s) batch their ParamLabels.csv writes.
 - Retargeting ignores constraints without a target when finding the retarget source armature.
