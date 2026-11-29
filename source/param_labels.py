@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import csv
 import os
+import re
 import shutil
 import tempfile
 import urllib.request
@@ -79,6 +80,72 @@ def _looks_like_hash40(value: object) -> bool:
     if len(value) != 12:
         return False
     return value.startswith("0x") and all(c in "0123456789abcdefABCDEF" for c in value[2:])
+
+
+# pyprc's loader panics on any line that isn't ``0x<hex>,<label>`` (a blank
+# line is enough), and the panic poisons its label lock until Blender restarts.
+_VALID_LINE = re.compile(rb"0x[0-9a-fA-F]{1,16},")
+_UTF8_BOM = b"\xef\xbb\xbf"
+_repaired: dict[Path, tuple[int, int]] = {}
+
+
+def _is_valid_line(line: bytes) -> bool:
+    if not _VALID_LINE.match(line):
+        return False
+    try:
+        line.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def repair_labels_file(path: str | os.PathLike) -> int:
+    """Drop lines pyprc can't parse, keeping a ``.bak`` of the original.
+
+    Returns how many lines were removed.
+    """
+    path = Path(path)
+    stat_key = _stat_key(path)
+    if stat_key is None or _repaired.get(path) == stat_key:
+        return 0
+    data = path.read_bytes()
+    body = data[len(_UTF8_BOM):] if data.startswith(_UTF8_BOM) else data
+    lines = body.split(b"\n")
+    ends_with_newline = lines[-1] == b""
+    if ends_with_newline:
+        lines.pop()
+    kept = [line for line in lines if _is_valid_line(line.rstrip(b"\r"))]
+    removed = len(lines) - len(kept)
+    if removed or body is not data:
+        shutil.copyfile(path, path.with_name(path.name + ".bak"))
+        tail = b"\n" if ends_with_newline and kept else b""
+        _atomic_write_bytes(path, b"\n".join(kept) + tail)
+    stat_key = _stat_key(path)
+    if stat_key is not None:
+        _repaired[path] = stat_key
+    return removed
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    fd, tmp_name = tempfile.mkstemp(prefix="ParamLabels_", suffix=".csv", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.remove(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _needs_leading_newline(path: Path) -> bool:
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    with open(path, "rb") as handle:
+        handle.seek(-1, os.SEEK_END)
+        return handle.read(1) not in (b"\n", b"\r")
 
 
 def _read_hash_set(path: Path) -> set[str]:
@@ -149,15 +216,14 @@ def _append_entries(path: Path, entries: list[tuple[str, str]]) -> tuple[int, in
     existing = _existing_hashes(path)
     new_entries = []
     for hash_hex, label in entries:
+        # A line break inside a label would split it into lines pyprc rejects.
+        if "\n" in label or "\r" in label:
+            continue
         if hash_hex not in existing:
             new_entries.append((hash_hex, label))
             existing.add(hash_hex)
     if new_entries:
-        needs_newline = path.is_file() and path.stat().st_size > 0
-        if needs_newline:
-            with open(path, "rb") as handle:
-                handle.seek(-1, os.SEEK_END)
-                needs_newline = handle.read(1) not in (b"\n", b"\r")
+        needs_newline = _needs_leading_newline(path)
         with open(path, "a", encoding="utf-8", newline="") as handle:
             if needs_newline:
                 handle.write("\n")
@@ -227,12 +293,17 @@ def _merge_extra_labels(src: Path, dest: Path) -> int:
             if not row:
                 continue
             hash_hex = row[0].strip()
-            if hash_hex and hash_hex not in dest_hashes:
+            if len(row) < 2 or not _is_valid_line(f"{hash_hex},".encode("utf-8")):
+                continue
+            if hash_hex not in dest_hashes:
                 extras.append(row)
                 dest_hashes.add(hash_hex)
     if not extras:
         return 0
+    needs_newline = _needs_leading_newline(dest)
     with open(dest, "a", encoding="utf-8", newline="") as handle:
+        if needs_newline:
+            handle.write("\n")
         writer = csv.writer(handle)
         writer.writerows(extras)
     return len(extras)
@@ -273,12 +344,36 @@ def ensure_param_labels() -> Path:
     return dest
 
 
-def load_param_labels() -> Path:
-    """Ensure the user labels file exists and load it into pyprc."""
+def load_labels_file(path: str | os.PathLike) -> None:
+    """Repair ``path`` if needed and load it into pyprc.
+
+    pyprc reports bad input as a Rust panic, which derives from BaseException
+    and slips past ``except Exception``; it is re-raised here as RuntimeError.
+    """
     from ..dependencies import pyprc
 
+    try:
+        removed = repair_labels_file(path)
+        if removed:
+            print(f"Removed {removed} malformed line(s) from {path} (original kept as .bak)")
+    except OSError as exc:
+        print(f"Warning: Could not check {path} for malformed lines: {exc}")
+    try:
+        pyprc.hash.load_labels(str(path))
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as exc:
+        if "PoisonError" in str(exc):
+            raise RuntimeError(
+                "pyprc's label table is locked by an earlier failed load; restart Blender"
+            ) from None
+        raise RuntimeError(f"pyprc could not load {path}: {exc}") from None
+
+
+def load_param_labels() -> Path:
+    """Ensure the user labels file exists and load it into pyprc."""
     path = ensure_param_labels()
-    pyprc.hash.load_labels(str(path))
+    load_labels_file(path)
     return path
 
 

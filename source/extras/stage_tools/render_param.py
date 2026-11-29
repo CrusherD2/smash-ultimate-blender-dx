@@ -26,11 +26,11 @@ def _pyprc():
 
 def _load_labels():
     """ParamLabels names for the table, without the download ensure_param_labels may do."""
-    from ...param_labels import bundled_labels_path, labels_path
+    from ...param_labels import bundled_labels_path, labels_path, load_labels_file
     for path in (labels_path(), bundled_labels_path()):
         try:
             if Path(path).is_file():
-                _pyprc().hash.load_labels(str(path))
+                load_labels_file(path)
                 return
         except Exception:
             continue
