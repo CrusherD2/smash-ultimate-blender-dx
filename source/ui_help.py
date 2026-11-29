@@ -11,6 +11,8 @@ RETIRED_PANEL_IDS = (
     'ULTIMATE_PT_retarget_root', 'ULTIMATE_PT_expy_retarget',
     'ULTIMATE_PT_BindPanel', 'ULTIMATE_PT_BindSettings',
     'SUB_PT_ultimate_exo_skel',
+    'ULTIMATE_PT_ActionsBinding', 'ULTIMATE_PT_ActionsConversion',
+    'ULTIMATE_PT_ActionsAnimation',
 )
 
 
@@ -69,7 +71,8 @@ def panel_doc_path(panel):
         anchor = 'materials'
     elif '.skel' in module:
         anchor = 'helper-bones-bl_'
-    elif '.exo' in module or 'model_tools' in name or 'attribute_renamer' in module:
+    elif ('.exo' in module or 'model_tools' in name or 'attribute_renamer' in module
+          or 'vis_mesh_bake' in module):
         anchor = 'model-tools'
     elif '.model' in module:
         anchor = 'model-folders-and-export-settings'

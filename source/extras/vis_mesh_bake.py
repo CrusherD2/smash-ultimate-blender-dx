@@ -267,6 +267,10 @@ class SUB_PT_vis_mesh_bake(bpy.types.Panel):
     bl_parent_id = 'SUB_PT_model_tools'
     bl_options = {'DEFAULT_CLOSED'}
 
+    def draw_header_preset(self, context):
+        from ..ui_help import draw_panel_help
+        draw_panel_help(self.layout, self)
+
     def draw(self, context):
         settings = context.scene.sub_vis_mesh_bake
         layout = self.layout
