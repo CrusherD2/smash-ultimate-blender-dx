@@ -67,5 +67,47 @@ class AppendEntriesTest(unittest.TestCase):
         self.assertEqual([p.name for p in self.path.parent.iterdir()], ['ParamLabels.csv'])
 
 
+class RepairLabelsFileTest(unittest.TestCase):
+    """pyprc panics (and poisons its label lock) on lines it can't parse."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.path = Path(self.folder.name) / 'ParamLabels.csv'
+        param_labels._repaired.clear()
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_blank_and_malformed_lines_are_dropped_and_backed_up(self):
+        original = (
+            b'0x0000000000,\r\n0x02302d482a,-1\r\n0xad8697b0e,custom_leg\n\r\n'
+            b'   \nnothex,foo\n0xZZ,bad\n0x172da065a9,mirror_bones'
+        )
+        self.path.write_bytes(original)
+        self.assertEqual(param_labels.repair_labels_file(self.path), 4)
+        self.assertEqual(
+            self.path.read_bytes(),
+            b'0x0000000000,\r\n0x02302d482a,-1\r\n0xad8697b0e,custom_leg\n0x172da065a9,mirror_bones',
+        )
+        self.assertEqual(self.path.with_name('ParamLabels.csv.bak').read_bytes(), original)
+
+    def test_clean_file_is_left_alone(self):
+        self.path.write_bytes(b'0x02302d482a,-1\r\n0x2990E599D,kx\r\n')
+        self.assertEqual(param_labels.repair_labels_file(self.path), 0)
+        self.assertEqual(self.path.read_bytes(), b'0x02302d482a,-1\r\n0x2990E599D,kx\r\n')
+        self.assertFalse(self.path.with_name('ParamLabels.csv.bak').exists())
+
+    def test_utf8_bom_is_stripped(self):
+        self.path.write_bytes(b'\xef\xbb\xbf0x02302d482a,-1\n')
+        param_labels.repair_labels_file(self.path)
+        self.assertEqual(self.path.read_bytes(), b'0x02302d482a,-1\n')
+
+    def test_append_after_unterminated_line_stays_valid(self):
+        self.path.write_bytes(b'0x02302d482a,-1')
+        param_labels._append_entries(self.path, [(fake_hash(1), 'a'), (fake_hash(2), 'bad\nlabel')])
+        self.assertEqual(param_labels.repair_labels_file(self.path), 0)
+        self.assertEqual(self.path.read_bytes(), f'0x02302d482a,-1\n{fake_hash(1)},a\r\n'.encode())
+
+
 if __name__ == '__main__':
     unittest.main()
