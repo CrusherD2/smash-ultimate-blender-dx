@@ -27,7 +27,7 @@ The preview uses the PRC's collision data and explicit preview wind. The
 Studio solver reports unsupported alternate modes and skips supported chains or
 colliders whose referenced bones are missing.
 
-The headless Blender lifecycle test is `tests/test_live_swing_physics_blender.py`.
+The headless Blender lifecycle test is `tests/swing/test_live_swing_physics_blender.py`.
 Set `SUB_SWING_TEST_FIGHTER` to a local fighter folder with a matching c00 model,
 `a00wait1.nuanmb`, motion list, Swing PRC, and Swing Blend PRC to run
-`tests/test_live_swing_physics_corpus_blender.py`.
+`tests/swing/test_live_swing_physics_corpus_blender.py`.

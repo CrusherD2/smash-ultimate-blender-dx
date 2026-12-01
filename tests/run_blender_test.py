@@ -24,6 +24,9 @@ def run(blender, test):
             path = Path(folder)/name.lower()
             path.mkdir()
             environment['BLENDER_USER_' + name] = str(path)
+        helpers = str(Path(__file__).resolve().parent / 'helpers')
+        existing_pypath = environment.get('PYTHONPATH', '')
+        environment['PYTHONPATH'] = f'{helpers}{os.pathsep}{existing_pypath}' if existing_pypath else helpers
         return subprocess.run([
             blender, '--background', '--factory-startup', '--python-exit-code', '1',
             '--python', str(test.resolve()),
@@ -50,7 +53,11 @@ def main():
         print(result.stderr, end='', file=sys.stderr)
         return result.returncode
 
-    tests = args.tests or sorted(Path(__file__).parent.glob('test_*_blender.py'))
+    tests_root = Path(__file__).parent
+    tests = args.tests or sorted(
+        p for p in tests_root.rglob('test_*_blender.py')
+        if not any(part in ('benchmarks', 'tools', 'helpers') for part in p.relative_to(tests_root).parts)
+    )
     failed = []
     for test in tests:
         started = time.perf_counter()

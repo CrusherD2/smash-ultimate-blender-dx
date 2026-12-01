@@ -13,11 +13,11 @@ the placed bases with Blender's own `convert_local_to_pose`, which reproduces
 the IK-muted evaluation bit for bit, and declines (falling back to evaluating)
 for transformed objects, live constraints and unmodelled inheritance.
 `SUB_IK_CAPTURE_VERIFY=1` evaluates anyway and counts mismatches; see
-`tests/test_native_ik_capture_blender.py`.
+`tests/rig/test_native_ik_capture_blender.py`.
 
 The Windows x64 library is bundled at `native/bin/sub_ik_match_native.dll`.
 It is enabled by default where it is supported, on the corpus evidence in
-`docs/benchmarks/native-default-2026-09-13.md`. Selection covers Blender 4.5 and 5.2,
+`docs/dev/native-ik-adoption.md`. Selection covers Blender 4.5 and 5.2,
 independent generated two-bone chains with spherical joints, one position goal and a
 pole target.
 Existing dependency checks must pass before selecting it. Custom solver
@@ -86,11 +86,11 @@ cargo build --offline --locked --manifest-path native/ik_match/Cargo.toml --rele
 
 ```powershell
 $env:PYTHONIOENCODING='utf-8'
-python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/test_native_ik_backend_blender.py
+python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/rig/test_native_ik_backend_blender.py
 $env:SUB_NATIVE_CASES='10000'
-python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/test_native_ik_synthetic_blender.py
+python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/rig/test_native_ik_synthetic_blender.py
 $env:SUB_MATCH_RUNS='3'
-python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/benchmark_native_ik_match_blender.py
+python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/benchmarks/benchmark_native_ik_match_blender.py
 ```
 
 The synthetic suite creates its own rig. The real-rig tests need the local
@@ -116,14 +116,14 @@ The singular regression suite records native mismatches and asserts that the
 verified scheduler returns exact Blender matrices:
 
 ```powershell
-python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/test_native_ik_singular_blender.py
+python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/rig/test_native_ik_singular_blender.py
 ```
 
 The unrestricted kernel diagnostic is separate:
 
 ```powershell
 $env:SUB_NATIVE_FULL_SEARCH='1'
-python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/test_native_ik_probe_blender.py
+python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/rig/test_native_ik_probe_blender.py
 ```
 
 It exports all candidate problems and records kernel timings under
@@ -148,4 +148,4 @@ the source in `LICENSES/`. The Python diagnostic inverse reference carries the
 same upstream attribution. The compact golden fixture contains captured
 numeric matrices from Blender 5.2.1; it requires no model assets at test time.
 
-See `docs/benchmarks/position-ik-rust-round2-2026-09-12.md` for measured results.
+See `docs/dev/native-ik-adoption.md` for measured results.

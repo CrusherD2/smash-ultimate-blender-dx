@@ -20,12 +20,12 @@ from itertools import chain
 
 from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
-    from .skel.helper_bone_data import SubHelperBoneData, AimConstraint, OrientConstraint
-    from ..blender_property_extensions import SubSceneProperties
+    from .helper_bone_data import SubHelperBoneData, AimConstraint, OrientConstraint
+    from ..core.blender_property_extensions import SubSceneProperties
 
 from ...dependencies import ssbh_data_py
 from ...dependencies import pyprc
-from ..param_labels import add_hash_label, batch_add_hash_labels
+from ..core.param_labels import add_hash_label, batch_add_hash_labels
 from . import flip_prc
 from .material import material_inputs
 
@@ -130,7 +130,7 @@ class SUB_PT_export_model(Panel):
         layout.row().operator('sub.model_exporter', icon='EXPORT', text='Export Model Files to a Folder')
 
     def draw_header_preset(self, context):
-        from ..ui_help import draw_panel_help
+        from ..core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
     
 def vanilla_reference_sibling(filepath, target):
@@ -235,7 +235,7 @@ class SUB_OP_vanilla_nusktb_selector(Operator, ImportHelper):
         options={'HIDDEN'}
     )
     def invoke(self, context, event):
-        from ..addon_preferences import get_addon_preferences
+        from ..core.addon_preferences import get_addon_preferences
         prefs = get_addon_preferences(context)
         selected = context.scene.sub_scene_properties.vanilla_nusktb
         sibling = context.scene.sub_scene_properties.vanilla_update_prc
@@ -388,7 +388,7 @@ class SUB_OP_model_exporter(Operator):
 
     # Initially set the filename field to be nothing
     def invoke(self, context, _event):
-        from ..addon_preferences import model_export_folder
+        from ..core.addon_preferences import model_export_folder
         configured = model_export_folder(context.scene.sub_scene_properties.model_export_arma, context)
         if configured:
             self.directory = os.path.join(configured, '')
@@ -566,8 +566,8 @@ def weights_to_parent_bones(ssbh_mesh_data: ssbh_data_py.mesh_data.MeshData, ssb
         mesh_object.bone_influences.clear()
             
 
-from ..export_progress import export_progress
-from ..progress import update_current as update_progress, within as progress_within
+from ..core.export_progress import export_progress
+from ..core.progress import update_current as update_progress, within as progress_within
 
 
 @export_progress
@@ -1953,7 +1953,7 @@ def write_flip_prc(operator, context, folder: Path, ssbh_skel_data, arma) -> Non
             vanilla_names = {bone.name for bone in ssbh_data_py.skel_data.read_skel(ssp.vanilla_nusktb).bones}
         except Exception:
             vanilla_names = None
-    from ..extras.anim_flip import is_standard_smash_bone
+    from ..anim.tools.anim_flip import is_standard_smash_bone
     new_names = flip_prc.new_bone_names([bone.name for bone in ssbh_skel_data.bones], vanilla_names,
                                         is_standard_smash_bone)
     meshes = [child for child in arma.children if child.type == 'MESH']

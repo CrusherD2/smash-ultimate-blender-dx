@@ -3,7 +3,7 @@ import json
 
 import bpy
 
-from ..blender_compat import assign_action, playable_action_slot
+from ..core.blender_compat import assign_action, playable_action_slot
 from .fcurve_compat import get_all_action_fcurves, new_fcurve
 
 BASE = 'SUB Material and Visibility Base'

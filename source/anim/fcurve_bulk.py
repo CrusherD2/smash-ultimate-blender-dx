@@ -217,7 +217,7 @@ class PoseKeyWriter:
         per frame relied on it -- baking onto a rig with no action yet has to
         keep working.
         """
-        from ..blender_compat import assign_action
+        from ..core.blender_compat import assign_action
 
         if self.id_data.animation_data is None:
             self.id_data.animation_data_create()

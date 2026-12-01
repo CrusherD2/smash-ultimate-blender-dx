@@ -11,7 +11,7 @@ must be guaranteed rather than measured. Add-on Preferences also has a
 **Use Native IK Accelerator** toggle for anyone who doesn't set environment
 variables; unticking it behaves like `SUB_NATIVE_IK=0`, but an explicitly set
 `SUB_NATIVE_IK` always takes precedence over the preference. See
-[the adoption evidence](../docs/benchmarks/native-default-2026-09-13.md). Its
+[the adoption evidence](../docs/dev/native-ik-adoption.md). Its
 build and validation are separate from the viewport renderer described below.
 
 Blender's Python GPU overlay cannot match SSBH Editor. This crate wraps

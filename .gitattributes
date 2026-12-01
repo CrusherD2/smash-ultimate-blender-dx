@@ -1,0 +1,8 @@
+# Exclude dev-only files from GitHub branch/tag ZIP archives and auto-updater downloads.
+/.github export-ignore
+/.gitignore export-ignore
+/.gitattributes export-ignore
+/pyproject.toml export-ignore
+/tests export-ignore
+/docs/dev export-ignore
+/docs/readme export-ignore

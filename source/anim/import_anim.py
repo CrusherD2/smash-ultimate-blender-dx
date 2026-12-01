@@ -16,10 +16,10 @@ from bpy_extras.io_utils import ImportHelper
 from bpy.props import CollectionProperty, IntProperty, StringProperty, BoolProperty, FloatProperty, EnumProperty
 from bpy.types import Operator, Panel, Menu
 from mathutils import Matrix, Quaternion, Vector
-from ..import_paths import walk_import_folders
+from ..core.import_paths import walk_import_folders
 from ..model.import_model import get_blender_transform
-from ..blender_compat import assign_action, draw_progress, ensure_action_slot
-from ..addon_preferences import format_animation_name_on_import
+from ..core.blender_compat import assign_action, draw_progress, ensure_action_slot
+from ..core.addon_preferences import format_animation_name_on_import
 from .fcurve_compat import (
     collapse_material_groups, find_fcurve, new_fcurve, style_material_fcurve, style_visibility_fcurve,
 )
@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from .anim_data import SUB_PG_sub_anim_data, SUB_PG_mat_track, SUB_PG_mat_track_property
     from bpy.types import ShaderNodeGroup, Material
     from ..model.material.sub_matl_data import SUB_PG_sub_matl_data
-    from ..blender_property_extensions import SubSceneProperties
+    from ..core.blender_property_extensions import SubSceneProperties
 
 ANIM_FOLDER_KEY = "sub_anim_import_folder"
 _last_anim_sync_ptr = 0
@@ -231,13 +231,13 @@ def import_animation_file(
         # frame-change event. Make the native Smash model consume that pose on
         # its very next draw instead of waiting for playback to start.
         try:
-            from ..extras.smash_viewport import invalidate_animation_state
+            from ..viewport.smash_viewport import invalidate_animation_state
             invalidate_animation_state()
         except Exception:
             pass
 
     from contextlib import nullcontext
-    from ..extras import data_layers
+    from .layers import data_layers
     from . import throw_preview
     ssp = getattr(context.scene, 'sub_scene_properties', None)
     layer_target = getattr(ssp, 'anim_import_layer_target', 'BASE')
@@ -267,7 +267,7 @@ def _import_animation_file(context, operator, obj, filepath, include_transform,
         refresh_smash_viewport()
         return True
 
-    from ..extras import create_animation_rig as rig
+    from ..rig import create_animation_rig as rig
     context.view_layer.update()
     evaluated = obj.evaluated_get(context.evaluated_depsgraph_get())
     active_limbs = [kind for kind in ('ARMS', 'LEGS')
@@ -303,7 +303,9 @@ def _import_animation_file(context, operator, obj, filepath, include_transform,
 
 def _refresh_imported_ik(context, obj, active_limbs, *, preserve_controls=False, already_matched=False):
     """Match new FK motion for enabled limbs without overwriting raw IK edits."""
-    from ..extras import create_animation_rig as rig, ik_channels, anim_layers_compat, ik_floor_contact
+    from ..rig import create_animation_rig as rig
+    from ..rig.ik import ik_channels, ik_floor_contact
+    from .layers import anim_layers_compat
     from .fcurve_compat import get_fcurves_for_assigned_slot
 
     paths = {fc.data_path for fc in get_fcurves_for_assigned_slot(obj)} if preserve_controls else set()
@@ -358,7 +360,7 @@ def import_animation_paths(context, operator, filepaths, succeeded=None):
     imported = 0
     failed = 0
     context.scene.tool_settings.use_keyframe_insert_auto = False
-    from ..progress import Progress
+    from ..core.progress import Progress
     progress = Progress(context, total=len(paths), label='Importing animations', cancellable=True)
     progress.__enter__()
     try:
@@ -611,7 +613,7 @@ class SUB_OP_import_all_animations(bpy.types.Operator):
             if obj.type == 'ARMATURE' and self.old_mode != 'POSE':
                 bpy.ops.object.mode_set(mode='POSE', toggle=False)
             
-            from ..progress import Progress
+            from ..core.progress import Progress
             self._badge = Progress(context, total=max(1, total_animations - start_index),
                                    label='Importing animations', cancellable=True)
             self._badge_start = start_index
@@ -980,7 +982,7 @@ def _import_data_overlay(context, filepath, start_frame):
 
 
 def _refresh_data_overlay(context):
-    from ..extras import smash_viewport
+    from ..viewport import smash_viewport
     context.scene.frame_set(context.scene.frame_current, subframe=context.scene.frame_subframe)
     smash_viewport.invalidate_animation_state()
 
@@ -1093,7 +1095,7 @@ class SUB_PT_import_anim(Panel):
         else:
             row.label(text=f'The selected {obj.type.lower()} is not an armature or a camera.')
         if obj is not None and obj.select_get() and obj.type in {'ARMATURE', 'CAMERA'}:
-            from ..extras import data_layers
+            from .layers import data_layers
             data_layers.draw_layers_section(layout, context, obj, import_target=True)
             
         # Show animations from imported model
@@ -1168,7 +1170,7 @@ class SUB_PT_import_anim(Panel):
                     row.operator(SUB_OP_import_all_animations.bl_idname, text="Import All Animations")
 
     def draw_header_preset(self, context):
-        from ..ui_help import draw_panel_help
+        from ..core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
 
 
@@ -1309,7 +1311,7 @@ class SUB_PT_raw_animations(Panel):
         row.operator('sub.raw_anim_export', icon='EXPORT', text='Export Raw Animation')
 
     def draw_header_preset(self, context):
-        from ..ui_help import draw_panel_help
+        from ..core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
 
 
@@ -1660,7 +1662,7 @@ def _basis_constants(animated) -> dict | None:
 
 def import_model_anim(context, filepath, include_transform_track, include_material_track,
                       include_visibility_track, first_blender_frame, armature_object=None):
-    from ..extras.rig_import_match import import_with_matching
+    from ..rig.rig_import_match import import_with_matching
     return import_with_matching(
         _import_model_anim, context, filepath, include_transform_track,
         include_material_track, include_visibility_track, first_blender_frame,
@@ -2029,7 +2031,7 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
 
     # Assign actions (and slots on Blender 4.4+ / 5.x).
     assign_action(arma.animation_data, bone_action)
-    from ..extras.anim_layers_compat import in_plain_scope
+    from .layers.anim_layers_compat import in_plain_scope
     if in_plain_scope(arma):
         assign_action(arma.data.animation_data, sap_action)
     else:
@@ -2038,13 +2040,13 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
     from .anim_data import mark_sap_sync_known
     mark_sap_sync_known(arma)
     try:
-        from ..extras.eye_rig import ensure_eye_live_preview
+        from ..rig.facial.eye_rig import ensure_eye_live_preview
         ensure_eye_live_preview(scene)
     except Exception:
         pass
     # Solid view: faces must keep armature deform after vis tracks load
     try:
-        from ..extras.smash_viewport import heal_solid_view_deform_after_anim
+        from ..viewport.smash_viewport import heal_solid_view_deform_after_anim
         heal_solid_view_deform_after_anim()
     except Exception:
         pass

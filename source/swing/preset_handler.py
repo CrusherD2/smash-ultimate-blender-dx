@@ -22,7 +22,7 @@ def get_swing_chain_presets_dir():
 def install_presets():
     """Install the bundled presets, keeping any the user has edited."""
     from pathlib import Path
-    from ..preset_sync import sync_presets
+    from ..core.preset_sync import sync_presets
 
     bundled = sorted((Path(__file__).resolve().parent / "presets").glob("*.py"))
     sync_presets([f for f in bundled if not f.name.startswith('default_chain')], Path(get_swing_presets_dir()))

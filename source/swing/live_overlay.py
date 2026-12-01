@@ -59,7 +59,7 @@ def _shape_lines(lines, kind, values):
 
 
 def vertices(shapes):
-    from ..extras.smash_viewport import _Y_UP_TO_Z_UP
+    from ..viewport.smash_viewport import _Y_UP_TO_Z_UP
 
     lines = []
     for kind, *values in shapes:

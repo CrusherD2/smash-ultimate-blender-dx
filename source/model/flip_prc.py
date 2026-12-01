@@ -1,7 +1,7 @@
 """Generate flip.prc entries for the bones, meshes and materials a model adds.
 
 Blender-free and pyprc-free so it can be unit tested in plain Python. The
-mask rule is explained in docs/superpowers/specs/2026-09-26-flip-prc-export-design.md:
+mask rule is explained in docs/dev/flip-prc-export-design.md:
 a bone's rot mask comes from the local axis the left/right mirror reverses on
 it, and its trans mask from the same axis on its parent (translation lives in
 parent space). The mask names the two axes that are not the mirror axis.

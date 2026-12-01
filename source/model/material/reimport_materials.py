@@ -7,7 +7,7 @@ from bpy.props import StringProperty, BoolProperty, EnumProperty
 from ....dependencies import ssbh_data_py
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-    from ...blender_property_extensions import SubSceneProperties
+    from ...core.blender_property_extensions import SubSceneProperties
 
 class SUB_PT_reimport_materials(Panel):
     bl_space_type = 'VIEW_3D'
@@ -62,7 +62,7 @@ class SUB_PT_reimport_materials(Panel):
         row.operator('sub.copy_materials_from_armature', icon='PASTEDOWN', text='Copy Materials')
 
     def draw_header_preset(self, context):
-        from ...ui_help import draw_panel_help
+        from ...core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
 
 class SUB_OP_mat_reimport_directory_selector(Operator):

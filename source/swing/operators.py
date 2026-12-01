@@ -11,9 +11,9 @@ from mathutils import Vector
 # 3rd Party Imports
 from ...dependencies import pyprc
 # Local Project Imports
-from ..extras import create_meshes
-from ..blender_compat import ensure_bone_collection
-from ..param_labels import add_hash_label, batch_add_hash_labels, deferred_hash_labels, load_param_labels
+from ..model.tools import create_meshes
+from ..core.blender_compat import ensure_bone_collection
+from ..core.param_labels import add_hash_label, batch_add_hash_labels, deferred_hash_labels, load_param_labels
 from .sub_swing_data import *
 import os
 import importlib.util
@@ -2775,7 +2775,7 @@ class PrcHash40():
     def __repr__(self):
         return self._prc_param.__repr__()
 
-from ..export_progress import export_progress
+from ..core.export_progress import export_progress
 
 
 def build_swing_prc(armature_data: Armature):

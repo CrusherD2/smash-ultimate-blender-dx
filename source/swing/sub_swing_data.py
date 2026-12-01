@@ -10,7 +10,7 @@ from math import(
     radians,)
 # 3rd Party Imports
 # Local Project Imports
-from ..extras import create_meshes
+from ..model.tools import create_meshes
 
 def get_unique_name_for_entry_in_collection_property(entry, collection) -> str:
     other_names: set[str] = {e.name for e in collection if e.as_pointer() != entry.as_pointer()}
@@ -45,7 +45,7 @@ def swing_bone_chain_name_update(self, context):
     if not is_entry_name_unique_in_collection_property(self, sub_swing_data.swing_bone_chains):
         self.name = get_unique_name_for_entry_in_collection_property(self, sub_swing_data.swing_bone_chains)
 
-    from ..param_labels import add_hash_label
+    from ..core.param_labels import add_hash_label
     add_hash_label(self.name)
 
 
@@ -77,7 +77,7 @@ def collision_object_name_update(self, context):
             number = int(matches.groups()[1])
             self.name = f'{base_name}{number+1:003d}'
 
-    from ..param_labels import add_hash_label
+    from ..core.param_labels import add_hash_label
     add_hash_label(self.name)
          
 collision_types = (

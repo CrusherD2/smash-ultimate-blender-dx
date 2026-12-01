@@ -240,7 +240,7 @@ def validate(snapshot):
 
 def restore(context,obj,snapshot):
     validate(snapshot)
-    from ..extras.create_animation_rig import _activate_armature,_ensure_widget_object
+    from ..rig.create_animation_rig import _activate_armature, _ensure_widget_object
     _activate_armature(context,obj)
     mode=obj.mode
     bpy.ops.object.mode_set(mode='EDIT')

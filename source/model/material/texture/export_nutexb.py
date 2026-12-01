@@ -14,8 +14,8 @@ from ..create_matl_from_blender_materials import has_sub_matl_data, get_linked_m
 from .default_textures import generated_default_texture_name_value
 from ...export_model import would_trimmed_names_be_unique, trim_name
 
-from ....export_progress import export_progress
-from ....progress import update_current as update_progress
+from ....core.export_progress import export_progress
+from ....core.progress import update_current as update_progress
 
 
 def texture_slots(materials: list[bpy.types.Material]):

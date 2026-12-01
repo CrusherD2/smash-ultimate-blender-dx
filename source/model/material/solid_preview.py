@@ -166,7 +166,7 @@ def _mesh_uv_signature(mesh, check):
     return cached[1]
 
 def _eye_transform(material, arma, scene):
-    from ...extras import eye_rig
+    from ...rig.facial import eye_rig
     if arma is not None:
         ssp = getattr(scene, 'sub_scene_properties', None)
         control = arma.pose.bones.get(eye_rig.EYE_CTRL_BONE)
@@ -415,7 +415,7 @@ def _entry(material, meshes):
     eye = material.sub_matl_data.vectors.get('CustomVector31') is not None and any(
         _texture(material, name)[0] is not None for name in ('Texture1','Texture14'))
     if eye and arma:
-        from ...extras import eye_rig
+        from ...rig.facial import eye_rig
         indices = eye_rig._cv31_indices_for_mat(arma, material)
         if indices is not None:
             track, prop = indices
@@ -437,7 +437,7 @@ def _animation_key(entries, scene):
         key.append((token, action.as_pointer() if action else 0, getattr(slot, 'handle', 0),
                     len(animation.nla_tracks) if animation else 0,
                     len(animation.drivers) if animation else 0))
-    from ...extras import eye_rig
+    from ...rig.facial import eye_rig
     key.append(bool(getattr(getattr(scene, 'sub_scene_properties', None), 'eye_look_live_preview', False)))
     key.extend((entry['arma'].as_pointer(), eye_rig.EYE_CTRL_BONE in entry['arma'].pose.bones,
                 eye_rig._cv31_indices_for_mat(entry['arma'], entry['material']))
@@ -446,7 +446,7 @@ def _animation_key(entries, scene):
 
 
 def _classify(entries, scene):
-    from ...extras import eye_rig
+    from ...rig.facial import eye_rig
     from ...anim.fcurve_compat import get_fcurves_for_assigned_slot
     paths = {}
     def animated(data, path):
@@ -526,7 +526,7 @@ def sync(scene, *, frame_changed=False):
     global _busy, _engaged, _needs_restore, _structure_dirty, _deferred_reindex
     if _busy or bpy.app.is_job_running('RENDER'):
         return
-    from ...extras import eye_rig
+    from ...rig.facial import eye_rig
     if not eye_rig._solid_texture_viewport_open():
         if _engaged or _needs_restore:
             restore(scene)

@@ -7,7 +7,7 @@ import re
 import bpy
 
 from ..anim import motion_list
-from ..extras.anim_layers_compat import viewport_driving_action
+from ..anim.layers.anim_layers_compat import viewport_driving_action
 from .swing_native import SwingPhysicsError
 
 

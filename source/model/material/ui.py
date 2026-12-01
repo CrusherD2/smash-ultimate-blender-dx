@@ -13,7 +13,7 @@ class MaterialPanel(Panel):
     bl_context = "material"
 
     def draw_header_preset(self, context):
-        from ...ui_help import draw_panel_help
+        from ...core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
     
     @classmethod
@@ -309,7 +309,7 @@ class PG_PT_smash_texture_materials(Panel):
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw_header_preset(self, context):
-        from ...ui_help import draw_panel_help
+        from ...core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
     
     @classmethod
@@ -408,7 +408,7 @@ class SUB_OP_visualize_texture_mapping(bpy.types.Operator):
         material = context.material
         
         # Check if this is a Fortnite material
-        from ..material.texture.convert_textures import find_fpv3_material_node, extract_fortnite_textures, visualize_texture_channels
+        from .texture.convert_textures import find_fpv3_material_node, extract_fortnite_textures, visualize_texture_channels
         
         fpv3_node = find_fpv3_material_node(material)
         if not fpv3_node:
