@@ -1118,6 +1118,31 @@ def draw_toolbar_button_context(layout, context, index):
 def draw_button_context(self, context):
     op_props = getattr(context, "button_operator", None)
     prop = getattr(context, "button_prop", None)
+    pointer = getattr(context, "button_pointer", None)
+    ssp = context.scene.sub_scene_properties
+    list_kind = None
+    if op_props is not None:
+        idname = operator_idname(op_props.bl_rna.identifier)
+        if idname == "sub.toggle_animation_import_selection" and not getattr(op_props, "overlay", False):
+            list_kind = SUB_OT_toolbar_import_animation.bl_idname
+    elif getattr(prop, "identifier", "") == "name":
+        for collection, kind in (
+                (context.scene.sub_panel_presets, SUB_OT_toolbar_panel_presets.bl_idname),
+                (ssp.idle_pose_list, SUB_OT_toolbar_apply_idle_pose.bl_idname)):
+            if any(pointer == item for item in collection):
+                list_kind = kind
+                break
+    if list_kind is not None:
+        labels = {
+            SUB_OT_toolbar_import_animation.bl_idname: "Animation List",
+            SUB_OT_toolbar_panel_presets.bl_idname: "Panel Presets",
+            SUB_OT_toolbar_apply_idle_pose.bl_idname: "Idle Pose List",
+        }
+        self.layout.separator()
+        add = self.layout.operator(SUB_OT_toolbar_add.bl_idname,
+                                   text=f"Add {labels[list_kind]} to Smash Toolbar", icon="SOLO_ON")
+        add.idname, add.props = list_kind, "{}"
+        return
     if (op_props is None and getattr(prop, "identifier", "") == "sub_panel_presets_index"
             and getattr(context, "button_pointer", None) == context.scene):
         buttons = _buttons(context) or ()
