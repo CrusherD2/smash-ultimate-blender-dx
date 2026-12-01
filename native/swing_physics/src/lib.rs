@@ -1,4 +1,4 @@
-//! Host interface for the SSBH Studio live swing solver.
+//! Host interface for the native live swing physics solver.
 pub mod swing;
 
 use glam::{Mat4, Vec3};

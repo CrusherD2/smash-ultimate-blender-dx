@@ -1,8 +1,8 @@
-"""Optional Real-ESRGAN upscaling, ported from SSBH Studio's texture upscaler.
+"""Optional Real-ESRGAN upscaling for Ultimate textures.
 
-The model is not bundled. The pinned official ``realesrgan-ncnn-vulkan`` package is
-downloaded on request (checked against its SHA-256) into the same folder SSBH
-Studio uses, so either program can reuse the other's install. It runs as a child
+The model is not bundled in the add-on ZIP. The pinned official
+``realesrgan-ncnn-vulkan`` package is downloaded on request (checked against
+its SHA-256) into the add-on's local data directory. It runs as a child
 process on a temporary PNG; Blender only ever sees the finished pixels.
 
 Only colour textures go through the model by default: it invents plausible
@@ -41,7 +41,7 @@ COLOR, NORMAL, DATA = 'COLOR', 'NORMAL', 'DATA'
 
 def runtime_dir() -> Path:
     base = os.environ.get('LOCALAPPDATA') or tempfile.gettempdir()
-    return Path(base) / 'SSBH Studio' / 'upscalers' / 'realesrgan-20220424'
+    return Path(base) / 'Smash Ultimate Blender Deluxe' / 'upscalers' / 'realesrgan-20220424'
 
 
 def executable(folder: Path) -> Path:

@@ -291,7 +291,7 @@ scope carefully: the material and image commands affect the whole blend file.
 
 Select an object with an Ultimate material, then use **Resize Textures** in its material UI. For each assigned image, choose **Downsample** (halve width and height one or more times) or **Upscale** (2x or 4x). The dialog previews each texture's new size and the total pixel change. Zero halving steps keeps the original size, dimensions never fall below one pixel, and upscaled results are limited to 16384 pixels per side.
 
-**AI upscaling** (Windows, needs a Vulkan-capable GPU) runs the same Real-ESRGAN models as SSBH Studio. When you first upscale, the dialog offers **Install AI Upscaler**, which downloads the official `realesrgan-ncnn-vulkan` package (about 45 MB) and verifies it against a pinned checksum. Blender's *Allow Online Access* preference must be on for this. The package lives in `%LOCALAPPDATA%\SSBH Studio\upscalers`, so an install from either tool is shared with the other. The dialog has three settings:
+**AI upscaling** (Windows, needs a Vulkan-capable GPU) runs Real-ESRGAN models locally. When you first upscale, the dialog offers **Install AI Upscaler**, which downloads the official `realesrgan-ncnn-vulkan` package (about 45 MB) and verifies it against a pinned checksum. Blender's *Allow Online Access* preference must be on for this. The package lives in `%LOCALAPPDATA%\Smash Ultimate Blender Deluxe\upscalers`. The dialog has three settings:
 
 - **Model:** *General Detail* keeps texture and grain; *Illustration* and *Fast Illustration* suit flat or cel-shaded art.
 - **Seamless Edges:** wraps the edges for textures that tile.
@@ -337,7 +337,7 @@ swing data or attach a Swing PRC for a read-only preview. Play the timeline to
 simulate, **Pause Physics** to hold the
 simulation while the animation continues, **Reset** to rebind at the current
 pose, or **Step 1/60 s** to advance once. A one-frame playback range simulates
-the same pose continuously. Set **Wind Axes** to **SSBH Studio** to enter Studio's
+the same pose continuously. Set **Wind Axes** to **Smash (Y-Up)** to enter game-space
 Y-up XYZ values directly. **Blender** uses Z-up world axes.
 **Show Collisions** displays the collision overlays, and **Whole Frames**
 displays completed physics steps without interpolation. The preview
@@ -519,7 +519,7 @@ test files). Tests that need assets you don't have print a SKIP line and pass.
 ## Credits & Special Thanks
 
 - **Carlos Aguilar** ([ssbucarlos/smash-ultimate-blender](https://github.com/ssbucarlos/smash-ultimate-blender)) — original Smash Ultimate Blender add-on, core SSBH import/export pipeline, and wiki
-- **ScanMountGoat (SMG)** — [ssbh_data_py](https://github.com/ScanMountGoat/ssbh_data_py), [SSBH Editor](https://github.com/ScanMountGoat/ssbh_editor) / `ssbh_wgpu`, [Ultimate Tex](https://github.com/ScanMountGoat/ultimate_tex), SSBH Studio (live swing physics & upscaler references), and CrossMod shader reference
+- **ScanMountGoat (SMG)** — [ssbh_data_py](https://github.com/ScanMountGoat/ssbh_data_py), [SSBH Editor](https://github.com/ScanMountGoat/ssbh_editor) / `ssbh_wgpu`, [Ultimate Tex](https://github.com/ScanMountGoat/ultimate_tex), and CrossMod shader reference
 - **CrusherD2** ([CrusherD2/smash-ultimate-blender](https://github.com/CrusherD2/smash-ultimate-blender)) — Animation Workflow foundation, Smash Viewport, Animation Rig, Retargeting workflow, and ongoing contributions to Smash Ultimate Blender Deluxe
 - **Directal** ([DirectalArrowYT/DirectWorkflow](https://github.com/DirectalArrowYT/DirectWorkflow)) — workflow ideas and features ported from the DirectWorkflow fork
 - **Carlos Eduardo Barreto** ([Expy Kit](https://github.com/carlosedubarreto/ExPy-Kit)) — retargeting engine embedded in the Retargeting tab

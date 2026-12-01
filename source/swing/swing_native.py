@@ -1,4 +1,4 @@
-"""C ABI for the platform-neutral SSBH Studio live swing solver."""
+"""C ABI for the platform-neutral live swing physics solver."""
 import ctypes
 from functools import lru_cache
 import json

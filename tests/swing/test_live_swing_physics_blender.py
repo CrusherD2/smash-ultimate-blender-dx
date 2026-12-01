@@ -1,4 +1,4 @@
-"""Exercise the Studio solver through the Swing panel's Blender runtime."""
+"""Exercise the native swing physics solver through the Swing panel's Blender runtime."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -144,9 +144,9 @@ calm = held_pose((0., 0., 0.))
 windy = held_pose((0., 200., 0.))
 assert (windy[-1] - calm[-1]).length > .02
 assert ((windy[-1] - calm[-1]) - (windy[0] - calm[0])).length > .02
-arm.sub_live_swing_wind_axes = 'STUDIO'
-studio_wind = held_pose((0., 0., -200.))
-assert all((studio - blender).length < 1e-5 for studio, blender in zip(studio_wind, windy))
+arm.sub_live_swing_wind_axes = 'GAME'
+game_wind = held_pose((0., 0., -200.))
+assert all((game - blender).length < 1e-5 for game, blender in zip(game_wind, windy))
 
 arm.sub_live_swing_enabled = False
 assert not any(bone.constraints for bone in arm.pose.bones)

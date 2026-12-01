@@ -9,7 +9,7 @@ bl_info = {
     'warning': 'TO REMOVE: First "Disable" the plugin, then restart blender, then you can hit "Remove" to uninstall',
     'doc_url': 'https://github.com/joobert/smash-ultimate-blender-dx#readme',
     'tracker_url': 'https://github.com/joobert/smash-ultimate-blender-dx/issues',
-    'special thanks': 'Carlos Aguilar (ssbucarlos/smash-ultimate-blender), ScanMountGoat (SMG) for ssbh_data_py / SSBH Editor / ssbh_wgpu / SSBH Studio, CrusherD2 (Animation Workflow & Smash Viewport), Directal (DirectalArrowYT/DirectWorkflow), Carlos Eduardo Barreto (Expy Kit), and the Rokoko plugin for exo_skel UI patterns'
+    'special thanks': 'Carlos Aguilar (ssbucarlos/smash-ultimate-blender), ScanMountGoat (SMG) for ssbh_data_py / SSBH Editor / ssbh_wgpu, CrusherD2 (Animation Workflow & Smash Viewport), Directal (DirectalArrowYT/DirectWorkflow), Carlos Eduardo Barreto (Expy Kit), and the Rokoko plugin for exo_skel UI patterns'
 }
 
 def check_unsupported_blender_versions():

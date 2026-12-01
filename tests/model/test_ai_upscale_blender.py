@@ -1,7 +1,7 @@
 """Resize Textures: downsample, plain upscale, and the optional Real-ESRGAN path.
 
 Run with Blender --background --factory-startup --python-exit-code 1 --python this_file.
-The real-model section runs only when the shared SSBH Studio runtime is installed
+The real-model section runs only when the Real-ESRGAN runtime is installed
 (or SUB_AI_UPSCALE_RUNTIME points at an extracted package); it needs a Vulkan GPU.
 """
 from pathlib import Path
