@@ -1,9 +1,9 @@
 """Compare generated flip.prc masks with authored ones on real rigs and animations.
 
-python tests/run_blender_test.py --blender <blender.exe> tests/check_flip_prc_corpus_blender.py
-Rigs come from SUB_FLIP_CORPUS (os.pathsep-separated flip.prc paths) or the
-defaults below; missing ones are skipped. Each needs model/body/cXX/model.nusktb
-and .nuanmb files next to the flip.prc.
+python tests/run_blender_test.py --blender <blender.exe> tests/tools/check_flip_prc_corpus_blender.py
+Rigs come from SUB_FLIP_CORPUS (os.pathsep-separated flip.prc paths); missing
+ones are skipped. Each needs model/body/cXX/model.nusktb and .nuanmb files next
+to the flip.prc.
 """
 from pathlib import Path
 import importlib
@@ -20,15 +20,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'helpers'))
 import flip_mirror_sim as sim  # noqa: E402
 
 pyprc, ssbh = export.pyprc, export.ssbh_data_py
-DEFAULTS = [
-    'D:/romfs/fighter/pacman/motion/body/c40/flip.prc',
-    'D:/SHY GUY GIT BACKUP (CLONE ENGINE)/romfs/fighter/shyguy/motion/body/c00/flip.prc',
-    'C:/Users/notja/Documents/Coding/SSBU Modding/ult-s/romfs/fighter/murabito/motion/body/c120/flip.prc',
-    'C:/Users/notja/Documents/Coding/SSBU Modding/ult-s/romfs/fighter/donkey/motion/body/c120/flip.prc',
-    'C:/Users/notja/Documents/Coding/SSBU Modding/ult-s/romfs/fighter/falco/motion/body/c120/flip.prc',
-    'C:/Users/notja/Downloads/Sandbag Moveset/fighter/mariod/motion/body/c64/flip.prc',
-]
-paths = os.environ.get('SUB_FLIP_CORPUS', '').split(os.pathsep) if os.environ.get('SUB_FLIP_CORPUS') else DEFAULTS
+paths = [p for p in os.environ.get('SUB_FLIP_CORPUS', '').split(os.pathsep) if p]
+if not paths:
+    print('SKIP flip.prc corpus check: set SUB_FLIP_CORPUS to flip.prc path(s)')
+    raise SystemExit(0)
 KEEP_AUTHORED = {'trans', 'rot', 'throw'}
 MASKS = {flip_prc.hash40(m): m for m in ('knone', 'kx', 'ky', 'kz', 'kxy', 'kxz', 'kyz', 'kxyz')}
 

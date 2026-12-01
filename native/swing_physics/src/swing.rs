@@ -1,4 +1,4 @@
-//! Studio's native Swing solver and preview, independent of its renderer.
+//! Native swing physics solver and preview, independent of any renderer.
 use ::prc::hash40::Hash40;
 use glam::Mat4;
 use serde::Deserialize;
@@ -78,7 +78,7 @@ pub fn is_valid_transform(matrix: Mat4) -> bool {
     matrix.is_finite() && determinant.is_finite() && determinant.abs() >= f32::MIN_POSITIVE
 }
 
-// Studio resolves chain endpoints by lowercase Hash40, rejecting ambiguous
+// Chain endpoints are resolved by lowercase Hash40, rejecting ambiguous
 // skeletons and requiring a single parent path from the tail to the root.
 pub fn resolve_chain(skel: &SkelData, start: Hash40, end: Hash40) -> Result<Vec<usize>, String> {
     let resolve = |hash| {

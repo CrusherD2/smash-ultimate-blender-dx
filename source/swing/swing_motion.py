@@ -1,4 +1,4 @@
-"""Resolve Studio-style swingblend inputs from Blender's playing animation."""
+"""Resolve swingblend inputs from Blender's playing animation."""
 from functools import lru_cache
 import math
 from pathlib import Path
@@ -134,7 +134,7 @@ def motion_source(scene, armature, swing_path=None):
                 if len(keys) == 1:
                     motion = next(iter(keys))
         except (OSError, ValueError):
-            # Studio falls back to the animation stem when it cannot resolve a motion key.
+            # Fall back to the animation stem when a motion key cannot be resolved.
             pass
 
     clip_frame, duration, timing = _clip_timing(action, strip)

@@ -1,10 +1,9 @@
 # Live Swing Physics native library
 
-The solver and pose presentation were ported from SSBH Studio's
-`feature/ui-overhaul` checkout at `8d76e21`, including the local fixes for
-partial bindings. The original live swing implementation entered Studio in
-`c6e3709`. See the accompanying [MIT license](LICENSE). The solver runs
-independently of Blender's GPU backend and the Smash Viewport plugin.
+Platform-neutral native swing physics solver and pose presentation for Smash
+Ultimate Blender Deluxe. See the accompanying [MIT license](LICENSE). The
+solver runs independently of Blender's GPU backend and the Smash Viewport
+plugin.
 
 Run `cargo test --locked` and `cargo build --release --locked` from this directory.
 Copy `target/release/sub_swing_physics.dll` on Windows,
@@ -24,7 +23,7 @@ provides the bound collision geometry for the read-only PRC overlay. See
 [Blender wrapper](../../source/swing/swing_native.py) for the function signatures.
 
 The preview uses the PRC's collision data and explicit preview wind. The
-Studio solver reports unsupported alternate modes and skips supported chains or
+solver reports unsupported alternate modes and skips supported chains or
 colliders whose referenced bones are missing.
 
 The headless Blender lifecycle test is `tests/swing/test_live_swing_physics_blender.py`.

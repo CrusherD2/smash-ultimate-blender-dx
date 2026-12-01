@@ -1,4 +1,4 @@
-"""Live SSBH Studio swing simulation on the evaluated Blender pose."""
+"""Live native swing physics simulation on the evaluated Blender pose."""
 from contextlib import contextmanager
 import math
 from pathlib import Path
@@ -400,7 +400,7 @@ def _advance(context, state, *, playing=False, command=''):
     state.previous = frame
     state.fraction = fraction
     x, y, z = armature.sub_live_swing_wind
-    # Blender is Z-up. Studio and the solver use the game's Y-up axes.
+    # Blender is Z-up; Smash game space and the solver use Y-up axes.
     wind = (x, z, -y) if armature.sub_live_swing_wind_axes == 'BLENDER' else (x, y, z)
 
     def sample(at, animated, mode):
@@ -690,7 +690,7 @@ def register():
     bpy.types.Object.sub_live_swing_wind_axes = EnumProperty(
         name='Wind Axes',
         items=(('BLENDER', 'Blender', 'Use Blender world axes with Z up'),
-               ('STUDIO', 'SSBH Studio', 'Enter the same XYZ values as Studio, with Y up')),
+               ('GAME', 'Smash (Y-Up)', 'Enter wind XYZ values in Smash game-space axes with Y up')),
         default='BLENDER', update=_settings_changed)
     bpy.types.Object.sub_live_swing_show_collisions = BoolProperty(
         name='Show Collisions', description='Show the swing collision overlays during live preview',

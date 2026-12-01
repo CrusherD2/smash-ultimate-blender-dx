@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 license = "MIT"
-description = "SSBH Studio swing physics for Smash Ultimate Blender Deluxe"
+description = "Native live swing physics solver for Smash Ultimate Blender Deluxe"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

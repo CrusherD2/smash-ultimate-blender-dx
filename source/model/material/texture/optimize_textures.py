@@ -96,7 +96,7 @@ class SUB_OP_install_ai_upscaler(bpy.types.Operator):
     bl_idname = "sub.install_ai_upscaler"
     bl_label = "Install AI Upscaler"
     bl_description = ("Download the official Real-ESRGAN NCNN package (about 45 MB, checksum verified) "
-                      "into the folder SSBH Studio shares")
+                      "into the add-on's local upscaler folder")
 
     @classmethod
     def poll(cls, context):

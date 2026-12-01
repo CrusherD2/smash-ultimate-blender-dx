@@ -26,7 +26,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Rotate Animation creates a turned copy of the base action, keeping travel and gameplay-root keys. Choose the pivot and rotate the whole action, scene range, or current frame.
 - Model Tools > VIS Mesh Bake samples facial poses into new Smash meshes, maps weights onto the destination rig, and links any existing matching visibility tracks.
 - Live Swing Physics previews swing chains, collisions, connections, wind, and motion-specific blend data during Blender playback. The Swing panel includes pause, reset, single-step, and collision visibility controls.
-- Live Swing Physics runs during one-frame playback and can accept wind XYZ values in SSBH Studio's axes.
+- Live Swing Physics runs during one-frame playback and supports both Blender Z-up and Smash Y-up wind axes.
 - Add Null Swing Bones creates a connected `_null` endpoint for each selected terminal swing bone in Edit or Pose Mode. It copies the parent's length, direction, and roll.
 - Follow Scene uses your scene's color management settings when saving a render with Smash Viewport enabled.
 - Solid Preview prepares hidden expression textures ahead of time so playback can reuse them at visibility changes.

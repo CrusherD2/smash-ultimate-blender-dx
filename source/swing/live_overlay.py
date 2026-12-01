@@ -66,7 +66,7 @@ def vertices(shapes):
         try:
             _shape_lines(lines, kind, values)
         except (TypeError, ValueError):
-            # A malformed shape is never drawn; Studio's solver owns validation.
+            # A malformed shape is never drawn; the native solver owns validation.
             continue
     rotation = _Y_UP_TO_Z_UP.to_3x3()
     return [rotation @ point for point in lines]
