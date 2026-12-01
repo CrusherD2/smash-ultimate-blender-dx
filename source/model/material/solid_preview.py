@@ -625,6 +625,9 @@ def _changed(_scene, depsgraph):
     global _structure_dirty, _deferred_reindex
     if _busy:
         return
+    from ...swing.live_physics import is_updating
+    if is_updating():
+        return
     entries = _index['catalog'] if _index else {}
     trees = {entry['material'].node_tree.as_pointer(): token for token, entry in entries.items()}
     playing = _playing()

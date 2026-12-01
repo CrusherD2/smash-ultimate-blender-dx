@@ -230,6 +230,14 @@ def invalidate_animation_state(redraw=True):
         _tag_preview_redraw()
 
 
+def invalidate_pose_state(redraw=True):
+    """Invalidate only cached bone poses without triggering scene/modifier walks."""
+    global _last_pose_fp
+    _last_pose_fp = None
+    if redraw and _viewport_enabled():
+        _tag_preview_redraw()
+
+
 def on_retarget_bind_changed():
     """Bind/unbind: refresh pose and extras without hiding either character."""
     _heal_smash_file_viewport_state()
@@ -3845,9 +3853,12 @@ def _preview_timer():
 @persistent
 def _on_scene_redraw(*args):
     global _scene_edit_serial
-    _scene_edit_serial += 1
     if _in_mod_sync or _ignore_update:
         return
+    from ..swing.live_physics import is_updating
+    if is_updating():
+        return
+    _scene_edit_serial += 1
     if not _viewport_enabled():
         return
     # Inspect only Blender's already-prepared update list. A full scene walk on
@@ -3919,9 +3930,12 @@ def _on_frame_change(*args):
     global _last_error
     if not _viewport_enabled():
         return
-    from ..swing.live_physics import is_sampling
+    from ..swing.live_physics import is_sampling, sync_frame
     if is_sampling():
         return
+    scene = args[0] if args else getattr(bpy.context, "scene", None)
+    if scene is not None:
+        sync_frame(scene)
     depsgraph = next((arg for arg in reversed(args) if hasattr(arg, "updates")), None)
     try:
         presubmit_frame(bpy.context, depsgraph)

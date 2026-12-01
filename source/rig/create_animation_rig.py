@@ -1696,6 +1696,7 @@ def _bone_ik_fk_role(bone_name, armature_obj=None):
 
 _IK_FK_APPLYING = False
 _IK_VIS_CACHE = {}
+_IK_HAS_CACHE = {}
 _IK_FK_MUTE_SYNC_PAUSED = False
 _IK_FK_FRAME_SYNC_BUSY = False
 # Frames for Switch IK/FK to ease sub_use_ik_* from old mode to new mode.
@@ -2062,6 +2063,9 @@ def _sync_ik_fk_visibility(scene, depsgraph=None):
     global _IK_FK_FRAME_SYNC_BUSY
     if _IK_FK_MUTE_SYNC_PAUSED or _IK_FK_FRAME_SYNC_BUSY:
         return
+    from ..swing.live_physics import is_sampling
+    if is_sampling():
+        return
     cache = _IK_VIS_CACHE
     _IK_FK_FRAME_SYNC_BUSY = True
     try:
@@ -2085,7 +2089,12 @@ def _sync_ik_fk_visibility(scene, depsgraph=None):
                             _set_ik_bone_visibility(obj, state[index][0], kind)
                     cache[obj.name] = state
                 continue
-            if not armature_has_ik(obj):
+            has_key = (obj.data.as_pointer(), len(obj.data.bones), bool(obj.data.get(ARMATURE_FLAG)))
+            has_ik = _IK_HAS_CACHE.get(has_key)
+            if has_ik is None:
+                has_ik = armature_has_ik(obj)
+                _IK_HAS_CACHE[has_key] = has_ik
+            if not has_ik:
                 continue
             data = obj.data
             if not data.get(ARMATURE_FLAG):
@@ -3779,6 +3788,14 @@ def _subscribe_pose_tool_msgbus():
 def _pose_tool_depsgraph(_scene, _depsgraph):
     if _pose_tool_defer_depth:
         return
+    from ..swing.live_physics import is_updating
+    if is_updating():
+        return
+    if _IK_HAS_CACHE and _depsgraph is not None:
+        for update in _depsgraph.updates:
+            if isinstance(getattr(update.id, "original", update.id), bpy.types.Armature):
+                _IK_HAS_CACHE.clear()
+                break
     try:
         context = bpy.context
         if context is None or getattr(context, "mode", None) != "POSE":
@@ -3805,6 +3822,7 @@ def _pose_tool_depsgraph(_scene, _depsgraph):
 def _pose_tool_load_post(_dummy):
     _subscribe_pose_tool_msgbus()
     _IK_VIS_CACHE.clear()
+    _IK_HAS_CACHE.clear()
     _ensure_ik_drivers_on_loaded_rigs()
 
 
@@ -3993,6 +4011,7 @@ def unregister():
     if _sync_ik_fk_visibility in bpy.app.handlers.frame_change_post:
         bpy.app.handlers.frame_change_post.remove(_sync_ik_fk_visibility)
     _IK_VIS_CACHE.clear()
+    _IK_HAS_CACHE.clear()
     if bpy.app.timers.is_registered(_pose_tool_timer):
         bpy.app.timers.unregister(_pose_tool_timer)
     if bpy.app.timers.is_registered(_pose_tool_apply_soon):

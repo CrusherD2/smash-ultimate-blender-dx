@@ -12,38 +12,40 @@ from math import(
 # Local Project Imports
 from ..model.tools import create_meshes
 
+def _deduplicate_name(name: str, other_names: set[str]) -> str:
+    if name not in other_names:
+        return name
+    match = re.match(r"^(.*)\.(\d{3})$", name)
+    if match is None:
+        base_name, number = name, 1
+    else:
+        base_name, number = match.group(1), int(match.group(2)) + 1
+    for candidate_num in range(number, 1000):
+        candidate = f'{base_name}.{candidate_num:03d}'
+        if candidate not in other_names:
+            return candidate
+    raise ValueError("Over 1000 duplicate names, this can't be right...")
+
+
 def get_unique_name_for_entry_in_collection_property(entry, collection) -> str:
     other_names: set[str] = {e.name for e in collection if e.as_pointer() != entry.as_pointer()}
-    
-    if entry.name not in other_names:
-        return entry.name
-    
-    regex = r"(\w+)\.(\d{3})"
-    matches = re.match(regex, entry.name)
-    if matches is None:
-        base_name = entry.name
-        number = 1
-    else:
-        base_name = matches.groups()[0]
-        number = int(matches.groups()[1])
-    
-    for number in range(number, 1000):
-        new_name = f'{base_name}.{number:003d}'
-        if new_name not in other_names:
-            return new_name
-     
-    raise ValueError("Over 1000 duplicate names, this can't be right...")
-    
+    return _deduplicate_name(entry.name, other_names)
+
+
 def is_entry_name_unique_in_collection_property(entry, collection) -> bool:
     other_names: set[str] = {e.name for e in collection if e.as_pointer() != entry.as_pointer()}
-
     return entry.name not in other_names
 
+
 def swing_bone_chain_name_update(self, context):
-    sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
+    id_data = getattr(self, 'id_data', None)
+    if id_data is None or not hasattr(id_data, 'sub_swing_data'):
+        return
+    sub_swing_data: SUB_PG_sub_swing_data = id_data.sub_swing_data
 
     if not is_entry_name_unique_in_collection_property(self, sub_swing_data.swing_bone_chains):
         self.name = get_unique_name_for_entry_in_collection_property(self, sub_swing_data.swing_bone_chains)
+        return
 
     from ..core.param_labels import add_hash_label
     add_hash_label(self.name)
@@ -55,27 +57,26 @@ class SUB_PG_armature_swing_bone_children(PropertyGroup):
     name: StringProperty('Armature Swing Bone Child Name')
 
 def collision_object_name_update(self, context):
-    ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-    collision: SUB_PG_swing_bone_collision
+    id_data = getattr(self, 'id_data', None)
+    if id_data is None or not hasattr(id_data, 'sub_swing_data'):
+        return
+    ssd: SUB_PG_sub_swing_data = id_data.sub_swing_data
 
     # Need to make sure the name isn't used by other collision objects.
-    collision_collections = [
+    collision_collections = (
         ssd.spheres,
         ssd.ovals,
         ssd.ellipsoids,
         ssd.capsules,
         ssd.planes,
-    ]
-    collision_names = [col.name for col_collection in collision_collections for col in col_collection if col.as_pointer() != self.as_pointer()]
-    if self.name in collision_names:
-        regex = r"(\w+\.)(\d+)"
-        matches = re.match(regex, self.name)
-        if matches is None:
-            self.name = self.name + '.001'
-        else:
-            base_name = matches.groups()[0]
-            number = int(matches.groups()[1])
-            self.name = f'{base_name}{number+1:003d}'
+    )
+    other_names = {
+        col.name for col_collection in collision_collections
+        for col in col_collection if col.as_pointer() != self.as_pointer()
+    }
+    if self.name in other_names:
+        self.name = _deduplicate_name(self.name, other_names)
+        return
 
     from ..core.param_labels import add_hash_label
     add_hash_label(self.name)
@@ -136,7 +137,7 @@ class SUB_PG_swing_bone(PropertyGroup):
     angle_y: FloatVectorProperty(name='Angle X Min/Max', size=2, unit='ROTATION', default=(radians(-180),radians(180))) # Smash and blender have different primary bone axis (X & Y)
     #collision_size_tip: FloatProperty(name='Collision Size Tip')
     #collision_size_root: FloatProperty(name='Collision Size Root')
-    collision_size: FloatVectorProperty(name='Collsion Size Head/Tail', size=2, unit='LENGTH', default=(1.0, 1.0), update=swing_bone_update)
+    collision_size: FloatVectorProperty(name='Collision Size Head/Tail', size=2, unit='LENGTH', min=0.0, default=(1.0, 1.0), update=swing_bone_update)
     friction_rate: FloatProperty(name='Friction Rate', default=1.0)
     goal_strength: FloatProperty(name='Goal Strength', default=1.0)
     inertial_mass: FloatProperty(name='Mass', default=1.0)
@@ -161,7 +162,7 @@ class SUB_PG_swing_bone_chain(PropertyGroup):
     start_bone_name: StringProperty(name='Start Bone Name Hash40')
     end_bone_name: StringProperty(name='End Bone Name Hash40')
     is_skirt: BoolProperty(name='Is Skirt')
-    rotate_order: IntProperty(name='Rotate Order')
+    rotate_order: IntProperty(name='Rotate Order', min=0, soft_max=1)
     curve_rotate_x: BoolProperty(name='Curve Rotate Y') # Smash and blender have different primary bone axis (X & Y)
     has_unk_8: BoolProperty(name='Has Unk 8', default=False)
     unk_8: IntProperty(name='0x0f7316a113', default=0)
@@ -174,44 +175,42 @@ class SUB_PG_swing_bone_chain(PropertyGroup):
     #end_bone: PointerProperty(type=bpy.types.Bone)
 
 def swing_sphere_update(self, context):
-    if self.blender_object is None:
-        return
-    if self.bone == "":
+    if self.blender_object is None or not self.bone:
         return
     arma = self.id_data
-    sphere_obj: bpy.types.Object = self.blender_object
-    
-    create_meshes.make_sphere_2(sphere_obj, self.radius, self.offset, arma.bones[self.bone])
+    bone = arma.bones.get(self.bone) if hasattr(arma, 'bones') else None
+    if bone is None:
+        return
+    create_meshes.make_sphere_2(self.blender_object, self.radius, self.offset, bone)
 
 def swing_oval_update(self, context):
-    if self.blender_object is None:
+    if self.blender_object is None or not self.start_bone_name or not self.end_bone_name:
         return
-    if self.start_bone_name is None:
+    arma_data = self.id_data
+    if not hasattr(arma_data, 'bones'):
         return
-    if self.end_bone_name is None:
+    start_bone = arma_data.bones.get(self.start_bone_name)
+    end_bone = arma_data.bones.get(self.end_bone_name)
+    if start_bone is None or end_bone is None:
         return
-    
-    arma_data: bpy.types.Armature = self.id_data
-    oval_obj: bpy.types.Object = self.blender_object
-
     create_meshes.make_capsule_mesh(
-        oval_obj,
-        start_radius = self.radius,
-        end_radius = self.radius,
-        start_offset = self.start_offset,
-        end_offset = self.end_offset,
-        start_bone = arma_data.bones.get(self.start_bone_name),
-        end_bone = arma_data.bones.get(self.end_bone_name),)
+        self.blender_object,
+        start_radius=self.radius,
+        end_radius=self.radius,
+        start_offset=self.start_offset,
+        end_offset=self.end_offset,
+        start_bone=start_bone,
+        end_bone=end_bone,
+    )
 
 def swing_ellipsoid_update(self, context):
-    if self.blender_object is None:
-        return
-    if self.bone_name == "":
+    if self.blender_object is None or not self.bone_name:
         return
     arma = self.id_data
-    ellipsoid_obj: bpy.types.Object = self.blender_object
-    
-    create_meshes.make_ellipsoid_mesh(ellipsoid_obj, self.offset, self.rotation, self.scale, arma.bones[self.bone_name])
+    bone = arma.bones.get(self.bone_name) if hasattr(arma, 'bones') else None
+    if bone is None:
+        return
+    create_meshes.make_ellipsoid_mesh(self.blender_object, self.offset, self.rotation, self.scale, bone)
 
 class SUB_PG_swing_sphere(PropertyGroup):
     name: StringProperty(name='Sphere Name Hash40', update=collision_object_name_update)
@@ -222,7 +221,7 @@ class SUB_PG_swing_sphere(PropertyGroup):
         update=swing_sphere_update,
     )
     offset: FloatVectorProperty(name='Offset', subtype='XYZ', size=3, update=swing_sphere_update)
-    radius: FloatProperty(name='Radius', update=swing_sphere_update)
+    radius: FloatProperty(name='Radius', min=0.0, update=swing_sphere_update)
     # Store the blender object for optimization
     blender_object: PointerProperty(
         type=bpy.types.Object,
@@ -233,7 +232,7 @@ class SUB_PG_swing_oval(PropertyGroup):
     name: StringProperty(name='Oval Name Hash40', update=collision_object_name_update)
     start_bone_name: StringProperty(name='Start Bone Name Hash40', update=swing_oval_update)
     end_bone_name: StringProperty(name='End Bone Name Hash40', update=swing_oval_update)
-    radius: FloatProperty(name='Radius', update=swing_oval_update)
+    radius: FloatProperty(name='Radius', min=0.0, update=swing_oval_update)
     start_offset: FloatVectorProperty(name='Start Offset', subtype='XYZ', size=3, update=swing_oval_update)
     end_offset: FloatVectorProperty(name='End Offset', subtype='XYZ', size=3, update=swing_oval_update)
     # Store the blender object for optimization 
@@ -243,7 +242,7 @@ class SUB_PG_swing_oval(PropertyGroup):
     )
 
 class SUB_PG_swing_ellipsoid(PropertyGroup):
-    name: StringProperty(name='Ellipoid Name Hash40', update=collision_object_name_update)
+    name: StringProperty(name='Ellipsoid Name Hash40', update=collision_object_name_update)
     bone_name: StringProperty(name='BoneName Hash40', update=swing_ellipsoid_update)
     offset: FloatVectorProperty(name='Offset', subtype='XYZ', size=3, update=swing_ellipsoid_update)
     rotation: FloatVectorProperty(name='Rotation', subtype='XYZ', size=3, update=swing_ellipsoid_update)
@@ -255,17 +254,16 @@ class SUB_PG_swing_ellipsoid(PropertyGroup):
     )
 
 def swing_capsule_update(self, context):
-    if self.blender_object is None:
-        return
-    if self.start_bone_name == "":
-        return
-    if self.end_bone_name == "":
+    if self.blender_object is None or not self.start_bone_name or not self.end_bone_name:
         return
     arma = self.id_data
-    capsule_obj: bpy.types.Object = self.blender_object
-    start_bone = arma.bones[self.start_bone_name]
-    end_bone = arma.bones[self.end_bone_name]
-    create_meshes.make_capsule_mesh(capsule_obj, self.start_radius, self.end_radius, self.start_offset, self.end_offset, start_bone, end_bone)
+    if not hasattr(arma, 'bones'):
+        return
+    start_bone = arma.bones.get(self.start_bone_name)
+    end_bone = arma.bones.get(self.end_bone_name)
+    if start_bone is None or end_bone is None:
+        return
+    create_meshes.make_capsule_mesh(self.blender_object, self.start_radius, self.end_radius, self.start_offset, self.end_offset, start_bone, end_bone)
 
 class SUB_PG_swing_capsule(PropertyGroup):
     name: StringProperty(name='Capsule Name Hash40', update=collision_object_name_update)
@@ -273,8 +271,8 @@ class SUB_PG_swing_capsule(PropertyGroup):
     end_bone_name: StringProperty(name='End Bone Name Hash40', update=swing_capsule_update)
     start_offset: FloatVectorProperty(name='Start Offset', subtype='XYZ', size=3, update=swing_capsule_update)
     end_offset: FloatVectorProperty(name='End Offset', subtype='XYZ', size=3, update=swing_capsule_update)
-    start_radius: FloatProperty(name='Start Radius', update=swing_capsule_update)
-    end_radius: FloatProperty(name='End Radius', update=swing_capsule_update)
+    start_radius: FloatProperty(name='Start Radius', min=0.0, update=swing_capsule_update)
+    end_radius: FloatProperty(name='End Radius', min=0.0, update=swing_capsule_update)
     # Store the blender object for optimization
     blender_object: PointerProperty(
         type=bpy.types.Object,
@@ -283,15 +281,13 @@ class SUB_PG_swing_capsule(PropertyGroup):
 
 
 def swing_plane_update(self, context):
-    if self.blender_object is None:
+    if self.blender_object is None or not self.bone_name:
         return
-    if self.bone_name == "":
-        return
-    
     arma = self.id_data
-    plane_obj = self.blender_object
-    bone = arma.bones[self.bone_name]
-    create_meshes.make_plane_mesh(plane_obj, bone, self.nx, self.ny, self.nz, self.distance)
+    bone = arma.bones.get(self.bone_name) if hasattr(arma, 'bones') else None
+    if bone is None:
+        return
+    create_meshes.make_plane_mesh(self.blender_object, bone, self.nx, self.ny, self.nz, self.distance)
 
 class SUB_PG_swing_plane(PropertyGroup):
     name: StringProperty(name='Plane Name Hash40', update=collision_object_name_update)
@@ -307,23 +303,22 @@ class SUB_PG_swing_plane(PropertyGroup):
     )
 
 def swing_connection_update(self, context):
-    if self.blender_object is None:
-        return
-    if self.start_bone_name == "":
-        return
-    if self.end_bone_name == "":
+    if self.blender_object is None or not self.start_bone_name or not self.end_bone_name:
         return
     arma = self.id_data
-    connection_obj: bpy.types.Object = self.blender_object
-    start_bone = arma.bones[self.start_bone_name]
-    end_bone = arma.bones[self.end_bone_name]
-    create_meshes.make_connection_mesh(connection_obj, self.radius, start_bone, end_bone)
+    if not hasattr(arma, 'bones'):
+        return
+    start_bone = arma.bones.get(self.start_bone_name)
+    end_bone = arma.bones.get(self.end_bone_name)
+    if start_bone is None or end_bone is None:
+        return
+    create_meshes.make_connection_mesh(self.blender_object, self.radius, start_bone, end_bone)
 
 class SUB_PG_swing_connection(PropertyGroup):
     start_bone_name: StringProperty(name='Start Bone Name Hash40', update=swing_connection_update)
     end_bone_name: StringProperty(name='End Bone Name Hash40', update=swing_connection_update)
-    radius: FloatProperty(name='Radius', update=swing_connection_update)
-    length: FloatProperty(name='Length')
+    radius: FloatProperty(name='Radius', min=0.0, update=swing_connection_update)
+    length: FloatProperty(name='Length', min=0.0)
     # Store the blender object for optimization
     blender_object: PointerProperty(
         type=bpy.types.Object,
@@ -366,14 +361,14 @@ class SUB_PG_swing_shape_draft(PropertyGroup):
     end_offset: FloatVectorProperty(name='End Offset', size=3, subtype='XYZ')
     rotation: FloatVectorProperty(name='Rotation', size=3, subtype='XYZ')
     scale: FloatVectorProperty(name='Scale', size=3, subtype='XYZ', default=(1.0, 1.0, 1.0))
-    radius: FloatProperty(name='Radius', subtype='DISTANCE', default=1.0)
-    start_radius: FloatProperty(name='Start Radius', default=1.0)
-    end_radius: FloatProperty(name='End Radius', default=1.0)
+    radius: FloatProperty(name='Radius', subtype='DISTANCE', min=0.0, default=1.0)
+    start_radius: FloatProperty(name='Start Radius', min=0.0, default=1.0)
+    end_radius: FloatProperty(name='End Radius', min=0.0, default=1.0)
     nx: FloatProperty(name='X', default=1.0)
     ny: FloatProperty(name='Y', default=1.0)
     nz: FloatProperty(name='Z', default=1.0)
     distance: FloatProperty(name='Distance', default=1.0)
-    length: FloatProperty(name='Length', default=1.0)
+    length: FloatProperty(name='Length', min=0.0, default=1.0)
     attach_to_bone: BoolProperty(name='Collide With Active Swing Bone', default=True)
     attach_to_chain: BoolProperty(name='Collide With Whole Chain', default=False)
 
@@ -516,6 +511,51 @@ class SUB_PG_sub_swing_master_collection_props(PropertyGroup):
     )
     
 
+_BONE_VALUE_PROPS = (
+    "air_resistance",
+    "water_resistance",
+    "angle_z",
+    "angle_y",
+    "collision_size",
+    "friction_rate",
+    "goal_strength",
+    "inertial_mass",
+    "local_gravity",
+    "fall_speed_scale",
+    "ground_hit",
+    "wind_affect",
+)
+_BONE_ARRAY_PROPS = frozenset(("angle_z", "angle_y", "collision_size"))
+_COLLISION_ATTR_BY_TYPE = {
+    'SPHERE': 'spheres',
+    'OVAL': 'ovals',
+    'ELLIPSOID': 'ellipsoids',
+    'CAPSULE': 'capsules',
+    'PLANE': 'planes',
+}
+
+
+def _active_chain_and_bone(context):
+    obj = getattr(context, 'object', None)
+    if obj is None or obj.type != 'ARMATURE' or obj.data is None:
+        return None, None, None
+    ssd = obj.data.sub_swing_data
+    ci = ssd.active_swing_bone_chain_index
+    if not (0 <= ci < len(ssd.swing_bone_chains)):
+        return ssd, None, None
+    chain = ssd.swing_bone_chains[ci]
+    bi = chain.active_swing_bone_index
+    if not (0 <= bi < len(chain.swing_bones)):
+        return ssd, chain, None
+    return ssd, chain, chain.swing_bones[bi]
+
+
+def _copy_bone_values(source_bone, target_bone):
+    for prop in _BONE_VALUE_PROPS:
+        val = getattr(source_bone, prop)
+        setattr(target_bone, prop, tuple(val) if prop in _BONE_ARRAY_PROPS else val)
+
+
 class SUB_OT_swing_bone_copy_values(bpy.types.Operator):
     bl_idname = "sub.swing_bone_copy_values"
     bl_label = "Copy Values"
@@ -524,33 +564,17 @@ class SUB_OT_swing_bone_copy_values(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        ssd = context.object.data.sub_swing_data
-        if not ssd.swing_bone_chains:
-            return False
-        active_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        return len(active_chain.swing_bones) > 0
+        _, _, active_bone = _active_chain_and_bone(context)
+        return active_bone is not None
 
     def execute(self, context):
-        ssd = context.object.data.sub_swing_data
-        active_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        active_bone = active_chain.swing_bones[active_chain.active_swing_bone_index]
-        
-        # Store values in scene properties for persistence
+        _, _, active_bone = _active_chain_and_bone(context)
+        if active_bone is None:
+            return {'CANCELLED'}
         context.scene["swing_bone_clipboard"] = {
-            "air_resistance": active_bone.air_resistance,
-            "water_resistance": active_bone.water_resistance,
-            "angle_z": active_bone.angle_z[:],
-            "angle_y": active_bone.angle_y[:],
-            "collision_size": active_bone.collision_size[:],
-            "friction_rate": active_bone.friction_rate,
-            "goal_strength": active_bone.goal_strength,
-            "inertial_mass": active_bone.inertial_mass,
-            "local_gravity": active_bone.local_gravity,
-            "fall_speed_scale": active_bone.fall_speed_scale,
-            "ground_hit": active_bone.ground_hit,
-            "wind_affect": active_bone.wind_affect
+            prop: list(getattr(active_bone, prop)) if prop in _BONE_ARRAY_PROPS else getattr(active_bone, prop)
+            for prop in _BONE_VALUE_PROPS
         }
-        
         self.report({'INFO'}, "Copied swing bone values")
         return {'FINISHED'}
 
@@ -562,28 +586,21 @@ class SUB_OT_swing_bone_paste_values(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        if "swing_bone_clipboard" not in context.scene:
+        if not context.scene or "swing_bone_clipboard" not in context.scene:
             return False
-        ssd = context.object.data.sub_swing_data
-        if not ssd.swing_bone_chains:
-            return False
-        active_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        return len(active_chain.swing_bones) > 0
+        _, _, active_bone = _active_chain_and_bone(context)
+        return active_bone is not None
 
     def execute(self, context):
-        ssd = context.object.data.sub_swing_data
-        active_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        active_bone = active_chain.swing_bones[active_chain.active_swing_bone_index]
-        
+        _, _, active_bone = _active_chain_and_bone(context)
+        if active_bone is None:
+            return {'CANCELLED'}
         clipboard = context.scene["swing_bone_clipboard"]
-        
-        # Paste all values from clipboard
-        for prop, value in clipboard.items():
-            if isinstance(value, (tuple, list)):
-                setattr(active_bone, prop, value[:])
-            else:
-                setattr(active_bone, prop, value)
-        
+        for prop in _BONE_VALUE_PROPS:
+            if prop not in clipboard:
+                continue
+            value = clipboard[prop]
+            setattr(active_bone, prop, tuple(value) if prop in _BONE_ARRAY_PROPS else value)
         self.report({'INFO'}, "Pasted swing bone values")
         return {'FINISHED'}
 
@@ -595,27 +612,24 @@ class SUB_OT_swing_bone_copy_collisions(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        ssd = context.object.data.sub_swing_data
-        if not ssd.swing_bone_chains:
-            return False
-        active_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        return len(active_chain.swing_bones) > 0
+        _, _, active_bone = _active_chain_and_bone(context)
+        return active_bone is not None
 
     def execute(self, context):
-        ssd = context.object.data.sub_swing_data
-        active_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        active_bone = active_chain.swing_bones[active_chain.active_swing_bone_index]
-        
-        # Store collisions in scene properties for persistence
+        ssd, _, active_bone = _active_chain_and_bone(context)
+        if active_bone is None:
+            return {'CANCELLED'}
         collision_data = []
         for collision in active_bone.collisions:
+            attr = _COLLISION_ATTR_BY_TYPE.get(collision.collision_type)
+            shapes = getattr(ssd, attr) if attr else ()
+            shape_name = shapes[collision.collision_index].name if 0 <= collision.collision_index < len(shapes) else ''
             collision_data.append({
                 "collision_type": collision.collision_type,
-                "collision_index": collision.collision_index
+                "collision_index": collision.collision_index,
+                "collision_name": shape_name,
             })
-        
         context.scene["swing_bone_collision_clipboard"] = collision_data
-        
         self.report({'INFO'}, "Copied swing bone collisions")
         return {'FINISHED'}
 
@@ -627,31 +641,55 @@ class SUB_OT_swing_bone_paste_collisions(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        if "swing_bone_collision_clipboard" not in context.scene:
+        if not context.scene or "swing_bone_collision_clipboard" not in context.scene:
             return False
-        ssd = context.object.data.sub_swing_data
-        if not ssd.swing_bone_chains:
-            return False
-        active_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        return len(active_chain.swing_bones) > 0
+        _, _, active_bone = _active_chain_and_bone(context)
+        return active_bone is not None
 
     def execute(self, context):
-        ssd = context.object.data.sub_swing_data
-        active_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        active_bone = active_chain.swing_bones[active_chain.active_swing_bone_index]
-        
+        ssd, _, active_bone = _active_chain_and_bone(context)
+        if active_bone is None:
+            return {'CANCELLED'}
         collision_data = context.scene["swing_bone_collision_clipboard"]
-        
-        # Clear existing collisions
-        active_bone.collisions.clear()
-        
-        # Add copied collisions
+        resolved = []
+        skipped = 0
+        seen = set()
         for collision_info in collision_data:
+            ctype = collision_info.get("collision_type")
+            attr = _COLLISION_ATTR_BY_TYPE.get(ctype)
+            if not attr:
+                skipped += 1
+                continue
+            shapes = getattr(ssd, attr)
+            cindex = int(collision_info.get("collision_index", -1))
+            cname = collision_info.get("collision_name", "")
+            # Prefer matching by name if pasting across armatures or after removals.
+            if cname:
+                found = shapes.find(cname)
+                if found != -1:
+                    cindex = found
+                elif not (0 <= cindex < len(shapes) and shapes[cindex].name == cname):
+                    skipped += 1
+                    continue
+            elif not (0 <= cindex < len(shapes)):
+                skipped += 1
+                continue
+            key = (ctype, cindex)
+            if key not in seen:
+                seen.add(key)
+                resolved.append(key)
+
+        active_bone.collisions.clear()
+        for ctype, cindex in resolved:
             new_collision = active_bone.collisions.add()
-            new_collision.collision_type = collision_info["collision_type"]
-            new_collision.collision_index = collision_info["collision_index"]
-        
-        self.report({'INFO'}, "Pasted swing bone collisions")
+            new_collision.collision_type = ctype
+            new_collision.collision_index = cindex
+        active_bone.active_collision_index = 0
+
+        if skipped:
+            self.report({'WARNING'}, f"Pasted {len(resolved)} collision(s); skipped {skipped} missing on this armature")
+        else:
+            self.report({'INFO'}, f"Pasted {len(resolved)} swing bone collision(s)")
         return {'FINISHED'}
 
 class SUB_OT_swing_bone_copy_values_to_all(bpy.types.Operator):
@@ -662,48 +700,19 @@ class SUB_OT_swing_bone_copy_values_to_all(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        ssd = context.object.data.sub_swing_data
-        if not ssd.swing_bone_chains:
-            return False
-        active_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        return len(active_chain.swing_bones) > 1  # Need at least 2 bones to copy to others
+        _, active_chain, active_bone = _active_chain_and_bone(context)
+        return active_bone is not None and len(active_chain.swing_bones) > 1
 
     def execute(self, context):
-        ssd = context.object.data.sub_swing_data
-        active_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        active_bone = active_chain.swing_bones[active_chain.active_swing_bone_index]
-        
-        # List of properties to copy from active bone to all others
-        properties_to_copy = [
-            "air_resistance",
-            "water_resistance",
-            "angle_z",
-            "angle_y",
-            "collision_size",
-            "friction_rate",
-            "goal_strength",
-            "inertial_mass",
-            "local_gravity",
-            "fall_speed_scale",
-            "ground_hit",
-            "wind_affect"
-        ]
-        
-        # Apply to all other bones in the chain
+        _, active_chain, active_bone = _active_chain_and_bone(context)
+        if active_bone is None:
+            return {'CANCELLED'}
         updated_count = 0
         for i, target_bone in enumerate(active_chain.swing_bones):
             if i == active_chain.active_swing_bone_index:
-                continue  # Skip the active bone
-                
-            # Copy all physical properties
-            for prop in properties_to_copy:
-                if isinstance(getattr(active_bone, prop), (tuple, list)):
-                    setattr(target_bone, prop, getattr(active_bone, prop)[:])
-                else:
-                    setattr(target_bone, prop, getattr(active_bone, prop))
-            
+                continue
+            _copy_bone_values(active_bone, target_bone)
             updated_count += 1
-        
         self.report({'INFO'}, f"Copied values to {updated_count} swing bones")
         return {'FINISHED'}
 
@@ -715,50 +724,20 @@ class SUB_OT_swing_bone_copy_values_to_all_chains(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        ssd = context.object.data.sub_swing_data
-        if not ssd.swing_bone_chains:
-            return False
-        active_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        return len(active_chain.swing_bones) > 0  # Need at least one bone to copy from
+        _, _, active_bone = _active_chain_and_bone(context)
+        return active_bone is not None
 
     def execute(self, context):
-        ssd = context.object.data.sub_swing_data
-        active_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        active_bone = active_chain.swing_bones[active_chain.active_swing_bone_index]
-        
-        # List of properties to copy from active bone to all others
-        properties_to_copy = [
-            "air_resistance",
-            "water_resistance",
-            "angle_z",
-            "angle_y",
-            "collision_size",
-            "friction_rate",
-            "goal_strength",
-            "inertial_mass",
-            "local_gravity",
-            "fall_speed_scale",
-            "ground_hit",
-            "wind_affect"
-        ]
-        
-        # Apply to all bones in all chains
+        ssd, active_chain, active_bone = _active_chain_and_bone(context)
+        if active_bone is None:
+            return {'CANCELLED'}
         updated_count = 0
         for chain in ssd.swing_bone_chains:
             for target_bone in chain.swing_bones:
-                # Skip the active bone
                 if chain == active_chain and target_bone == active_bone:
                     continue
-                    
-                # Copy all physical properties
-                for prop in properties_to_copy:
-                    if isinstance(getattr(active_bone, prop), (tuple, list)):
-                        setattr(target_bone, prop, getattr(active_bone, prop)[:])
-                    else:
-                        setattr(target_bone, prop, getattr(active_bone, prop))
-                
+                _copy_bone_values(active_bone, target_bone)
                 updated_count += 1
-        
         self.report({'INFO'}, f"Copied values to {updated_count} swing bones across all chains")
         return {'FINISHED'}
 

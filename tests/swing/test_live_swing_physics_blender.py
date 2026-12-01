@@ -98,12 +98,15 @@ with TemporaryDirectory() as directory:
     live._advance(bpy.context, state, command='RESET')
     assert not state.binding_error
 
-# Clock sampling is in physical time. A forward loop continues dynamics and
-# an explicit seek or ordinary backwards edit reinitializes them.
+# Clock sampling is 1 tick per animation frame regardless of viewport FPS,
+# matching Smash Ultimate and SSBH Studio. A forward loop continues dynamics
+# and an explicit seek or ordinary backwards edit reinitializes them.
 times, alpha, reset = live._clock(scene, 1., 2., True, 0.)
-assert times == [1.5, 2.] and alpha == 0. and not reset
+assert times == [2.] and alpha == 0. and not reset
+times, alpha, reset = live._clock(scene, 1., 3.5, True, 0.)
+assert times == [2., 3.] and alpha == .5 and not reset
 times, alpha, reset = live._clock(scene, 30., 1., True, 0.)
-assert times == [30.5, 1.] and alpha == 0. and not reset
+assert times == [1.] and alpha == 0. and not reset
 assert live._clock(scene, 12., 6., True, 0.)[2]
 assert live._clock(scene, 1., 2., False, 0.)[2]
 
@@ -147,6 +150,76 @@ assert ((windy[-1] - calm[-1]) - (windy[0] - calm[0])).length > .02
 arm.sub_live_swing_wind_axes = 'GAME'
 game_wind = held_pose((0., 0., -200.))
 assert all((game - blender).length < 1e-5 for game, blender in zip(game_wind, windy))
+
+# Physics must be identical regardless of viewport FPS (24/30/60) and must not
+# reset when changing viewport FPS mid-playback.
+def trajectory_at_fps(fps, switch_midway=False):
+    scene.use_preview_range = False
+    scene.render.fps = fps
+    scene.frame_set(1)
+    arm.sub_live_swing_wind_axes = 'BLENDER'
+    arm.sub_live_swing_wind = (0., 80., 0.)
+    live._advance(bpy.context, state, command='RESET')
+    tips = []
+    with patch.object(live, '_playback_active', return_value=True):
+        for frame in range(2, 16):
+            if switch_midway and frame == 8:
+                scene.render.fps = 24
+            scene.frame_set(frame)
+            tips.append(arm.pose.bones['S_Ribbon1_null'].head.copy())
+    return tips
+
+
+traj_60 = trajectory_at_fps(60)
+traj_30 = trajectory_at_fps(30)
+traj_24 = trajectory_at_fps(24)
+traj_switch = trajectory_at_fps(60, switch_midway=True)
+assert (traj_60[-1] - original_tip).length > 0.05
+for other in (traj_30, traj_24, traj_switch):
+    assert all((a - b).length < 1e-5 for a, b in zip(traj_60, other)), 'Physics must be FPS-invariant'
+
+# Fast analytical pose reconstruction avoids constraint-mute depsgraph rebuilds
+# and subframe scene.frame_set() cascades while matching _without_outputs.
+scene.use_preview_range = False
+scene.render.fps = 30
+scene.frame_set(1)
+arm.sub_live_swing_wind_axes = 'BLENDER'
+arm.sub_live_swing_wind = (0., 50., 0.)
+live._advance(bpy.context, state, command='RESET')
+assert state.ensure_plan().can_fast
+with patch.object(live, '_playback_active', return_value=True), \
+     patch.object(live, '_without_outputs', side_effect=AssertionError('fast path must not mute constraints')), \
+     patch.object(live, '_set_frame', side_effect=AssertionError('fast path must not call scene.frame_set')):
+    for frame in range(2, 10):
+        scene.frame_set(frame)
+        assert state.previous == frame and not state.error, state.error
+fast_pose = live._animated_fast(bpy.context, arm, state.ensure_plan())
+with live._without_outputs(bpy.context, (state,)):
+    ref_pose = live._animated(bpy.context, arm, state.names)
+assert max(abs(a - b) for a, b in zip(fast_pose.ravel(), ref_pose.ravel())) < 1e-5
+
+# Extra user constraints or non-FULL inherit_scale on swing bones fall back safely.
+extra_con = pb.constraints.new('LIMIT_ROTATION')
+state.invalidate_plan()
+assert not state.ensure_plan().can_fast
+pb.constraints.remove(extra_con)
+state.invalidate_plan()
+assert state.ensure_plan().can_fast
+arm.data.bones['S_Ribbon1'].inherit_scale = 'NONE'
+state.invalidate_plan()
+assert not state.ensure_plan().can_fast
+arm.data.bones['S_Ribbon1'].inherit_scale = 'FULL'
+state.invalidate_plan()
+assert state.ensure_plan().can_fast
+
+# Pose-only invalidation keeps Smash Viewport scene, vis, and material caches intact.
+vp._smash_arm_count = 7
+vp._last_vis_state = ('vis',)
+vp._last_cv31_state = ('mat',)
+vp._last_pose_fp = ('pose',)
+vp.invalidate_pose_state(redraw=False)
+assert vp._last_pose_fp is None
+assert (vp._smash_arm_count, vp._last_vis_state, vp._last_cv31_state) == (7, ('vis',), ('mat',))
 
 arm.sub_live_swing_enabled = False
 assert not any(bone.constraints for bone in arm.pose.bones)
