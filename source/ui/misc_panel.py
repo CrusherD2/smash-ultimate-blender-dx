@@ -1,6 +1,8 @@
 import os
 import threading
 
+from ..model.tools.armature_rolls import pending_bones
+
 import bpy
 
 from bpy.types import Panel, Operator
@@ -406,11 +408,11 @@ class SUB_PT_model_tools(Panel):
             row.operator("sub.convert_shape_keys_to_meshes", text="Convert Shape Keys to Meshes (Object Mode Only)")
 
         row = layout.row(align=True)
-        if context.mode == 'EDIT_ARMATURE':
+        if context.mode in {'EDIT_ARMATURE', 'POSE'}:
             row.operator("sub.remove_selected_bones")
         else:
             row.enabled = False
-            row.operator("sub.remove_selected_bones", text="Remove Bones (Edit Mode Only)")
+            row.operator("sub.remove_selected_bones", text="Remove Bones (Edit or Pose Mode)")
 
         row = layout.row(align=True)
         selected_bones = context.selected_bones if context.mode == 'EDIT_ARMATURE' else None
@@ -436,6 +438,18 @@ class SUB_PT_model_tools(Panel):
         else:
             row.enabled = False
             row.operator("sub.delete_unweighted_bones", text="Delete Unweighted Bones (Select Armature)")
+
+        row = layout.row(align=True)
+        row.operator("sub.set_armature_rolls")
+        row.prop(ssp, "armature_roll_selected_only")
+        if active and active.type == 'ARMATURE':
+            unmatched = pending_bones(active.data)
+            if unmatched:
+                box = layout.box()
+                box.label(text="Roll not set automatically:", icon="INFO")
+                for name in unmatched:
+                    box.label(text=name)
+                box.operator("sub.set_unmatched_rolls")
 
         col = layout.column(align=True)
         col.separator()

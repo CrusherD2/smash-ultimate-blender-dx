@@ -334,6 +334,24 @@ class SUB_UL_BoneList(UIList):
             layout.prop_search(item, 'bone_name_smash', context.scene.sub_scene_properties, 'pairable_bone_list', text='', icon='BONE_DATA')
 
 
+def draw_unexo_steps(layout, context):
+    layout.separator()
+    box = layout.box()
+    box.label(text="Smart un-exo model (for movesets)")
+    box.label(text="This process is primarily meant for movesets, not skins")
+    box.label(text="Use the active armature; meshes are found automatically")
+    armature = context.active_object
+    step = armature.data.get("sub_unexo_step", 0) if armature and armature.type == 'ARMATURE' else 0
+    for required, operator, label in (
+            (0, "sub.cleanup_unused_exo_bones", "1. Cleanup Unused Exo Bones"),
+            (1, "sub.transfer_exo_weights", "2. Transfer Exo Weights"),
+            (2, "sub.align_exo_bones", "3. Align Smash Bones to Exo Bones"),
+            (3, "sub.remove_remaining_exo_bones", "4. Remove remaining Exo bones")):
+        row = box.row(align=True)
+        row.enabled = step >= required
+        row.operator(operator, text=label)
+
+
 def draw_exo_skel(layout, context):
     """Draw Exo Skel tools inside Model Tools; no separate Panel type."""
     layout.use_property_decorate = False
@@ -369,26 +387,7 @@ def draw_exo_skel(layout, context):
         row = layout.row(align=True)
         row.operator(SUB_OP_build_bone_list.bl_idname)
 
-        # Smart un-exo model section - Always visible
-        layout.separator()
-        box = layout.box()
-        box.label(text="Smart un-exo model (for movesets)")
-
-        # Add explanatory text
-        row = box.row(align=True)
-        row.label(text="This process is primarily meant for movesets, not skins")
-
-        # Cleanup Unused Exo Bones button (at the top)
-        row = box.row(align=True)
-        row.operator("sub.cleanup_unused_exo_bones", text="Cleanup Unused Exo Bones")
-
-        # Transfer Exo Weights button (moved up)
-        row = box.row(align=True)
-        row.operator("sub.transfer_exo_weights", text="Transfer Exo Weights")
-
-        # Align Smash Bones to Exo Bones button (moved down)
-        row = box.row(align=True)
-        row.operator("sub.align_exo_bones", text="Align Smash Bones to Exo Bones")
+        draw_unexo_steps(layout, context)
 
         return
 
@@ -409,23 +408,4 @@ def draw_exo_skel(layout, context):
     row = layout.row(align=True)
     row.operator(SUB_OP_make_combined_skeleton.bl_idname, text='Make New Combined Skeleton')
 
-    # Smart un-exo model section is duplicated here for when a bone list exists
-    layout.separator()
-    box = layout.box()
-    box.label(text="Smart un-exo model (for movesets)")
-
-    # Add explanatory text
-    row = box.row(align=True)
-    row.label(text="This process is primarily meant for movesets, not skins")
-
-    # Cleanup Unused Exo Bones button (at the top)
-    row = box.row(align=True)
-    row.operator("sub.cleanup_unused_exo_bones", text="Cleanup Unused Exo Bones")
-
-    # Transfer Exo Weights button (moved up)
-    row = box.row(align=True)
-    row.operator("sub.transfer_exo_weights", text="Transfer Exo Weights")
-
-    # Align Smash Bones to Exo Bones button (moved down)
-    row = box.row(align=True)
-    row.operator("sub.align_exo_bones", text="Align Smash Bones to Exo Bones")
+    draw_unexo_steps(layout, context)

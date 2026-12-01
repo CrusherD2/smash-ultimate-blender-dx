@@ -14,9 +14,12 @@ import traceback
 import bpy
 
 from ... import source
+from ..model.tools import armature_rolls
 from . import blender_property_extensions
 
 classes = [
+    armature_rolls.SUB_OT_set_armature_rolls,
+    armature_rolls.SUB_OT_set_unmatched_rolls,
     source.model.import_model.SUB_PT_import_model,
     source.model.import_model.SUB_OP_select_individual_model,
     source.model.import_model.SUB_OP_select_model_import_folder,
@@ -41,6 +44,7 @@ classes = [
     source.model.exo.exo_weight_transfer.SUB_OP_transfer_exo_weights,
     source.model.exo.exo_bone_align.SUB_OP_align_exo_bones,
     source.model.exo.exo_bone_cleanup.SUB_OP_cleanup_unused_exo_bones,
+    source.model.exo.exo_bone_cleanup.SUB_OP_remove_remaining_exo_bones,
     source.anim.import_anim.SUB_PT_import_anim,
     source.anim.import_anim.SUB_OP_import_anim,
     source.anim.import_anim.SUB_OP_toggle_animation_import_selection,
