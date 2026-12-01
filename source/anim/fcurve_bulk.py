@@ -24,6 +24,7 @@ run, which is more reliable than the running ``previous`` dict the per-frame
 inserts used -- it cannot be thrown off by bones stashed out of order.
 """
 import bpy
+import numpy as np
 
 from .fcurve_compat import ensure_fcurve_for_datablock, find_fcurve
 
@@ -298,16 +299,18 @@ class PoseKeyWriter:
             fcurve.update()
             return
 
-        flat = []
-        modes = []
-        for frame, value, interpolation in points:
-            flat.append(frame)
-            flat.append(value)
-            modes.append(interpolation)
+        count = len(points)
+        flat = np.empty(count * 2, dtype=np.float32)
+        modes = np.empty(count, dtype=np.int32)
+        for i, (frame, value, interpolation) in enumerate(points):
+            flat[i * 2] = frame
+            flat[i * 2 + 1] = value
+            modes[i] = interpolation
 
-        fcurve.keyframe_points.add(count=len(points))
-        fcurve.keyframe_points.foreach_set('co', flat)
-        fcurve.keyframe_points.foreach_set('interpolation', modes)
+        kp = fcurve.keyframe_points
+        kp.add(count=count)
+        kp.foreach_set('co', flat)
+        kp.foreach_set('interpolation', modes)
         fcurve.update()
 
 
@@ -317,5 +320,5 @@ def set_interpolation(fcurve, identifier='LINEAR'):
     if not count:
         return
     fcurve.keyframe_points.foreach_set(
-        'interpolation', [_interpolation_value(identifier)] * count)
+        'interpolation', np.full(count, _interpolation_value(identifier), dtype=np.int32))
     fcurve.update()

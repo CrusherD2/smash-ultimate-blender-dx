@@ -2897,13 +2897,14 @@ class BakeConstrainedActions(bpy.types.Operator):
                                 continue
                             sap_action.name = f"{target_armature_name} {match.group('rest')}"
 
-                    for _old_action, baked_action in pairs:
+                    for _old_action, baked_action in reversed(pairs):
                         sap_data_action_name = f"{target_armature_name} {baked_action.name} SAP Data"
                         sap_data_action = bpy.data.actions.get(sap_data_action_name)
                         if sap_data_action:
                             if not bake_armature.data.animation_data:
                                 bake_armature.data.animation_data_create()
                             bake_armature.data.animation_data.action = sap_data_action
+                            break
 
                 clear_baked_pose_and_object_constraints(
                     bake_armature,

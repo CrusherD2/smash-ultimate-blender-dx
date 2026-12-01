@@ -935,7 +935,73 @@ def action_frame_range_safe(action):
     return 1, 1
 
 
-def _expand_bake_armatures(armatures):
+def _build_sap_armature_map():
+    """Map ``bone_action_name -> armature_name`` from ``{armature} {action} SAP Data`` actions in O(N)."""
+    suffix = " SAP Data"
+    sap_map = {}
+    armature_names = {ob.name for ob in bpy.data.objects if getattr(ob, 'type', None) == 'ARMATURE'}
+    if not armature_names:
+        return sap_map
+    # Match longest armature name prefix first in case one armature name is a prefix of another.
+    sorted_armas = sorted(armature_names, key=len, reverse=True)
+    for action in bpy.data.actions:
+        aname = action.name
+        if not aname.endswith(suffix):
+            continue
+        stem = aname[:-len(suffix)]
+        for arma_name in sorted_armas:
+            prefix = arma_name + " "
+            if stem.startswith(prefix):
+                bone_action_name = stem[len(prefix):]
+                sap_map.setdefault(bone_action_name, arma_name)
+                break
+    return sap_map
+
+
+def _iter_action_fcurves_lazy(action):
+    """Yield F-curves without building intermediate lists or dedup sets."""
+    if action is None:
+        return
+    if uses_legacy_action_fcurves(action):
+        yield from action.fcurves
+        return
+    yielded = False
+    for channelbag in _iter_channelbags(action):
+        for fc in channelbag.fcurves:
+            yielded = True
+            yield fc
+    if not yielded:
+        for slot_type in ('ARMATURE', 'OBJECT'):
+            for fc in get_fcurves(action, id_type=slot_type):
+                yield fc
+
+
+def _action_matches_any_armature(action, armature_bone_sets, union_bones):
+    """Check if ``action`` resolves on any armature, exiting on the first hit."""
+    has_pose = False
+    non_pose_fcurves = []
+    for fc in _iter_action_fcurves_lazy(action):
+        dp = fc.data_path
+        if dp.startswith('pose.bones['):
+            has_pose = True
+            match = _POSE_BONE_NAME.match(dp)
+            if match and match.group(1) in union_bones:
+                return True, True
+        else:
+            non_pose_fcurves.append(fc)
+    if non_pose_fcurves:
+        for ob, _bones in armature_bone_sets:
+            path_resolve = ob.path_resolve
+            for fc in non_pose_fcurves:
+                try:
+                    _fcurve_resolves(path_resolve, fc)
+                    return True, has_pose
+                except ValueError:
+                    continue
+    return False, has_pose
+
+
+def _expand_bake_armatures(armatures, sap_map=None):
     """Include armatures referenced by SAP Data import pairs."""
     expanded = []
     seen = set()
@@ -948,13 +1014,19 @@ def _expand_bake_armatures(armatures):
     for ob in armatures:
         add_armature(ob)
 
+    if sap_map is None:
+        sap_map = _build_sap_armature_map()
+    if not sap_map:
+        return expanded
+
     for action in bpy.data.actions:
-        if _is_bake_backup_action(action) or not action_has_pose_fcurves(action):
+        if _is_bake_backup_action(action):
             continue
-        armature_name = sap_armature_name_for_action(action.name)
-        if not armature_name:
+        armature_name = sap_map.get(action.name)
+        if not armature_name or armature_name in seen:
             continue
-        add_armature(bpy.data.objects.get(armature_name))
+        if any(fc.data_path.startswith('pose.bones[') for fc in _iter_action_fcurves_lazy(action)):
+            add_armature(bpy.data.objects.get(armature_name))
 
     return expanded
 
@@ -964,24 +1036,28 @@ def collect_actions_for_armatures(armatures):
     Return actions that resolve on any of the given armatures and are eligible
     for retarget baking (skips SAP Data and _old backups).
     """
-    armatures = _expand_bake_armatures(armatures)
+    sap_map = _build_sap_armature_map()
+    armatures = _expand_bake_armatures(armatures, sap_map=sap_map)
     if not armatures:
         return []
 
     armature_names = {ob.name for ob in armatures}
+    armature_bone_sets = [(ob, {bone.name for bone in ob.data.bones}) for ob in armatures]
+    union_bones = set().union(*(bones for _, bones in armature_bone_sets))
     results = []
     seen = set()
     for action in bpy.data.actions:
         name = action.name
         if name in seen or _is_bake_backup_action(action):
             continue
-        if any(_action_valid_for_armature(action, ob) for ob in armatures):
+        matched, has_pose = _action_matches_any_armature(action, armature_bone_sets, union_bones)
+        if matched:
             seen.add(name)
             results.append(action)
             continue
-        if not action_has_pose_fcurves(action):
+        if not has_pose:
             continue
-        sap_armature = sap_armature_name_for_action(name)
+        sap_armature = sap_map.get(name)
         if sap_armature and sap_armature in armature_names:
             seen.add(name)
             results.append(action)
