@@ -1,64 +1,14 @@
-# Experimental Rust IK matching accelerator
-
-This library can evaluate pole-search candidates without repeated
-Blender dependency-graph updates. Python captures the pre-IK pose once per frame,
-Rust converts the detached numeric inputs and solves them, and Python retains
-the original search order, scoring and key writer. No Rust worker accesses
-Blender data. The standalone CLI is also retained for numerical diagnostics.
-The capture crosses the FFI as packed float32 (`sub_ik_create_packed`); every
-captured value is already float32 in Blender, so this carries exactly what the
-JSON capture (`sub_ik_create_raw`, still used with an older library) did.
-The capture itself is normally not an evaluation: `Factory.capture` composes
-the placed bases with Blender's own `convert_local_to_pose`, which reproduces
-the IK-muted evaluation bit for bit, and declines (falling back to evaluating)
-for transformed objects, live constraints and unmodelled inheritance.
-`SUB_IK_CAPTURE_VERIFY=1` evaluates anyway and counts mismatches.
+# Native component math & IK library
 
 The Windows x64 library is bundled at `native/bin/sub_ik_match_native.dll`.
-It is enabled by default where it is supported, on the corpus evidence in
-`docs/dev/native-ik-adoption.md`. Selection covers Blender 4.5 and 5.2,
-independent generated two-bone chains with spherical joints, one position goal and a
-pole target.
-Existing dependency checks must pass before selecting it. Custom solver
-constraints, IK limits/locks/stiffness, rotational goals, native IK stretch,
-other platforms/versions and missing binaries retain the Blender path.
 
-## Exactness and fallback
+It provides fast detached linear-algebra and expression-projection routines
+(`sub_component_*` ABI) used by `source/rig/components/component_native.py` for
+finger and custom component matching, with automatic NumPy fallbacks
+(`SUB_NATIVE_COMPONENTS=0` disables the native backend).
 
-The experimental accelerator checks convergence within Blender's minimum twelve
-iterations and rejects nearly collinear starting geometry. Neither check proves
-bit-exact compatibility: near-straight test cases still differ from Blender.
-The library returns a fallback status for rejected solves. The scheduler evaluates Blender at the
-same candidate angle and uses Blender for the rest of that chain's search in
-that frame. Native errors also fall back; cleanup releases all handles and
-restores the frame and constraint state if the operation raises.
-
-`SUB_NATIVE_IK=1` enables **verification mode**: every candidate is evaluated by
-Blender too, compared component by component, and Blender's matrices are used.
-This preserves exactness but adds overhead; it is for development, not acceleration.
-`SUB_NATIVE_IK=experimental` skips that verification and can change results.
-Do not rely on either when bit-exact matching is required rather than measured.
-With no environment override, ordinary matching and import now take the native path
-where the guards above admit it, and the previously optimized Blender path everywhere
-else. Add-on Preferences has a **Use Native IK Accelerator** toggle for modders who
-don't set environment variables; unticking it is equivalent to `SUB_NATIVE_IK=0`.
-An explicitly set `SUB_NATIVE_IK` (including `=1` or `=experimental`) always wins
-over that preference.
-
-The acceptance heuristics do not establish a numerical compatibility boundary.
-The diagnostic kernel's unrestricted iterations produced divergent results on
-difficult synthetic poses, so it is not used as a general replacement. Its
-one-sided Jacobi SVD is mathematically equivalent to the required decomposition
-but is not bit-compatible with every arithmetic path in Eigen. Tests compare
-accepted matrices and final keys exactly, with no rounding or epsilon allowance.
-Passing the tested cases is evidence of compatibility, not a proof over all
-possible rigs or floating-point inputs.
-
-Important compatibility details include Blender's f32 pole-angle trigonometry,
-f32 input conversion, reciprocal-based 3×3 inversion, Eigen's packet arithmetic
-for 4×4 inversion, paired SSE matrix sums, and rescaling only the X/Z output axes.
-Python `mathutils` matrix multiplication/inversion use different rounding paths
-and cannot substitute for these internal Blender operations.
+The crate also retains its standalone two-bone IK solver kernel and CLI from
+before limb IK moved to direct analytic calibration in `source/rig/ik/ik_channels.py`.
 
 ## Build and stage
 
@@ -81,34 +31,12 @@ cargo test --offline --locked --manifest-path native/ik_match/Cargo.toml --relea
 cargo build --offline --locked --manifest-path native/ik_match/Cargo.toml --release
 ```
 
-## Reproduce validation
+## Validation
 
 ```powershell
 $env:PYTHONIOENCODING='utf-8'
-python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/rig/test_native_default_blender.py
-$env:SUB_NATIVE_CASES='10000'
-python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/rig/test_native_ik_synthetic_blender.py
-python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/rig/test_native_ik_singular_blender.py
 python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/rig/test_component_native_blender.py
 ```
-
-The synthetic, singular, and component suites create their own rigs/cases.
-
-`SUB_NATIVE_IK=0` explicitly disables the native backend everywhere, and the
-**Use Native IK Accelerator** add-on preference offers the same off switch without
-an environment variable (the environment variable wins whenever it is set).
-`SUB_NATIVE_THREADS`
-selects one or four native threads. Frames and previous-angle candidates remain
-ordered; only independent limbs are eligible for native batch execution.
-One thread is the default: measured whole-operation times were faster than with
-four threads because each live batch contains at most four very small solves.
-The larger detached CLI batches still benefit from four threads.
-
-The standalone CLI accepts `input.json output.json [threads] [runs]`, warming
-its pool before timed batches. Its timings exclude process startup, parsing,
-export and serialization; they must not be presented as complete matching or
-import times. `SUB_NATIVE_STRICT=0` is available only for diagnostic runs that
-record mismatches without failing.
 
 ## Provenance and licenses
 

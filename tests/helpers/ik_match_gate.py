@@ -11,10 +11,9 @@ MODULE = None
 
 # Set by the importing test script, which has already resolved the add-on module.
 def bind(module_name):
-    global ik, ik_native, diag, MODULE
+    global ik, diag, MODULE
     MODULE = module_name
     ik = importlib.import_module(MODULE + '.source.rig.ik.ik_channels')
-    ik_native = importlib.import_module(MODULE + '.source.rig.ik.ik_native')
     diag = importlib.import_module(MODULE + '.source.rig.ik.ik_match_diag')
 
 

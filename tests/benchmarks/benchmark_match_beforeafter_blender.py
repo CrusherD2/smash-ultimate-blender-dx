@@ -3,8 +3,7 @@
 Runs on both the pre-merge and post-merge trees, so the same numbers can be
 compared directly. Prints one MATCH line per repeat plus a MATCH_SUMMARY.
 
-SUB_MATCH_RUNS repeats (default 3). Native mode comes from SUB_NATIVE_IK as
-usual; unset is the shipped default.
+SUB_MATCH_RUNS repeats (default 3).
 """
 from pathlib import Path
 import importlib
@@ -17,11 +16,7 @@ exec(compile(fixture.read_text().split('addon_utils.disable(MODULE')[0], str(fix
 
 ik = importlib.import_module(MODULE + '.source.rig.ik.ik_channels')
 diag = importlib.import_module(MODULE + '.source.rig.ik.ik_match_diag')
-try:
-    native = importlib.import_module(MODULE + '.source.rig.ik.ik_native')
-    MODE = native.mode()
-except Exception:
-    MODE = os.environ.get('SUB_NATIVE_IK', 'n/a')
+MODE = 'analytic'
 
 BASELINE = Path(os.environ.get('SUB_BASELINE_BLEND',
                                ROOT / '.tests/benchmarks/ik_apply/out/baseline.blend'))

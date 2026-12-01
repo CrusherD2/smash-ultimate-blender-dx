@@ -1214,7 +1214,7 @@ def _solver_chain(obj, plan, fk):
             head = worlds[name] @ offset
         else:
             worlds[name] = Matrix.LocRotScale(head, rotation, fk[name].to_scale())
-    _nudge_straight(plan, worlds, _forward_world(plan, fk))
+    nudged = _nudge_straight(plan, worlds, _forward_world(plan, fk))
     for index, name in enumerate(path):
         solver = obj.pose.bones[PREFIX + name]
         basis = _basis(solver, worlds[name], worlds[path[index - 1]] if index else above)
@@ -1224,7 +1224,7 @@ def _solver_chain(obj, plan, fk):
         # Offset bones share the solver rest, so this rotation turns the solver back into FK.
         offset = worlds[name].to_quaternion().inverted() @ fk[name].to_quaternion()
         bases[name].append(Matrix.LocRotScale(None, offset, None))
-    return {name: tuple(value) for name, value in bases.items()}, worlds
+    return {name: tuple(value) for name, value in bases.items()}, worlds, nudged
 
 
 # Below this bend (fraction of limb length) a limb counts as straight; the solver
@@ -1264,7 +1264,7 @@ def _nudge_straight(plan, worlds, forward):
     moved_effector = swing @ effector
     second = (moved_effector - moved_joint).rotation_difference(effector - moved_joint).to_matrix().to_4x4()
     fold = Matrix.Translation(moved_joint) @ second @ Matrix.Translation(-moved_joint)
-    for index, name in enumerate(path):
+    for index, name in enumerate(path[:-1]):
         worlds[name] = (swing if index < split else fold @ swing) @ worlds[name]
     return True
 
@@ -1367,37 +1367,67 @@ def _pole_world(obj, plan, worlds, angle, at_bend):
         up = offset if offset is not None and offset.length > 1e-6 else axis.orthogonal()
     root = worlds[path[0]].translation
     along = axis * axis.dot(worlds[plan['bend']].translation - root)
-    distance = max(_chain_rest_length(obj, path), 0.5)
+    distance = max(plan['length'], 0.5)
     return Matrix.Translation(root + along + up.normalized() * distance) @ orientation
 
 
 def _write_match(obj, plans, samples, writer):
     """Stash solver, pose chain and control keys that reproduce the sampled FK pose."""
     frames = sorted(samples)
+    pose_bones = obj.pose.bones
+    nudged_frames = set()
     for plan in plans:
         path = plan['path']
-        solved = {frame: _solver_chain(obj, plan, samples[frame]) for frame in frames}
-        solve = solve_bone(obj, plan['names']).constraints['SUB IK Solve']
+        solved = {}
+        for frame in frames:
+            bases, worlds, nudged = _solver_chain(obj, plan, samples[frame])
+            solved[frame] = (bases, worlds)
+            if nudged:
+                nudged_frames.add(frame)
+        owner = solve_bone(obj, plan['names'])
+        solve = owner.constraints['SUB IK Solve']
         at_bend = features(obj, plan['kind'], plan['pole'])['pull']
         # A one-frame match keeps the limb's angle when it works, so neighbours stay put.
-        owner = solve_bone(obj, plan['names'])
         preferred = solve.pole_angle if len(frames) == 1 and owner.get(FITTED_KEY) else None
         angle = 0.0 if at_bend else fit_pole_angle([solved[f][1] for f in frames], plan, preferred)
-        target = obj.pose.bones[plan['target']]
+        target = pose_bones[plan['target']]
         target.rotation_mode = 'QUATERNION'
         # Reverse feet aim the solver at FootTarget, a child of FootIK.
         goal_to_target = _rest_relation(obj, plan['goal'], plan['target'])
-        pole = obj.pose.bones[plan['pole']]
+        pole = pose_bones[plan['pole']]
+        pole_path = solve.path_from_id('pole_angle')
+        pole_group = PREFIX + path[-1]
+        bone_triples = [
+            (name, pose_bones[PREFIX + name], pose_bones[POSE_PREFIX + name],
+             pose_bones.get(OFFSET_PREFIX + name))
+            for name in path
+        ]
+        foot = plan['foot']
+        foot_ctx = None
+        if foot:
+            roll, toe, output, fk_toe = foot
+            toe_pb = pose_bones[toe]
+            toe_rel = _rest_relation(obj, plan['target'], toe_pb.parent.name)
+            art_ctx = None
+            articulation = plan['articulation']
+            if articulation:
+                bend, basis_name, root_toe = articulation
+                basis_pb = pose_bones[basis_name]
+                art_ctx = (
+                    pose_bones[bend], basis_pb, root_toe,
+                    _rest_relation(obj, plan['target'], basis_pb.parent.name),
+                )
+            foot_ctx = (pose_bones[roll], pose_bones[output], toe_pb, fk_toe, toe_rel, art_ctx)
+        identity = Matrix.Identity(4)
         for frame in frames:
             fk = samples[frame]
             bases, worlds = solved[frame]
-            for name in path:
+            for name, solver_pb, pose_pb, offset_pb in bone_triples:
                 fk_basis, solver_basis, offset_basis = bases[name]
-                writer.stash_matrix_basis(obj.pose.bones[PREFIX + name], frame, solver_basis)
-                writer.stash_matrix_basis(obj.pose.bones[POSE_PREFIX + name], frame, fk_basis)
-                offset = obj.pose.bones.get(OFFSET_PREFIX + name)
-                if offset is not None:
-                    writer.stash_matrix_basis(offset, frame, offset_basis)
+                writer.stash_matrix_basis(solver_pb, frame, solver_basis)
+                writer.stash_matrix_basis(pose_pb, frame, fk_basis)
+                if offset_pb is not None:
+                    writer.stash_matrix_basis(offset_pb, frame, offset_basis)
             goal = fk[path[-1]].copy()
             goal.translation = _effector(worlds, plan)
             placement = goal @ goal_to_target
@@ -1405,30 +1435,124 @@ def _write_match(obj, plans, samples, writer):
             if at_bend:
                 bent = _bend_angle(worlds, plan)
                 angle = bent if bent is not None else angle
-            writer.stash_channel(solve.path_from_id('pole_angle'), 0, frame, angle, PREFIX + path[-1])
+            writer.stash_channel(pole_path, 0, frame, angle, pole_group)
             pole_world = _pole_world(obj, plan, worlds, angle, at_bend)
             if pole_world is not None:
                 writer.stash_matrix_basis(pole, frame, _basis(pole, pole_world, None))
-            foot = plan['foot']
-            if not foot:
+            if foot_ctx is None:
                 continue
-            roll, toe, output, fk_toe = foot
+            roll_pb, output_pb, toe_pb, fk_toe, toe_rel, art_ctx = foot_ctx
             # The goal hangs off the roll at rest; a stray pose there would move the solve.
-            writer.stash_matrix_basis(obj.pose.bones[roll], frame, Matrix.Identity(4))
-            writer.stash_matrix_basis(obj.pose.bones[output], frame, Matrix.Identity(4))
-            toe_pb = obj.pose.bones[toe]
-            writer.stash_matrix_basis(toe_pb, frame, _basis(
-                toe_pb, fk[fk_toe], placement @ _rest_relation(obj, plan['target'], toe_pb.parent.name)))
-            articulation = plan['articulation']
-            if articulation:
-                bend, basis_name, root_toe = articulation
-                writer.stash_matrix_basis(obj.pose.bones[bend], frame, Matrix.Identity(4))
-                basis_pb = obj.pose.bones[basis_name]
-                writer.stash_matrix_basis(basis_pb, frame, _basis(
-                    basis_pb, fk[root_toe],
-                    placement @ _rest_relation(obj, plan['target'], basis_pb.parent.name)))
+            writer.stash_matrix_basis(roll_pb, frame, identity)
+            writer.stash_matrix_basis(output_pb, frame, identity)
+            writer.stash_matrix_basis(toe_pb, frame, _basis(toe_pb, fk[fk_toe], placement @ toe_rel))
+            if art_ctx is not None:
+                bend_pb, basis_pb, root_toe, basis_rel = art_ctx
+                writer.stash_matrix_basis(bend_pb, frame, identity)
+                writer.stash_matrix_basis(basis_pb, frame, _basis(basis_pb, fk[root_toe], placement @ basis_rel))
         _set_pole_angle(obj, owner, solve, angle)
         owner[FITTED_KEY] = True
+    return nudged_frames
+
+
+def _uniform_positive_matrix(matrix, tol=1e-4):
+    """True when the upper-left 3x3 is a uniform positive-scale rotation (no shear)."""
+    m3 = matrix.to_3x3()
+    c0, c1, c2 = m3.col[0], m3.col[1], m3.col[2]
+    l0, l1, l2 = c0.length, c1.length, c2.length
+    if l0 < 1e-5 or abs(l0 - l1) > tol * l0 or abs(l0 - l2) > tol * l0:
+        return False
+    s2 = l0 * l0
+    if abs(c0.dot(c1)) > tol * s2 or abs(c0.dot(c2)) > tol * s2 or abs(c1.dot(c2)) > tol * s2:
+        return False
+    return m3.determinant() > 0.0
+
+
+_KNOWN_SOLVER_CONSTRAINTS = frozenset({'SUB IK Solve', 'SUB IK End Rotation', 'SUB IK End Scale'})
+_OBJECT_SCALE_PATHS = frozenset({'scale', 'delta_scale'})
+
+
+def _can_skip_refine(obj, plans, samples):
+    """True only when Blender's IK solve is guaranteed to land on the analytic seed.
+
+    Declines on non-uniform object/parent/limb scale, non-FULL inherit_scale,
+    Arm/Leg Pull, Progressive Scale, custom 3+ bone chains, IK limits/locks/
+    stiffness, active NLA/Animation Layers, or custom solver constraints.
+    """
+    if obj.pose.ik_solver != 'LEGACY' or obj.pose.use_auto_ik:
+        return False
+    if not (_uniform_positive_matrix(obj.matrix_basis) and _uniform_positive_matrix(obj.matrix_world)):
+        return False
+    anim = obj.animation_data
+    if anim is not None:
+        if anim.use_nla and any(not t.mute for t in anim.nla_tracks):
+            return False
+        if anim.action is not None:
+            from ...anim.fcurve_compat import get_all_action_fcurves
+            if any(not fc.mute and fc.data_path in _OBJECT_SCALE_PATHS
+                   for fc in get_all_action_fcurves(anim.action, id_type='OBJECT')):
+                return False
+        if any(fc.data_path in _OBJECT_SCALE_PATHS for fc in anim.drivers):
+            return False
+    pose_bones = obj.pose.bones
+    check_names = set()
+    for plan in plans:
+        path = plan['path']
+        if len(path) != 3:
+            return False
+        used = features(obj, plan['kind'], plan['pole'])
+        if used['pull'] or used['scale']:
+            return False
+        solve = solve_bone(obj, plan['names']).constraints.get('SUB IK Solve')
+        if solve is None or solve.mute or solve.influence != 1.0 or solve.use_stretch:
+            return False
+        if plan['parent']:
+            check_names.add(plan['parent'])
+        for index, name in enumerate(path):
+            check_names.add(name)
+            solver = pose_bones[PREFIX + name]
+            expected_inherit = ('FULL',) if index == 0 else ('NONE', 'FULL')
+            if solver.bone.inherit_scale not in expected_inherit or not solver.bone.use_inherit_rotation:
+                return False
+            if (solver.lock_ik_x or solver.lock_ik_y or solver.lock_ik_z
+                    or solver.use_ik_limit_x or solver.use_ik_limit_y or solver.use_ik_limit_z
+                    or solver.ik_stiffness_x != 0.0 or solver.ik_stiffness_y != 0.0
+                    or solver.ik_stiffness_z != 0.0):
+                return False
+            for con in solver.constraints:
+                if con.name not in _KNOWN_SOLVER_CONSTRAINTS:
+                    if not con.mute:
+                        return False
+                elif index == len(path) - 1 and (con.mute or con.influence != 1.0):
+                    return False
+        if plan['foot']:
+            for cname in plan['foot'][:3]:
+                cb = pose_bones.get(cname)
+                if cb is None or cb.bone.inherit_scale != 'FULL':
+                    return False
+                if any(not con.mute for con in cb.constraints):
+                    return False
+    for fk in samples.values():
+        for name in check_names:
+            if not _uniform_positive_matrix(fk[name]):
+                return False
+    return True
+
+
+def _refine_match_samples(context, obj, plans, samples, nudged_frames):
+    """Select which frames actually need evaluated offset refinement, then refine."""
+    from ...anim import fcurve_bulk
+    if _can_skip_refine(obj, plans, samples):
+        if not nudged_frames:
+            return
+        subset = {f: samples[f] for f in nudged_frames if f in samples}
+        if not subset:
+            return
+    else:
+        subset = samples
+    refined = _StoredSink(obj, fcurve_bulk.PoseKeyWriter(obj))
+    _refine_offsets(context, obj, plans, subset, writer=refined)
+    refined.flush()
 
 
 def _refine_offsets(context, obj, plans, samples, writer=None):
@@ -1502,14 +1626,33 @@ class _StoredSink:
     def __init__(self, obj, writer=None):
         self.obj, self.writer = obj, writer
         self.poles = {}
+        self._meta = {}
         for pb in obj.pose.bones:
             pole = obj.pose.bones.get(pb.bone.get(POLE_STORE_KEY) or '')
             solve = pb.constraints.get('SUB IK Solve')
             if pole is not None and solve is not None:
-                self.poles[solve.path_from_id('pole_angle')] = pole
+                self.poles[solve.path_from_id('pole_angle')] = (
+                    pole, _prop_path(pole, POLE_ANGLE_PROP), pole.name)
+
+    def _bone_meta(self, pose_bone):
+        name = pose_bone.name
+        meta = self._meta.get(name)
+        if meta is not None:
+            return meta
+        owner = store_owner(self.obj, pose_bone)
+        if owner is None:
+            meta = (None, None, ())
+        else:
+            ch = tuple(
+                (attr, prop, _prop_path(owner, prop), attr == 'rotation_quaternion')
+                for attr, _size, prop in stored_channels(pose_bone)
+            )
+            meta = (owner, owner.name, ch)
+        self._meta[name] = meta
+        return meta
 
     def stash_matrix_basis(self, pose_bone, frame, basis):
-        owner = store_owner(self.obj, pose_bone)
+        owner, owner_name, channels = self._bone_meta(pose_bone)
         if owner is None:
             if self.writer is None:
                 pose_bone.matrix_basis = basis
@@ -1517,25 +1660,25 @@ class _StoredSink:
                 self.writer.stash_matrix_basis(pose_bone, frame, basis)
             return
         location, rotation, scale = basis.decompose()
-        for attr, _size, prop in stored_channels(pose_bone):
-            values = _channel_values(attr, pose_bone.rotation_mode, location, rotation, scale)
+        rot_mode = pose_bone.rotation_mode
+        for attr, prop, path, is_quat in channels:
+            values = _channel_values(attr, rot_mode, location, rotation, scale)
             if self.writer is None:
                 owner[prop] = values
                 # Setting an ID property sends no update, so the drivers would not re-read it.
                 self.obj.update_tag(refresh={'OBJECT'})
             else:
-                self.writer.stash_vector(_prop_path(owner, prop), frame, values, owner.name,
-                                         quaternion=attr == 'rotation_quaternion')
+                self.writer.stash_vector(path, frame, values, owner_name, quaternion=is_quat)
 
     def stash_channel(self, data_path, index, frame, value, group=''):
-        pole = self.poles.get(data_path)
+        pole_entry = self.poles.get(data_path)
         if self.writer is None:
-            if pole is not None:
-                pole[POLE_ANGLE_PROP] = float(value)
+            if pole_entry is not None:
+                pole_entry[0][POLE_ANGLE_PROP] = float(value)
                 self.obj.update_tag(refresh={'OBJECT'})
             return
-        if pole is not None:
-            data_path, group = _prop_path(pole, POLE_ANGLE_PROP), pole.name
+        if pole_entry is not None:
+            data_path, group = pole_entry[1], pole_entry[2]
         self.writer.stash_channel(data_path, index, frame, value, group)
 
     def flush(self):
@@ -1861,17 +2004,22 @@ def match(context, obj, limbs='BOTH', entire=True, key=True, clean=False, _batch
                 ik_match_fast.suspend_viewport_handlers():
             for con, _ in states:
                 con.mute = True
-            for frame in frames:
-                scene.frame_set(frame)
-                context.view_layer.update()
-                samples[frame] = {name: obj.pose.bones[name].matrix.copy() for name in names}
+            samples = None
+            if _fast and len(frames) > 1 and obj.animation_data and obj.animation_data.action:
+                from ...anim.fcurve_compat import get_all_action_fcurves
+                curves = get_all_action_fcurves(obj.animation_data.action, id_type='OBJECT')
+                samples = ik_match_fast.sample_fk(obj, frames, names, curves)
+            if samples is None:
+                samples = {}
+                for frame in frames:
+                    scene.frame_set(frame)
+                    context.view_layer.update()
+                    samples[frame] = {name: obj.pose.bones[name].matrix.copy() for name in names}
             if key:
                 writer = _StoredSink(obj, fcurve_bulk.PoseKeyWriter(obj))
-                _write_match(obj, plans, samples, writer)
+                nudged_frames = _write_match(obj, plans, samples, writer)
                 writer.flush()
-                refined = _StoredSink(obj, fcurve_bulk.PoseKeyWriter(obj))
-                _refine_offsets(context, obj, plans, samples, writer=refined)
-                refined.flush()
+                _refine_match_samples(context, obj, plans, samples, nudged_frames)
                 _linear_match_curves(obj, plans)
             else:
                 _write_match(obj, plans, {original: samples[original]}, _StoredSink(obj))

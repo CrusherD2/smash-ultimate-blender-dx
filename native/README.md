@@ -1,18 +1,6 @@
 # Smash Viewport native plugin
 
-The independent [Rust IK accelerator](ik_match/README.md) speeds up Position IK
-Controls and animation import. It is **enabled by default** on Windows x64 under
-Blender 4.5 and 5.2; every other platform, Blender version, and unsupported rig
-or constraint setup keeps Blender's own solver, as does every per-frame fallback.
-`SUB_NATIVE_IK=0` turns it off everywhere and `SUB_NATIVE_IK=1` verifies each
-native candidate against Blender — results are not guaranteed bit-identical to
-Blender's backend on degenerate geometry, so use one of those where exactness
-must be guaranteed rather than measured. Add-on Preferences also has a
-**Use Native IK Accelerator** toggle for anyone who doesn't set environment
-variables; unticking it behaves like `SUB_NATIVE_IK=0`, but an explicitly set
-`SUB_NATIVE_IK` always takes precedence over the preference. See
-[the adoption evidence](../docs/dev/native-ik-adoption.md). Its
-build and validation are separate from the viewport renderer described below.
+The separate [native component math library](ik_match/README.md) (`native/bin/sub_ik_match_native.dll`) accelerates finger and custom component matching via `source/rig/components/component_native.py` with automatic NumPy fallbacks (`SUB_NATIVE_COMPONENTS=0` to disable). Its build and validation are independent from the viewport renderer described below.
 
 Blender's Python GPU overlay cannot match SSBH Editor. This crate wraps
 `ssbh_wgpu` (the same renderer SSBH Editor uses), renders offscreen, and the

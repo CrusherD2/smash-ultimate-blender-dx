@@ -1,39 +1,12 @@
-"""Restricted exact IK sampling and isolated Blender evaluation.
+"""Restricted exact detached FK sampling and viewport handler suspension.
 
-The numerical solver and pole-search order remain Blender's existing path.
-Unsupported animation/dependencies keep the ordinary scene evaluation path.
+Unsupported animation/dependencies fall back to the ordinary scene evaluation path.
 """
 from contextlib import contextmanager
 import bpy
 from mathutils import Matrix
 from ...anim.tools import pose_math
 from . import ik_match_diag as diag
-
-
-def _closure(clone, obj, direct, pinned=()):
-    """Retained bone set: `direct` plus parents and constraint targets.
-
-    `pinned` has no current caller -- keep it. The preserved experiment at
-    docs/benchmarks/isolated-dependencies-2026-09-13-reductions.patch
-    re-applies `_closure(clone, obj, direct, pinned)`; dropping this
-    parameter would break that documented reproduce path.
-    """
-    needed = set(direct)
-    while True:
-        old = set(needed)
-        for name in old:
-            pb = clone.pose.bones.get(name)
-            if pb is None:
-                continue
-            if pb.parent and name not in pinned:
-                needed.add(pb.parent.name)
-            for con in pb.constraints:
-                for prop, sub in (('target', 'subtarget'),
-                                  ('pole_target', 'pole_subtarget')):
-                    if getattr(con, prop, None) in (obj, clone):
-                        needed.add(getattr(con, sub, ''))
-        if needed == old:
-            return needed
 
 
 def known_handlers():
@@ -159,133 +132,39 @@ def sample_fk(obj, frames, names, curves):
                        key=lambda b:len(b.parent_recursive))
         offsets, channels = {}, {}
         identity = Matrix.Identity(4)
+        bone_steps = []
         for pb in bones:
             offset = pb.bone.matrix.to_4x4()
             offset.translation = pb.bone.head
             if pb.parent:
                 offset[1][3] += pb.parent.bone.length
             offsets[pb.name] = offset
+            bone_steps.append((
+                pb.name,
+                pb,
+                pb.bone.convert_local_to_pose,
+                offset,
+                pb.parent.name if pb.parent else None,
+            ))
             for p in props:
-                channels[pb.path_from_id()+'.'+p] = (pb,p)
-        relevant = [(fc,*channels[fc.data_path]) for fc in curves
+                channels[pb.path_from_id()+'.'+p] = (getattr(pb, p), p)
+        relevant = [(fc.evaluate, channels[fc.data_path][0], fc.array_index) for fc in curves
                     if not fc.mute and fc.data_path in channels]
         result = {}
         for frame in frames:
-            for fc,pb,p in relevant:
-                getattr(pb,p)[fc.array_index] = fc.evaluate(frame)
+            for evaluate, prop_val, array_index in relevant:
+                prop_val[array_index] = evaluate(frame)
             worlds = {}
-            for pb in bones:
-                kwargs = (dict(parent_matrix=worlds[pb.parent.name],
-                               parent_matrix_local=identity) if pb.parent else {})
-                worlds[pb.name] = pb.bone.convert_local_to_pose(
-                    pb.matrix_basis,offsets[pb.name],**kwargs)
-            result[frame] = {n:worlds[n] for n in names}
+            for name, pb, convert, offset, parent_name in bone_steps:
+                if parent_name is not None:
+                    worlds[name] = convert(
+                        pb.matrix_basis, offset,
+                        parent_matrix=worlds[parent_name],
+                        parent_matrix_local=identity)
+                else:
+                    worlds[name] = convert(pb.matrix_basis, offset)
+            result[frame] = {n: worlds[n] for n in names}
         diag.accept('sample')
         return result
     finally:
         bpy.data.objects.remove(clone)
-
-
-def can_isolate(obj, jobs, ik):
-    """Called only after the existing full dependency guard passes.
-
-    Returns a truthy value when isolation is allowed and ``None`` when it is
-    not; the reason for a rejection is recorded under the ``isolate`` guard.
-    """
-    if not known_handlers():
-        return diag.reject('isolate', 'foreign_handler')
-    if obj.mode not in {'OBJECT', 'POSE'}:
-        return diag.reject('isolate', 'object_mode')
-    if obj.pose.ik_solver != 'LEGACY':
-        return diag.reject('isolate', 'itasc_solver')
-    if obj.pose.use_auto_ik:
-        return diag.reject('isolate', 'auto_ik')
-    for _, names, target, _ in jobs:
-        path = ik.limb_path(obj, names)
-        solver = obj.pose.bones[ik.PREFIX + path[-2]]
-        endpoint = obj.pose.bones[ik.PREFIX + path[-1]]
-        if solver.constraints['SUB IK Solve'].mute:
-            return diag.reject('isolate', 'muted_solver')
-        if any(c.mute for c in ik.end_constraints(endpoint)):
-            return diag.reject('isolate', 'muted_endpoint')
-        if obj.pose.bones[target].rotation_mode != 'QUATERNION':
-            return diag.reject('isolate', 'target_rotation_mode')
-    diag.accept('isolate')
-    return True
-
-
-@contextmanager
-def isolated(context, obj, jobs, ik):
-    """Minimal solver dependency closure; preserve rest data and RNA settings.
-
-    Keep ancestors, including their animation and scale inheritance. Pruning
-    must leave every retained rest matrix exactly unchanged, otherwise fall back.
-    The destination writer still belongs to the original object.
-    """
-    scene = clone = data = view = None
-    valid = False
-    try:
-        with diag.stage('isolate'):
-            scene = bpy.data.scenes.new('SUB temporary IK solve')
-            clone = obj.copy()
-            data = obj.data.copy()
-            clone.data = data
-            scene.collection.objects.link(clone)
-            view = scene.view_layers[0]
-            view.objects.active = clone
-            clone.select_set(True,view_layer=view)
-            direct = set()
-            for _,names,target,pole in jobs:
-                direct.update(ik.PREFIX+n for n in ik.limb_path(obj,names))
-                # Correction bones are written by the solve, but nothing the
-                # closure walks *reads* them -- they are children of the solve
-                # bones, and _closure only follows parents and constraint
-                # targets. Name them directly or pruning drops them and
-                # _match_chain_steps silently stops writing the residual.
-                direct.update(ik.CORRECTION_PREFIX+n for n in ik.limb_path(obj,names))
-                direct.update((target,pole))
-                direct.update((ik.foot_controls(names,obj) or ())[:3])
-                direct.update((ik.toe_articulation(obj,names) or ())[:2])
-            needed = _closure(clone, obj, direct)
-            for pb in clone.pose.bones:
-                for con in pb.constraints:
-                    for prop in ('target','pole_target','space_object'):
-                        if getattr(con,prop,None) == obj:
-                            setattr(con,prop,clone)
-            if clone.animation_data:
-                removed = tuple(pb.path_from_id()+'.' for pb in clone.pose.bones if pb.name not in needed)
-                for fc in list(clone.animation_data.drivers):
-                    if fc.data_path.startswith(removed):
-                        clone.animation_data.drivers.remove(fc)
-                        continue
-                    for var in fc.driver.variables:
-                        for target in var.targets:
-                            if target.id == obj.data:
-                                target.id = data
-                            elif target.id == obj:
-                                target.id = clone
-            with context.temp_override(scene=scene,view_layer=view,object=clone,active_object=clone):
-                bpy.ops.object.mode_set(mode='EDIT')
-                for bone in list(data.edit_bones):
-                    if bone.name not in needed:
-                        data.edit_bones.remove(bone)
-                bpy.ops.object.mode_set(mode='OBJECT')
-                rows = lambda m: tuple(tuple(r) for r in m)
-                valid = all(rows(b.matrix_local) == rows(obj.data.bones[b.name].matrix_local)
-                            and rows(b.matrix) == rows(obj.data.bones[b.name].matrix)
-                            and tuple(b.head) == tuple(obj.data.bones[b.name].head)
-                            and b.length == obj.data.bones[b.name].length for b in data.bones)
-            if not valid:
-                diag.reject('isolate', 'rest_data_changed')
-        if valid:
-            with context.temp_override(scene=scene,view_layer=view,object=clone,active_object=clone):
-                yield context, clone, scene
-    finally:
-        if clone is not None:
-            bpy.data.objects.remove(clone,do_unlink=True)
-        if data is not None:
-            bpy.data.armatures.remove(data)
-        if scene is not None:
-            bpy.data.scenes.remove(scene)
-    if not valid:
-        yield context, obj, context.scene

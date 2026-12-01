@@ -404,27 +404,17 @@ The **Retargeting** panel in the Ultimate tab embeds Expy Kit in a six-step work
 
 Model import converts textures concurrently and groups vertex-weight writes. Animation import caches track data and avoids repeated pose evaluation where bone inheritance permits it; visibility drivers are replaced cleanly instead of accumulating duplicate variables. Model export reduces mode changes and mesh processing, while texture export uses up to four external encoders with temporary-file cleanup.
 
-IK matching is exact against its FK source: `BL_SUB_IK_MATCH_` correction bones
-key the residual between the solved and the sampled pose, so the deform bones
-land on the FK motion they were matched from. Whole-animation matching samples FK
-from F-Curves instead of stepping the scene frame and runs the pole search on a
-minimal isolated copy of the rig, roughly halving match and import times; both
-fall back to ordinary scene evaluation whenever their guards cannot prove the fast
-path is equivalent. Component matching shares one dependency-graph update per
-parent level, and finger matching fits sliders linearly with batched circle
-corrections.
+IK matching reproduces its FK source 1:1 via direct analytic pole calibration
+and per-control stored solver/offset/pose channels, without iterative pole
+searching. Whole-animation matching samples FK directly from F-Curves when
+guards prove equivalence and skips redundant post-solve refinement when the
+chain has uniform scale and standard two-bone constraints, falling back to
+ordinary Blender scene evaluation whenever needed. Component matching shares
+one dependency-graph update per parent level, and finger/component matching
+uses a bundled [Rust math library](native/ik_match/README.md) with automatic
+NumPy fallbacks (`SUB_NATIVE_COMPONENTS=0` to disable).
 
-A bundled [Rust IK accelerator](native/ik_match/README.md) is enabled by default
-on Windows x64 under Blender 4.5 and 5.2 and roughly halves those times again.
-Every other platform, Blender version, and unsupported rig or constraint setup
-keeps Blender's own solver. Untick **Use Native IK Accelerator** in the add-on
-preferences to turn it off, or set `SUB_NATIVE_IK=0` (off everywhere) or
-`SUB_NATIVE_IK=1` (verify every native result against Blender), which override
-the preference. Results are measured against Blender's backend rather than proven
-identical to it, so use `=0` or `=1` where exactness must be guaranteed.
-
-Set `SUB_IK_DIAG=1` for per-stage match timings, candidate counts, and the rate
-at which the accelerator hands chain-frames back to Blender.
+Set `SUB_IK_DIAG=1` for per-stage match diagnostics.
 
 ### Helper bones (`BL_*`)
 
