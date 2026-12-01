@@ -11,7 +11,6 @@ import importlib
 root = Path(__file__).resolve().parents[2]
 bench = root/'tests/benchmarks/benchmark_position_ik_blender.py'
 exec(compile(bench.read_text().split("\nfor repeat in range(int(os.environ.get('SUB_MATCH_RUNS'")[0], str(bench), 'exec'))
-os.environ['SUB_NATIVE_IK'] = '0'
 
 WATCHED = (
     ('source.anim.motion_list_ui', 'motion_list_auto_sync_handler'),
