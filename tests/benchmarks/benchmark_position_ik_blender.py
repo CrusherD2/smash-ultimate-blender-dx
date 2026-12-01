@@ -14,8 +14,7 @@ import time
 import json
 import hashlib
 
-_here = Path(__file__).resolve().parent
-fixture = (_here if (_here / 'test_addon_registration_blender.py').is_file() else _here.parent) / 'test_addon_registration_blender.py'
+fixture = next(p for p in Path(__file__).resolve().parents if (p / 'core' / 'test_addon_registration_blender.py').is_file()) / 'core' / 'test_addon_registration_blender.py'
 exec(compile(fixture.read_text().split('addon_utils.disable(MODULE')[0], str(fixture), 'exec'))
 ik = importlib.import_module(MODULE + '.source.rig.ik.ik_channels')
 curves = importlib.import_module(MODULE + '.source.anim.fcurve_compat')

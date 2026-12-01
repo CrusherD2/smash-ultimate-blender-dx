@@ -21,9 +21,9 @@ for preference in (True, False):
             assert rig.off_mode_hiding_enabled(arm)
             for mode in ('OBJECT', 'POSE'):
                 bpy.ops.object.mode_set(mode=mode)
-                assert all(arm.pose.bones[name].hide == (not enabled) for name in controls), (limbs, mode, enabled)
-                assert all(arm.pose.bones[name].hide == (enabled and preference) for name in originals), (limbs, mode, enabled)
-                assert not any(arm.pose.bones[part + suffix].hide for part in ('Leg', 'Knee', 'Shoulder', 'Arm') for suffix in suffixes)
+                assert all(pose_hidden(arm.pose.bones[name]) == (not enabled) for name in controls), (limbs, mode, enabled)
+                assert all(pose_hidden(arm.pose.bones[name]) == (enabled and preference) for name in originals), (limbs, mode, enabled)
+                assert not any(pose_hidden(arm.pose.bones[part + suffix]) for part in ('Leg', 'Knee', 'Shoulder', 'Arm') for suffix in suffixes)
                 if mode == 'POSE':
                     visible = {bone.name for bone in bpy.context.visible_pose_bones}
                     assert (controls <= visible) if enabled else not controls.intersection(visible)

@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as folder:
         first_blender_frame=1,last_blender_frame=3,transform_compensate_scale=False,
         transform_override_translation=False,transform_override_rotation=False,
         transform_override_scale=False,transform_override_compensate_scale=False,
-        report=lambda *args:None)
+        report=lambda *args, **kwargs: None)
     # Exercise the actual Export Current Animation + Raw orchestration.
     original_export=export.export_model_anim_fast_steps
     def verify_raw_first(*args,**kwargs):
