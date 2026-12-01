@@ -9,7 +9,7 @@ from bpy.types import Operator
 
 from . import version_check
 from .changelog import format_version, parse_version, sections_between
-from ..user_state import load_state, save_state
+from ..core.user_state import load_state, save_state
 
 _prompted_this_session = False
 
@@ -56,7 +56,7 @@ def skipped_update_label():
 
 
 def popup_enabled(context=None):
-    from ..addon_preferences import get_addon_preferences
+    from ..core.addon_preferences import get_addon_preferences
     prefs = get_addon_preferences(context)
     return True if prefs is None else prefs.show_update_popup
 
@@ -116,7 +116,8 @@ def _other_prompt_pending():
     opening on top of it and competing for the same clicks.
     """
     try:
-        from ..extras import anim_layers_prompt, startup_gate
+        from ..anim.layers import anim_layers_prompt
+        from ..core import startup_gate
         return startup_gate.blocked() or anim_layers_prompt.pending()
     except Exception:
         return False
@@ -195,7 +196,7 @@ class SUB_OP_update_prompt(Operator):
 
     def draw(self, context):
         from .ui import draw_notes
-        from ..addon_preferences import get_addon_preferences
+        from ..core.addon_preferences import get_addon_preferences
         layout = self.layout
         draw_notes(layout, version_check.pending_update_notes(), max_lines=18)
 

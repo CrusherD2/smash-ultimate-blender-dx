@@ -53,7 +53,7 @@ class SUB_PT_update_plugin(Panel):
     def draw(self, context):
         from . import version_check as vc
         from .changelog import format_version
-        from ..blender_compat import draw_progress
+        from ..core.blender_compat import draw_progress
 
         layout = self.layout
         layout.use_property_decorate = False
@@ -95,7 +95,7 @@ class SUB_PT_update_plugin(Panel):
             layout.label(text="Do not close Blender manually!", icon='ERROR')
 
     def draw_header_preset(self, context):
-        from ..ui_help import draw_panel_help
+        from ..core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
 
 
@@ -113,7 +113,7 @@ class SUB_PT_updater_settings(Panel):
 
     def draw(self, context):
         from . import version_check as vc
-        from ..addon_preferences import get_addon_preferences
+        from ..core.addon_preferences import get_addon_preferences
 
         layout = self.layout
         layout.use_property_decorate = False
@@ -136,5 +136,5 @@ class SUB_PT_updater_settings(Panel):
         col.label(text=f"Latest commit: {(vc.LATEST_COMMIT_SHA or 'unknown')[:8]}")
 
     def draw_header_preset(self, context):
-        from ..ui_help import draw_panel_help
+        from ..core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)

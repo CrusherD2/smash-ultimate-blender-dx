@@ -46,7 +46,7 @@ def _flatten(matrix):
 
 
 def _skeleton(armature):
-    from ..extras import smash_viewport as vp
+    from ..viewport import smash_viewport as vp
     # Use the same bone basis as Smash Viewport. The source file's inverse bind
     # correction is only for skinning meshes loaded from disk.
     bones = [bone for bone in armature.data.bones if not bone.name.startswith('BL_')]
@@ -91,7 +91,7 @@ def _create_session(armature, definition, blend, path):
 
 
 def _animated(context, armature, names):
-    from ..extras import smash_viewport as vp
+    from ..viewport import smash_viewport as vp
     evaluated = armature.evaluated_get(context.evaluated_depsgraph_get())
     indices = {bone.name: i for i, bone in enumerate(evaluated.pose.bones)}
     matrices = vp.smash_bone_matrices(evaluated.pose, evaluated.matrix_world)
@@ -223,7 +223,7 @@ class _State:
                 self.overlay = None
 
     def apply(self, context, matrices):
-        from ..extras import smash_viewport as vp
+        from ..viewport import smash_viewport as vp
         wanted = tuple(self.names[index] for index in self.status['overrides'])
         if wanted != tuple(self.targets):
             self.detach()

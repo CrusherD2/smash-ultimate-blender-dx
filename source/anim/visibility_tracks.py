@@ -265,7 +265,7 @@ def _update_face_picker_names(armature_object, canonical_names, retained_keys):
                 track.name = canonical_names[key]
                 seen.add(key)
     try:
-        from ..extras.face_picker import refresh_track_choices
+        from ..rig.facial.face_picker import refresh_track_choices
 
         refresh_track_choices(armature_object)
     except Exception:

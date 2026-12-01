@@ -1,10 +1,10 @@
 # Animation Layers integration notes
 
-Working notes for `openspec/changes/integrate-animation-layers`.
+Technical reference for how Deluxe integrates with Blender's NLA stack and the stock Animation Layers add-on.
 
 ## How Blender's NLA blends bools (task 1.1)
 
-Measured by `tests/test_nla_discrete_bool_blender.py` on Blender 4.4.3 and 5.2.1. Base strip `flag=True, amount=1.0`; upper strip `flag=False, amount=10.0`:
+Measured by `tests/anim/test_nla_discrete_bool_blender.py` on Blender 4.4.3 and 5.2.1. Base strip `flag=True, amount=1.0`; upper strip `flag=False, amount=10.0`:
 
 | Upper blend | infl 0.4 | infl 0.6 | infl 1.0 |
 |---|---|---|---|
@@ -89,7 +89,7 @@ These fail identically on the original commit `8813339`, with the same benchmark
 
 - **Off by default.** `anim_layers_compat.integration_setting()` gates the layer features. While it is off, `anim_layers_enabled()` is False, so tools, import and export treat layered objects as plain ones. The layer panel, popup and data-layer sync are hidden too, and `data_layers.sync()` leaves companion tracks untouched; export calls it, and it would otherwise strip them.
 - **What stays on regardless.** Pausing AL (`paused`, `maybe_paused`, `snapshot`) and stack-evaluated export (`needs_stack_eval`) depend only on AL being present, because AL's own tracks are unmuted NLA tracks either way.
-- **Where the value lives.** The choice is stored in the add-on's JSON state file (`source/user_state.py`, shared with the updater), not in add-on preferences, which persist only when Blender's preferences are saved. The preference property reads and writes it through get/set.
+- **Where the value lives.** The choice is stored in the add-on's JSON state file (`source/core/user_state.py`, shared with the updater), not in add-on preferences, which persist only when Blender's preferences are saved. The preference property reads and writes it through get/set.
 - **One-time prompt.** `anim_layers_prompt.py` shows it at startup or on file load when AL is enabled and neither `anim_layers_prompted` nor a stored setting exists.
   - **It waits for the splash.** Blender doesn't expose whether the splash is open. `startup_gate.py` marks it open from a draw hook on `WM_MT_splash` / `WM_MT_splash_quick_setup` (which only fires when the splash is built). It marks it closed on Esc, on a mouse press outside the centered splash rectangle, or on `load_post`. A pass-through modal watcher sees those presses before any popup. The updater's startup popups wait on the same gate, and on the prompt.
   - **Centering.** Dialogs open at the cursor, so `invoke` warps the cursor (offset measured from screenshots, scaled by the UI scale), opens the dialog and warps it back. `system.ui_scale` is 0 in background mode, so `startup_gate.ui_scale()` falls back.

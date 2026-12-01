@@ -136,21 +136,21 @@ when material export is enabled. It writes temporary object/material actions and
 restores the working actions afterward. Controller and mechanism bones are omitted.
 Raw animation export continues to preserve editable source keys.
 
-Validation is available in `tests/test_face_components_blender.py`,
-`tests/test_custom_components_blender.py`,
-`tests/test_reference_rig_export_blender.py`, and the existing IK, floor-contact,
+Validation is available in `tests/rig/test_face_components_blender.py`,
+`tests/rig/test_custom_components_blender.py`,
+`tests/rig/test_reference_rig_export_blender.py`, and the existing IK, floor-contact,
 and animation-workflow suites. Run with Blender's `--background --factory-startup
 --python-exit-code 1 --python` options. Set `SUB_REFERENCE_BLEND` to supply a local
 reference rig for the reference export test and playback profiler. No reference
 blend is saved by those checks.
 
-`tests/test_components_window_blender.py` runs without `--background` in an
+`tests/rig/test_components_window_blender.py` runs without `--background` in an
 isolated factory Blender session to check the real sidebar and gizmo drawing.
 
-`tests/test_components_lifecycle_blender.py` checks functional placement, isolated
+`tests/rig/test_components_lifecycle_blender.py` checks functional placement, isolated
 feet, live export, component baking, and rig creation from a component preset.
 
-`tests/test_component_appearance_presets_blender.py` verifies appearance autosave,
+`tests/rig/test_component_appearance_presets_blender.py` verifies appearance autosave,
 portable edited meshes, functional offsets, and the progressive editor pages.
 
 Isolated components preserve the original bone orientation when created in a

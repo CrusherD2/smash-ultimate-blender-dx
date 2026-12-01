@@ -4,14 +4,14 @@
 The IK ABI (version 3), solver implementation, and IK Python adapter are unchanged.
 Build and stage with the existing `build.py`.
 
-The component adapter is `source/extras/component_native.py`. It provides:
+The component adapter is `source/rig/components/component_native.py`. It provides:
 
 - Batched projection for finger/transform sliders and material eye-look offsets.
 - Minimum-norm least squares for directional bone eyes and nonlinear fitting steps.
 - Batched best-expression/strength selection, including intermediate expression checkpoints.
 - Relative transforms for isolated controls and component residual correction.
 
-`source/extras/component_graph.py` captures a detached dependency model per
+`source/rig/components/component_graph.py` captures a detached dependency model per
 component, then combines supported components into one shared graph. Common
 dependencies are evaluated once per candidate; unsupported groups retain a local
 fallback. Rust evaluates its bone hierarchy, generated local TRANSFORM sliders,
@@ -47,7 +47,7 @@ Missing/older DLLs automatically fall back. Singular relative transforms keep
 Blender's `inverted_safe` policy. Nonconvergent native least squares also falls
 back. Existing final pose verification and action rollback remain enabled.
 
-Validation: `tests/test_component_native_blender.py` compares batched projection,
+Validation: `tests/rig/test_component_native_blender.py` compares batched projection,
 rank-deficient fitting, expression selection, and matrix corrections with the
 reference math. Existing component, face, checkpoint, finger and import tests
 exercise the integration; native IK synthetic tests check the existing solver.
@@ -166,7 +166,7 @@ driver channels. Matching reuses evaluated results when no controls changed and
 reads each RNA matrix once during error checking. A 64-frame full-hand benchmark
 with these changes measured 0.450 s / 620 explicit updates on the reference path
 and 0.225 s / 64 updates with native components. Both validated the same poses.
-Run `tests/benchmark_component_match_blender.py` with `SUB_NATIVE_COMPONENTS=0`
+Run `tests/benchmarks/benchmark_component_match_blender.py` with `SUB_NATIVE_COMPONENTS=0`
 and `1` in separate background Blender runs; `SUB_BENCH_PROFILE=1` enables a
 profile. This measured approximately 2x, not 3x. After the hybrid extension the
 same serial benchmark measured 0.476 s / 620 updates versus 0.234 s / 64 updates.
@@ -192,7 +192,7 @@ graph evaluations over three frames rather than eighteen. Tests cover combined
 preset/finger creation, translated short sliders, mixed native/reference groups,
 verification rollback, rematching, importing, exporting and baking.
 
-`tests/profile_animation_rig_blender.py` opens `SUB_RIG_PROFILE_BLEND` read-only
+`tests/tools/profile_animation_rig_blender.py` opens `SUB_RIG_PROFILE_BLEND` read-only
 in a background factory-startup Blender process. Set `SUB_RIG_PROFILE_RUN=1`
 for creation timings and optionally `SUB_RIG_PROFILE_VERIFY=1` to check saved
 finger keys. It never saves the blend. `SUB_RIG_PROFILE_GRAPH=1` enables a

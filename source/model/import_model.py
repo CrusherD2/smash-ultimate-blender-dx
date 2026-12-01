@@ -1,6 +1,6 @@
 import os
 import os.path
-from ..import_paths import walk_import_folders
+from ..core.import_paths import walk_import_folders
 import re
 import bpy
 import mathutils
@@ -17,12 +17,12 @@ from bpy.types import Panel, Operator, EditBone
 from bpy_extras import image_utils
 from mathutils import Matrix
 from .material.create_blender_materials_from_matl import create_blender_materials_from_matl
-from ..blender_compat import assign_bone_to_collection, ensure_bone_collection
+from ..core.blender_compat import assign_bone_to_collection, ensure_bone_collection
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-    from ..blender_property_extensions import SubSceneProperties
-    from .skel.helper_bone_data import SubHelperBoneData, AimConstraint, OrientConstraint
+    from ..core.blender_property_extensions import SubSceneProperties
+    from .helper_bone_data import SubHelperBoneData, AimConstraint, OrientConstraint
     #from .material.sub_matl_data import SUB_PG_sub_matl_data
     from bpy.types import PoseBone, EditBone, CopyRotationConstraint, DampedTrackConstraint
 
@@ -365,7 +365,7 @@ class SUB_PT_import_model(Panel):
         row.operator(SUB_OP_import_selected_model.bl_idname, text="Import Selected Model")
 
     def draw_header_preset(self, context):
-        from ..ui_help import draw_panel_help
+        from ..core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
 
 class SUB_OP_select_model_import_folder(Operator):
@@ -709,7 +709,7 @@ def import_model(operator: bpy.types.Operator, context: bpy.types.Context):
 
     if armature is not None:
         try:
-            from ..extras.face_picker import on_model_imported
+            from ..rig.facial.face_picker import on_model_imported
             on_model_imported(armature, str(dir))
         except Exception:
             print(f'Face picker auto-load skipped:\n{traceback.format_exc()}')
@@ -859,12 +859,12 @@ def import_model(operator: bpy.types.Operator, context: bpy.types.Context):
                 operator.report({'WARNING'}, f'Default eyelid import failed: {error}')
 
     # File-backed idle poses are resolved from the active animation folder on use.
-    from ..extras.idle_pose_library import initialize_predefined_poses
+    from ..anim.tools.idle_pose_library import initialize_predefined_poses
     initialize_predefined_poses(context)
 
     if armature is not None:
         try:
-            from ..extras.collection_presets import auto_apply_model_preset
+            from ..ui.collection_presets import auto_apply_model_preset
             auto_apply_model_preset(context, armature, str(dir), operator)
         except Exception as error:
             operator.report({'WARNING'}, f'Collection preset auto-apply failed: {error}')

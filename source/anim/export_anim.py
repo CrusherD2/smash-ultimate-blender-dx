@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     TextureTransform = ssbh_data_py.anim_data.UvTransform
     pose_bone: bpy.types.PoseBone # Workaround for typechecking, remove if obsolete
     fcurve: bpy.types.FCurve # Workaround for typechecking, remove if obsolete
-    from ..blender_property_extensions import SubSceneProperties
+    from ..core.blender_property_extensions import SubSceneProperties
 
 # Bone override list items used to filter which bones receive transform flags
 class SUB_PG_bone_override_item(bpy.types.PropertyGroup):
@@ -303,7 +303,7 @@ class SUB_PT_export_anim(Panel):
                 
                 if obj.type == 'ARMATURE':
                     layout.prop(ssp, 'anim_include_raw_animation', text='Also Export Raw Animation')
-                from ..extras import data_layers
+                from .layers import data_layers
                 data_layers.draw_layers_section(layout, context, obj)
 
                 # Add collapsible batch export section
@@ -334,7 +334,7 @@ class SUB_PT_export_anim(Panel):
                     row = box.row(align=True)
                     row.operator(SUB_OP_select_all_actions.bl_idname, text="Select All")
                     row.operator(SUB_OP_deselect_all_actions.bl_idname, text="Deselect All")
-                    from ..extras import anim_layers_compat as layers
+                    from .layers import anim_layers_compat as layers
                     if layers.anim_layers_enabled(obj):
                         box.prop(ssp, 'anim_batch_apply_layers')
                     
@@ -351,7 +351,7 @@ class SUB_PT_export_anim(Panel):
             row.label(text=f'The selected {obj.type.lower()} is not an armature or a camera.')
 
     def draw_header_preset(self, context):
-        from ..ui_help import draw_panel_help
+        from ..core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
 
 class SUB_OP_refresh_actions(Operator):
@@ -647,9 +647,9 @@ class SUB_OP_batch_export_anim(AnimationExport, Operator):
         
         export_count = 0
         cancelled_at = None
-        from ..progress import Progress
+        from ..core.progress import Progress
         from contextlib import nullcontext
-        from ..extras import anim_layers_compat as layers, data_layers
+        from .layers import anim_layers_compat as layers, data_layers
         from . import data_overlay
         layered = layers.anim_layers_enabled(obj)
         apply_layers = bool(getattr(context.scene.sub_scene_properties, 'anim_batch_apply_layers', False))
@@ -1103,7 +1103,7 @@ class SUB_OP_anim_export(AnimationExport, Operator):
         # a second file on disk -- so a preflight that runs after it would
         # leave that file behind on a cancelled export.
         # Only the action being exported belongs in scope.
-        from ..extras import anim_layers_compat as layers
+        from .layers import anim_layers_compat as layers
         if layers.needs_stack_eval(obj):
             scope = layers.stack_actions(obj, contributing_only=True)
         else:
@@ -1367,7 +1367,7 @@ def uv_transform_equality(a: ssbh_data_py.anim_data.UvTransform, b: ssbh_data_py
 def _export_action(obj):
     """The action an export is named after: the assigned one, or with NLA /
     Animation Layers the base layer's."""
-    from ..extras.anim_layers_compat import base_action
+    from .layers.anim_layers_compat import base_action
     return base_action(obj)
 
 
@@ -1386,8 +1386,8 @@ def export_model_anim_fast(*args, **kwargs):
 
 def export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: bpy.types.Object, filepath, include_transform_track, include_material_track, include_visibility_track, first_blender_frame, last_blender_frame, transform_compensate_scale: bool = False, transform_override_translation: bool = False, transform_override_rotation: bool = False, transform_override_scale: bool = False, transform_override_compensate_scale: bool = False, override_bone_names: list[str] | None = None, use_exclude_list: bool = True, transform_keep_bone_names: list[str] | None = None, strip_translation: bool = False):
     from contextlib import nullcontext
-    from ..extras.apply_ik_animation import temporary_export_bake
-    from ..extras import data_layers, anim_layers_compat as layers
+    from ..rig.ik.apply_ik_animation import temporary_export_bake
+    from .layers import data_layers, anim_layers_compat as layers
     from ..swing.live_physics import suspend
     from .throw_preview import without_link
     data_layers.sync(arma)
@@ -1411,7 +1411,7 @@ def export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: bp
 def _export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: bpy.types.Object, filepath, include_transform_track, include_material_track, include_visibility_track, first_blender_frame, last_blender_frame, transform_compensate_scale: bool = False, transform_override_translation: bool = False, transform_override_rotation: bool = False, transform_override_scale: bool = False, transform_override_compensate_scale: bool = False, override_bone_names: list[str] | None = None, use_exclude_list: bool = True, transform_keep_bone_names: list[str] | None = None, strip_translation: bool = False):
     if last_blender_frame < first_blender_frame:
         raise ValueError('End frame must be greater than or equal to start frame')
-    from ..extras.rig_export import export_bone_names
+    from ..rig.rig_export import export_bone_names
     export_names = set(export_bone_names(arma))
     transform_keep_names = (set(transform_keep_bone_names)
                             if transform_keep_bone_names is not None else None)
@@ -1840,7 +1840,7 @@ def export_camera_anim(*args, **kwargs):
 
 def export_camera_anim_steps(context, operator, camera: bpy.types.Object, filepath, first_blender_frame, last_blender_frame, *args, **kwargs):
     """Camera export; layered cameras are sampled with every unmuted layer live."""
-    from ..extras import anim_layers_compat as layers, data_layers
+    from .layers import anim_layers_compat as layers, data_layers
     data_layers.sync(camera)
     if not (layers.needs_stack_eval(camera) or layers.needs_stack_eval(camera.data)):
         yield from _export_camera_anim_steps(context, operator, camera, filepath, first_blender_frame, last_blender_frame, *args, **kwargs)
@@ -1912,5 +1912,5 @@ def _export_camera_anim_steps(context, operator, camera: bpy.types.Object, filep
     ssbh_anim_data.groups.append(transform_group)
     ssbh_anim_data.groups.append(camera_group)
 
-    from ..extras.anim_layers_compat import base_action
+    from .layers.anim_layers_compat import base_action
     save_ssbh_anim_data(ssbh_anim_data, filepath, operator, action=base_action(camera))

@@ -14,14 +14,7 @@ import re
 
 import bpy
 
-from ..blender_compat import (
-    assign_action,
-    id_type_for_id_data,
-    slot_display_name,
-    slot_has_channels,
-    slot_id_type,
-    uses_legacy_action_fcurves,
-)
+from ..core.blender_compat import assign_action, id_type_for_id_data, slot_display_name, slot_has_channels, slot_id_type, uses_legacy_action_fcurves
 
 _POSE_BONE_NAME = re.compile(r'^pose\.bones\[["\']([^"\']+)["\']')
 _DUP_SUFFIX = re.compile(r'(?:\.\d{3})+$')

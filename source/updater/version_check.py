@@ -48,7 +48,7 @@ _selected_channel = None
 def selected_update_channel():
     global _selected_channel
     if _selected_channel is None:
-        from ..user_state import load_state
+        from ..core.user_state import load_state
         saved = load_state().get("update_channel")
         _selected_channel = DEV_CHANNEL if saved == DEV_CHANNEL else STABLE_CHANNEL
     return _selected_channel
@@ -58,7 +58,7 @@ def select_update_channel(channel):
     global _selected_channel
     if channel == selected_update_channel():
         return
-    from ..user_state import update_state
+    from ..core.user_state import update_state
     _selected_channel = channel
     update_state(update_channel=channel)
     if not bpy.app.background and UPDATE_STATUS not in {"downloading", "installing", "ready_to_restart"}:

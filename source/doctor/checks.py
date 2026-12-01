@@ -80,7 +80,7 @@ def check_ik_bones(scene):
     armature = scene.armature
     if armature is None:
         return
-    from ..extras.create_animation_rig import _ik_limb_kind
+    from ..rig.create_animation_rig import _ik_limb_kind
     names = {
         bone.name for bone in armature.data.bones
         if bone.name.startswith('BL_SUB_IK_') or _ik_limb_kind(bone.name) is not None
@@ -1087,7 +1087,7 @@ def check_export_paths(scene):
 )
 def check_unbaked_bl_controls(scene):
     from ..anim.fcurve_compat import get_all_action_fcurves
-    from ..extras.create_animation_rig import _ik_limb_kind
+    from ..rig.create_animation_rig import _ik_limb_kind
 
     results = []
     if scene.armature is None:
@@ -1163,12 +1163,7 @@ def check_unbaked_bl_controls(scene):
     scopes=(SCOPE_ANIM,),
 )
 def check_action_slots(scene):
-    from ..blender_compat import (
-        id_type_for_id_data,
-        slot_display_name,
-        slot_id_type,
-        uses_legacy_action_fcurves,
-    )
+    from ..core.blender_compat import id_type_for_id_data, slot_display_name, slot_id_type, uses_legacy_action_fcurves
     from ..anim.fcurve_compat import get_all_action_fcurves
 
     results = []
@@ -1593,7 +1588,7 @@ class _FixReporter:
 
 def _layered_owners(scene):
     """(object, id_data) pairs whose exported animation comes from an NLA stack."""
-    from ..extras import anim_layers_compat as layers
+    from ..anim.layers import anim_layers_compat as layers
     owners = []
     for obj in (scene.armature, scene.camera):
         if obj is None:
@@ -1677,7 +1672,7 @@ def check_anim_layer_range(scene):
     scopes=(SCOPE_ANIM,),
 )
 def check_anim_data_layers_sync(scene):
-    from ..extras import data_layers
+    from ..anim.layers import data_layers
     results = []
     for obj in (scene.armature, scene.camera):
         if obj is None:
@@ -1926,7 +1921,7 @@ def fix_reset_inherit_rotation(context, result):
 
 @fixer('repair_action_slot')
 def fix_repair_action_slot(context, result):
-    from ..blender_compat import assign_action, ensure_action_slot
+    from ..core.blender_compat import assign_action, ensure_action_slot
 
     owner = bpy.data.objects.get(result.payload.get('owner', result.target_name))
     action = bpy.data.actions.get(result.payload.get('action', result.sub_target))
@@ -1945,7 +1940,7 @@ def fix_repair_action_slot(context, result):
 
 @fixer('sync_data_layers')
 def fix_sync_data_layers(context, result):
-    from ..extras import data_layers
+    from ..anim.layers import data_layers
     obj = bpy.data.objects.get(result.target_name)
     if obj is None:
         return False, 'That object is no longer in the file.'

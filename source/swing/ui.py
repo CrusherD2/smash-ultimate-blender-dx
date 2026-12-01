@@ -10,7 +10,7 @@ from bpy.types import (
 from .sub_swing_data import *
 from .operators import *
 from . import live_physics
-from ..blender_property_extensions import SubSceneProperties
+from ..core.blender_property_extensions import SubSceneProperties
 
 class SUB_PT_swing_io(Panel):
     bl_space_type = 'VIEW_3D'
@@ -44,7 +44,7 @@ class SUB_PT_swing_io(Panel):
         live_physics.draw(layout, context)
 
     def draw_header_preset(self, context):
-        from ..ui_help import draw_panel_help
+        from ..core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
 
 class SUB_PT_active_bone_swing_info(Panel):

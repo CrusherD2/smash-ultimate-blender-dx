@@ -78,20 +78,20 @@ def _register_impl():
 
     check_unsupported_blender_versions()
 
-    from .source.ui_help import unregister_retired_panels
+    from .source.core.ui_help import unregister_retired_panels
     unregister_retired_panels()
 
     # Preferences are needed by ParamLabels and Timeline tools.
-    from .source import addon_preferences
+    from .source.core import addon_preferences
     _register_step(addon_preferences.register, addon_preferences.unregister)
 
-    from .source import blender_property_extensions, new_classes_to_register
-    from .source.extras import set_linear_vertex_color
+    from .source.core import blender_property_extensions, new_classes_to_register
+    from .source.model.tools import set_linear_vertex_color
     from .source.model.material import shader_nodes
     from .source import swing
 
     # Register extras first to ensure the reset_animation operator is available
-    from .source import extras
+    from .source.core import feature_registration as extras
     _register_step(extras.register, extras.unregister)
 
     # Register swing module
@@ -105,7 +105,7 @@ def _register_impl():
         lambda: bpy.types.VIEW3D_MT_paint_vertex.append(set_linear_vertex_color.menu_func),
         lambda: bpy.types.VIEW3D_MT_paint_vertex.remove(set_linear_vertex_color.menu_func))
 
-    from .source.blender_compat import register_node_categories, unregister_node_categories
+    from .source.core.blender_compat import register_node_categories, unregister_node_categories
     if getattr(shader_nodes.node_categories, 'HAS_NODEITEMS', True) and shader_nodes.node_categories.node_categories:
         _register_step(
             lambda: register_node_categories('CUSTOM_ULTIMATE_NODES', shader_nodes.node_categories.node_categories),
@@ -118,7 +118,7 @@ def _register_impl():
 
     # User-level ParamLabels.csv (%APPDATA%/Smash Ultimate Labels)
     try:
-        from .source.param_labels import ensure_param_labels, load_param_labels
+        from .source.core.param_labels import ensure_param_labels, load_param_labels
         labels_file = ensure_param_labels()
         load_param_labels()
         print(f'ParamLabels.csv: {labels_file}')
@@ -143,7 +143,7 @@ def _register_impl():
     _register_step(init_sap_auto_sync, cleanup_sap_auto_sync)
 
     # Register retargeting module (expy_kit integration)
-    from .source import retargeting
+    from .source.anim import retargeting
     _register_step(retargeting.register, retargeting.unregister)
 
     # Export Doctor owns its own Scene property, so it registers itself.
@@ -156,16 +156,16 @@ def _register_impl():
     from .source.anim.loop_lab import ui as loop_lab_ui
     _register_step(loop_lab_ui.register, loop_lab_ui.unregister)
 
-    from .source import drag_drop
+    from .source.core import drag_drop
     _register_step(drag_drop.register, drag_drop.unregister)
 
     # Blender 5.0 dropped its Collada importer; this puts .dae back on File > Import.
-    from .source import collada_import
+    from .source.model import collada_import
     _register_step(collada_import.register, collada_import.unregister)
 
     # Last, once every panel exists: Panel Presets owns both sidebar visibility
     # and sidebar order, and its registration applies the saved layout.
-    from .source.extras import panel_presets
+    from .source.ui import panel_presets
     _register_step(panel_presets.register, panel_presets.unregister)
 
     print('Loaded Smash Ultimate Blender Deluxe!')
@@ -184,19 +184,19 @@ def _unregister_legacy():
     import bpy
     print('Unloading Smash Ultimate Blender Deluxe...')
 
-    from .source.extras import set_linear_vertex_color
-    from .source import new_classes_to_register
+    from .source.model.tools import set_linear_vertex_color
+    from .source.core import new_classes_to_register
     from .source.model.material import texture
     from .source import swing
 
     # Unregister panel presets first (restores original panel polls)
-    from .source.extras import panel_presets
+    from .source.ui import panel_presets
     panel_presets.unregister()
 
-    from .source import collada_import
+    from .source.model import collada_import
     collada_import.unregister()
 
-    from .source import drag_drop
+    from .source.core import drag_drop
     drag_drop.unregister()
 
     from .source.anim.loop_lab import ui as loop_lab_ui
@@ -209,10 +209,10 @@ def _unregister_legacy():
     doctor.unregister()
 
     # Unregister retargeting module first (expy_kit integration)
-    from .source import retargeting
+    from .source.anim import retargeting
     retargeting.unregister()
 
-    from .source.blender_compat import unregister_node_categories
+    from .source.core.blender_compat import unregister_node_categories
     unregister_node_categories('CUSTOM_ULTIMATE_NODES')
     
     # Unregister texture conversion tools
@@ -234,11 +234,11 @@ def _unregister_legacy():
 
     # Let feature modules remove their own panels, handlers, and keymaps before
     # the legacy central class list handles everything that remains.
-    from .source import extras
+    from .source.core import feature_registration as extras
     extras.unregister()
 
     # Remove the add-on's pointer properties before the types they point at go.
-    from .source import blender_property_extensions
+    from .source.core import blender_property_extensions
     blender_property_extensions.unregister()
 
     new_classes_to_register.unregister()
@@ -246,7 +246,7 @@ def _unregister_legacy():
     # Unregister swing module
     swing.unregister()
 
-    from .source import addon_preferences
+    from .source.core import addon_preferences
     addon_preferences.unregister()
 
     print('Unloaded Smash Ultimate Blender Deluxe!')

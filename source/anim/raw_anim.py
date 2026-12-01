@@ -9,8 +9,8 @@ from pathlib import Path
 
 import bpy
 
-from ..addon_preferences import format_animation_name_on_import
-from ..blender_compat import assign_action, ensure_action_slot
+from ..core.addon_preferences import format_animation_name_on_import
+from ..core.blender_compat import assign_action, ensure_action_slot
 from .fcurve_compat import (
     ensure_fcurve_for_datablock,
     find_fcurve,
@@ -327,7 +327,7 @@ def _import_visibility_tracks(
 
     setup_visibility_drivers(arma)
     try:
-        from ..extras.smash_viewport import heal_solid_view_deform_after_anim
+        from ..viewport.smash_viewport import heal_solid_view_deform_after_anim
         heal_solid_view_deform_after_anim()
     except Exception:
         pass
@@ -720,7 +720,7 @@ def import_raw_animation(
             return False
 
     if sap_action is not None:
-        from ..extras.anim_layers_compat import in_plain_scope
+        from .layers.anim_layers_compat import in_plain_scope
         if in_plain_scope(arma):
             assign_action(arma.data.animation_data, sap_action)
         else:

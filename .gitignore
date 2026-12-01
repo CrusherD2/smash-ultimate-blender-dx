@@ -1,28 +1,51 @@
+# Python
+__pycache__/
 *.pyc
+*.pyo
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Local scripts & scratch archives
 *.sh
 *.bat
-test/temp.zip
-test/*.zip
-__pycache__
-.vscode/*
-.DS_Store
+tests/*.zip
+
+# Blender & add-on runtime state
+*.blend1
+*.blend2
 .current_commit
 .current_update_channel
+
+# Editors & OS
+.vscode/*
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local dev / test workspaces
+.tests/
+.slim/
+.superpowers/
+.temp/
+
+# Native builds & vendored sources
 native/vendor/
 native/**/target/
 native/.cargo/config.toml
+# Eigen headers are located at build time via SUB_IK_EIGEN_DIR, not vendored.
+native/ik_match/vendor/
+
+# Shipped native binaries only (ignore stray and *.reload.* builds)
 native/bin/*.dll
 native/bin/*.so
 native/bin/*.dylib
 !native/bin/ssbh_blender_preview.dll
-!native/bin/sub_ik_match_native.dll
 !native/bin/libssbh_blender_preview.so
 !native/bin/libssbh_blender_preview.dylib
 !native/bin/sub_swing_physics.dll
 !native/bin/libsub_swing_physics.so
 !native/bin/libsub_swing_physics.dylib
-.tests/
-.slim/deepwork/
-
-# Eigen headers are located at build time via SUB_IK_EIGEN_DIR, not vendored.
-native/ik_match/vendor/
+!native/bin/sub_ik_match_native.dll

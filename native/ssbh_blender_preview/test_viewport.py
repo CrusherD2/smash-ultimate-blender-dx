@@ -15,7 +15,7 @@ import numpy as np
 from mathutils import Matrix, Vector
 
 ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location("viewport_test", ROOT / "source/extras/smash_viewport.py")
+spec = importlib.util.spec_from_file_location("viewport_test", ROOT / "source/viewport/smash_viewport.py")
 vp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vp)
 

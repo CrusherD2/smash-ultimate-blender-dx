@@ -213,5 +213,5 @@ when its contact helpers were created.
 Regression checks run with:
 
 ```powershell
-& 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' --background --factory-startup --python-exit-code 1 --python tests/test_floor_contact_blender.py
+& 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' --background --factory-startup --python-exit-code 1 --python tests/rig/test_floor_contact_blender.py
 ```

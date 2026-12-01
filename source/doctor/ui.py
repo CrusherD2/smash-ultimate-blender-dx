@@ -221,7 +221,7 @@ def select_result_target(context, entry):
         return
 
     if target_type == TARGET_BONE:
-        from ..blender_compat import set_pose_bone_select
+        from ..core.blender_compat import set_pose_bone_select
 
         armature = bpy.data.objects.get(entry.target_name)
         if not _activate_object(context, armature) or armature.type != 'ARMATURE':
@@ -241,7 +241,7 @@ def select_result_target(context, entry):
         action = bpy.data.actions.get(entry.sub_target)
         if not _activate_object(context, owner) or action is None:
             return
-        from ..blender_compat import assign_action
+        from ..core.blender_compat import assign_action
 
         if owner.animation_data is None:
             owner.animation_data_create()
@@ -608,7 +608,7 @@ class SUB_PT_smash_export_doctor(Panel):
         box.label(text='Wrong-looking but valid output is reported and lets you through.')
 
     def draw_header_preset(self, context):
-        from ..ui_help import draw_panel_help
+        from ..core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
 
 
@@ -636,7 +636,7 @@ def _wrap(text, width):
 
 
 def reveal_export_doctor(context):
-    from ..extras import panel_presets
+    from ..ui import panel_presets
 
     preset = panel_presets._active_preset(context.scene)
     if preset is not None and not preset.show_all:

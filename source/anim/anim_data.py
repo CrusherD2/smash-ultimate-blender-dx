@@ -102,7 +102,7 @@ def sync_sap_action_handler(scene):
     if not _sap_auto_sync_enabled:
         return
     global _last_known_actions
-    from ..extras import anim_layers_compat, data_layers
+    from .layers import anim_layers_compat, data_layers
     from . import data_overlay
     
     for obj in bpy.data.objects:
@@ -148,7 +148,7 @@ def sync_sap_action_handler(scene):
             data_overlay.set_base_action(obj.data.animation_data, expected_sap_action)
             current_sap_action = expected_sap_action
             try:
-                from ..extras.eye_rig import ensure_eye_live_preview, match_eye_look_from_material
+                from ..rig.facial.eye_rig import ensure_eye_live_preview, match_eye_look_from_material
                 match_eye_look_from_material(obj, overwrite=False)
                 ensure_eye_live_preview(scene)
             except Exception:
@@ -229,7 +229,7 @@ def action_change_msgbus_callback(*args):
         # Silently handle context errors
         pass
     try:
-        from ..extras.smash_viewport import invalidate_animation_state
+        from ..viewport.smash_viewport import invalidate_animation_state
         invalidate_animation_state()
     except Exception:
         pass
@@ -347,7 +347,7 @@ class SUB_OP_sync_sap_action(Operator):
             self.report({'WARNING'}, "No SAP animation data found")
             return {'CANCELLED'}
             
-        from ..extras import anim_layers_compat, data_layers
+        from .layers import anim_layers_compat, data_layers
         using_layers = anim_layers_compat.anim_layers_enabled(obj)
         current_action = anim_layers_compat.base_action(obj) if using_layers else obj.animation_data.action
         expected_sap_action_name = f"{obj.name} {current_action.name} SAP Data"
@@ -381,7 +381,7 @@ class SUB_PT_sub_smush_anim_data_main(Panel):
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw_header_preset(self, context):
-        from ..ui_help import draw_panel_help
+        from ..core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
 
     @classmethod
@@ -429,7 +429,7 @@ class SUB_PT_sub_smush_anim_data_vis_tracks(Panel):
     bl_parent_id = SUB_PT_sub_smush_anim_data_main.bl_idname
 
     def draw_header_preset(self, context):
-        from ..ui_help import draw_panel_help
+        from ..core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
 
     @classmethod
@@ -478,7 +478,7 @@ class SUB_PT_sub_smush_anim_data_mat_tracks(Panel):
     bl_parent_id = SUB_PT_sub_smush_anim_data_main.bl_idname
 
     def draw_header_preset(self, context):
-        from ..ui_help import draw_panel_help
+        from ..core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
 
     @classmethod
@@ -976,7 +976,7 @@ class SUB_OP_purge_unused_vis_tracks(Operator):
 
         refresh_visibility_drivers(context)
         try:
-            from ..extras.smash_viewport import invalidate_animation_state
+            from ..viewport.smash_viewport import invalidate_animation_state
 
             invalidate_animation_state()
         except Exception:

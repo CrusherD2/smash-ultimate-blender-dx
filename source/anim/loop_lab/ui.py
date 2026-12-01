@@ -3,7 +3,7 @@ import bpy
 from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 
-from ...blender_compat import set_pose_bone_select
+from ...core.blender_compat import set_pose_bone_select
 from . import acmd, heatmap, preview
 from .analysis import Thresholds, analyze, is_loop_name
 from .fixes import match_tangents, match_visibility, reconcile_endpoints
@@ -422,7 +422,7 @@ class SUB_PT_loop_lab(bpy.types.Panel):
         return context.mode in {'POSE', 'OBJECT'}
 
     def draw_header_preset(self, context):
-        from ...ui_help import draw_panel_help
+        from ...core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
 
     def draw(self, context):
@@ -512,7 +512,7 @@ class SUB_PT_loop_lab_thresholds(bpy.types.Panel):
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw_header_preset(self, context):
-        from ...ui_help import draw_panel_help
+        from ...core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
 
     def draw(self, context):

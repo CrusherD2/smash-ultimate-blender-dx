@@ -2,7 +2,7 @@ import bpy
 import re
 
 from ...dependencies import pyprc
-from ..extras import create_meshes
+from ..model.tools import create_meshes
 from bpy.types import (
     Panel,
     Operator,
@@ -30,5 +30,5 @@ from mathutils import Vector
 from pathlib import Path
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-    from ..blender_property_extensions import SubSceneProperties
+    from ..core.blender_property_extensions import SubSceneProperties
 

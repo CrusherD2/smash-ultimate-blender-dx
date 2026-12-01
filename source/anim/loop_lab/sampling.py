@@ -3,7 +3,7 @@ import re
 
 import bpy
 
-from ...blender_compat import assign_action
+from ...core.blender_compat import assign_action
 from ..fcurve_compat import (
     DOPESHEET_SPACER_PATH, get_all_action_fcurves, is_material_fcurve, is_visibility_fcurve,
 )
