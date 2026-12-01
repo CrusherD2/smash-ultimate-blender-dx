@@ -308,6 +308,22 @@ def is_eye_control_fcurve(fcurve):
     return bool(match and is_eye_control_bone_name(match.group(1)))
 
 
+_KEYFRAME_ENUM_CACHE: dict[tuple[str, str], int | None] = {}
+
+
+def _keyframe_enum_value(prop_name: str, identifier: str):
+    key = (prop_name, identifier)
+    if key in _KEYFRAME_ENUM_CACHE:
+        return _KEYFRAME_ENUM_CACHE[key]
+    try:
+        prop = bpy.types.Keyframe.bl_rna.properties[prop_name]
+        val = prop.enum_items[identifier].value
+    except (AttributeError, KeyError, TypeError):
+        val = None
+    _KEYFRAME_ENUM_CACHE[key] = val
+    return val
+
+
 def _style_keyframe(keyframe, key_type=None, handle=None, interpolation=None):
     if interpolation is not None and getattr(keyframe, 'interpolation', None) != interpolation:
         try:
@@ -332,7 +348,31 @@ def _style_keyframe(keyframe, key_type=None, handle=None, interpolation=None):
 def _style_fcurve_keys(fcurve, key_type=None, handle=None, interpolation=None, key_type_for_value=None):
     if fcurve is None:
         return
-    for keyframe in fcurve.keyframe_points:
+    points = fcurve.keyframe_points
+    count = len(points)
+    if not count:
+        return
+    if key_type_for_value is None and hasattr(points, 'foreach_set'):
+        try:
+            if interpolation is not None:
+                val = _keyframe_enum_value('interpolation', interpolation)
+                if val is not None:
+                    points.foreach_set('interpolation', [val] * count)
+            if key_type is not None:
+                val = _keyframe_enum_value('type', key_type)
+                if val is not None:
+                    points.foreach_set('type', [val] * count)
+            if handle is not None:
+                val_l = _keyframe_enum_value('handle_left_type', handle)
+                val_r = _keyframe_enum_value('handle_right_type', handle)
+                if val_l is not None:
+                    points.foreach_set('handle_left_type', [val_l] * count)
+                if val_r is not None:
+                    points.foreach_set('handle_right_type', [val_r] * count)
+            return
+        except (AttributeError, TypeError, RuntimeError):
+            pass
+    for keyframe in points:
         this_type = key_type
         this_handle = handle
         if key_type_for_value is not None:
@@ -692,6 +732,28 @@ def new_fcurve(
         return action.fcurves.new(data_path, index=index, action_group=action_group)
     channelbag = _get_or_create_channelbag(action, id_type, ensure=True, slot_name=slot_name)
     return channelbag.fcurves.new(data_path, index=index, group_name=action_group)
+
+
+def make_fcurve_creator(
+    action: bpy.types.Action,
+    id_type: str = 'OBJECT',
+    slot_name: str | None = None,
+):
+    """Return a fast callable ``(data_path, index=0, action_group='') -> FCurve``.
+
+    Resolves the legacy collection or Blender 5 channelbag once instead of on
+    every F-Curve creation (a full fighter animation creates 1,500+ curves).
+    """
+    if uses_legacy_action_fcurves(action):
+        fcurves = action.fcurves
+        def _create_legacy(data_path: str, index: int = 0, action_group: str = ''):
+            return fcurves.new(data_path, index=index, action_group=action_group)
+        return _create_legacy
+    channelbag = _get_or_create_channelbag(action, id_type, ensure=True, slot_name=slot_name)
+    fcurves = channelbag.fcurves
+    def _create_slotted(data_path: str, index: int = 0, action_group: str = ''):
+        return fcurves.new(data_path, index=index, group_name=action_group)
+    return _create_slotted
 
 
 def _ensure_accepts_group_name():
