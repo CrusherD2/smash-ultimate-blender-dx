@@ -1,6 +1,23 @@
-# Smash Ultimate Blender Deluxe
+<h1 align="center">
+  Smash Ultimate Blender Deluxe
+</h1>
 
-[![wiki](https://img.shields.io/badge/classic%20wiki-guide-success)](https://github.com/ssbucarlos/smash-ultimate-blender/wiki)
+<h6 align="center">
+  A full-featured Blender 4.4+ &amp; 5.x modding and animation suite for Super Smash Bros. Ultimate
+</h6>
+
+<p align="center">
+  <img height="170" alt="Smash Ultimate Blender Deluxe" src="docs/readme/icon.png">
+</p>
+
+<p align="center">
+  <a href="#system-requirements"><img alt="Blender 4.4+ / 5.x" src="https://img.shields.io/badge/Blender-4.4%2B%20%7C%205.x-ea7600?logo=blender&logoColor=white"></a>
+  <a href="https://github.com/ssbucarlos/smash-ultimate-blender/wiki"><img alt="Classic Wiki" src="https://img.shields.io/badge/classic%20wiki-guide-2ea44f"></a>
+  <a href="CHANGELOG.md"><img alt="Changelog" src="https://img.shields.io/badge/changelog-0.9.0%20pre--release-0070f3"></a>
+  <a href="CONTRIBUTING.md"><img alt="Contributing" src="https://img.shields.io/badge/contributing-dev%20branch-6f42c1"></a>
+</p>
+
+---
 
 **Smash Ultimate Blender Deluxe** (`joobert/smash-ultimate-blender-dx`) is a standalone, full-featured Blender add-on for Super Smash Bros. Ultimate models, animations, materials, stage lighting, live swing physics, retargeting, and Smash shader previewing.
 
