@@ -21,8 +21,14 @@ class SUB_CSN_ultimate_sprite_sheet_params(ShaderNodeCustomGroup):
         return ntree.bl_idname == 'ShaderNodeTree'
     
     def init(self, context):
+        tree_name = '.' + self.bl_idname + '_node_tree'
+        existing = bpy.data.node_groups.get(tree_name)
+        if existing is not None and existing.bl_idname == SHADER_NODE_TREE:
+            self.node_tree = existing
+            return
+
         # This has to be first, or the inputs to the node cannot be made at all
-        self.node_tree: ShaderNodeTree = bpy.data.node_groups.new('.' + self.bl_idname + '_node_tree', SHADER_NODE_TREE)
+        self.node_tree: ShaderNodeTree = bpy.data.node_groups.new(tree_name, SHADER_NODE_TREE)
 
         self.node_tree.interface.new_socket(in_out="INPUT", socket_type=NODE_SOCKET_FLOAT, name='CV 18 X (Column Count)')
         self.node_tree.interface.new_socket(in_out="INPUT", socket_type=NODE_SOCKET_FLOAT, name='CV 18 Y (Row Count)')

@@ -46,6 +46,17 @@ PAIRED_FORMAT_FAMILIES = ('R8G8B8A8', 'B8G8R8A8', 'BC1', 'BC3', 'BC7')
 FOOTER_SIZE = 112
 
 
+def _parse_nutexb_footer_bytes(data: bytes):
+    """Parse footer tuple from either the full file bytes or the last FOOTER_SIZE bytes."""
+    if len(data) < FOOTER_SIZE:
+        return None
+    offset = len(data) - FOOTER_SIZE
+    if data[offset:offset + 4] != b' XNT':
+        return None
+    format_id, _flags, mipmaps, _swizzle, layers = struct.unpack_from('<5I', data, offset + 80)
+    return NUTEXB_FORMATS.get(format_id), mipmaps, layers
+
+
 def read_nutexb_footer(path):
     """(format name or None, mipmap count, layer count), or None if the file has no footer."""
     try:
@@ -54,10 +65,25 @@ def read_nutexb_footer(path):
             footer = handle.read(FOOTER_SIZE)
     except OSError:
         return None
-    if footer[:4] != b' XNT':
-        return None
-    format_id, _flags, mipmaps, _swizzle, layers = struct.unpack_from('<5I', footer, 80)
-    return NUTEXB_FORMATS.get(format_id), mipmaps, layers
+    return _parse_nutexb_footer_bytes(footer)
+
+
+def compute_nutexb_metadata(nutexb_path, png_path=None):
+    """Read a .nutexb (and optional converted .png) once to compute all export-tracking metadata.
+
+    Safe to call from worker threads (uses no Blender APIs). Returns
+    ``(packed_hash, stat_stamp, file_hash, footer)``.
+    """
+    nutexb_path = Path(nutexb_path)
+    stat = nutexb_path.stat()
+    stat_stamp = f'{stat.st_size}:{stat.st_mtime_ns}'
+    raw = nutexb_path.read_bytes()
+    file_hash = hashlib.sha1(raw).hexdigest()
+    footer = _parse_nutexb_footer_bytes(raw)
+    packed_hash = None
+    if png_path is not None:
+        packed_hash = hashlib.sha1(Path(png_path).read_bytes()).hexdigest()
+    return packed_hash, stat_stamp, file_hash, footer
 
 
 def colorspace_for_format(format_name) -> str | None:
@@ -91,8 +117,10 @@ def encode_format(image) -> tuple[str, bool]:
     return name, image.get(MIPMAPS_KEY, 0) != 1
 
 
-def _remember_footer(image, nutexb_path):
-    footer = read_nutexb_footer(nutexb_path)
+_UNSET = object()
+
+
+def _store_footer(image, footer):
     for key in (FORMAT_KEY, MIPMAPS_KEY, LAYERS_KEY):
         image.pop(key, None)
     if footer is None:
@@ -102,6 +130,10 @@ def _remember_footer(image, nutexb_path):
         image[FORMAT_KEY] = format_name
     image[MIPMAPS_KEY] = mipmaps
     image[LAYERS_KEY] = layers
+
+
+def _remember_footer(image, nutexb_path):
+    _store_footer(image, read_nutexb_footer(nutexb_path))
 
 
 def _packed_hash(image) -> str:
@@ -129,30 +161,42 @@ def _relative_to_blend(path, blend_path) -> str | None:
         return None
 
 
-def _remember_file(image, nutexb_path: Path):
+def _remember_file(image, nutexb_path: Path, *, stat_stamp=None, file_hash=None, footer=_UNSET):
     image[SOURCE_KEY] = str(nutexb_path)
-    image[STAT_KEY] = _file_stamp(nutexb_path)
-    image[FILE_HASH_KEY] = _file_hash(nutexb_path)
+    image[STAT_KEY] = stat_stamp if stat_stamp is not None else _file_stamp(nutexb_path)
+    image[FILE_HASH_KEY] = file_hash if file_hash is not None else _file_hash(nutexb_path)
     _store_relative(image, bpy.data.filepath)
-    _remember_footer(image, nutexb_path)
+    if footer is _UNSET:
+        _remember_footer(image, nutexb_path)
+    else:
+        _store_footer(image, footer)
 
 
-def remember_source_nutexb(image, nutexb_path):
+def remember_source_nutexb(image, nutexb_path, *, metadata=None):
     """Mark a packed ``image`` as decoded from ``nutexb_path``, as it is right now."""
     nutexb_path = Path(nutexb_path)
-    image[HASH_KEY] = _packed_hash(image)
-    _remember_file(image, nutexb_path)
+    if metadata is not None:
+        packed_hash, stat_stamp, file_hash, footer = metadata
+        image[HASH_KEY] = packed_hash if packed_hash is not None else _packed_hash(image)
+        _remember_file(image, nutexb_path, stat_stamp=stat_stamp, file_hash=file_hash, footer=footer)
+    else:
+        image[HASH_KEY] = _packed_hash(image)
+        _remember_file(image, nutexb_path)
     remember_colorspace(image)
 
 
-def remember_undecoded_nutexb(image, nutexb_path):
+def remember_undecoded_nutexb(image, nutexb_path, *, metadata=None):
     """Mark an empty placeholder as standing in for a .nutexb Blender could not decode.
 
     Some shipped files have footers the decoder rejects but the game loads fine.
     With no pixels to edit, export copies the file through while it is unchanged on disk."""
     nutexb_path = Path(nutexb_path)
     image[HASH_KEY] = ''
-    _remember_file(image, nutexb_path)
+    if metadata is not None:
+        _packed_hash_val, stat_stamp, file_hash, footer = metadata
+        _remember_file(image, nutexb_path, stat_stamp=stat_stamp, file_hash=file_hash, footer=footer)
+    else:
+        _remember_file(image, nutexb_path)
     remember_colorspace(image)
 
 

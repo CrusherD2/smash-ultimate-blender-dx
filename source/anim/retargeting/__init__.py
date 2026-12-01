@@ -198,6 +198,12 @@ def check_and_load_smash_preset(armature_obj):
 def auto_detect_smash_armature(scene):
     """Auto-load Smash preset when a smush_blender_import armature is selected"""
     global _last_detected_armature, _last_active_armature
+    try:
+        from ..import_anim import is_importing_anim
+        if is_importing_anim():
+            return
+    except Exception:
+        pass
     
     try:
         ob = bpy.context.object

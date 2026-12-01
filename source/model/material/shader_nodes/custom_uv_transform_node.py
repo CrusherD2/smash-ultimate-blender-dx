@@ -34,21 +34,28 @@ class SUB_CSN_ultimate_uv_transform(ShaderNodeCustomGroup):
         `self.node_tree.inputs.new(NODE_SOCKET_FLOAT, 'Scale X').default_value = 1.0`, also fails.
         The workaround is for the caller to set the default_value after creating an instance of this custom node. 
         '''
+        tree_name = '.' + self.bl_idname + '_node_tree'
+        existing = bpy.data.node_groups.get(tree_name)
+        if existing is not None and existing.bl_idname == SHADER_NODE_TREE:
+            self.node_tree = existing
+            return
+
         # This has to be first, or the inputs to the node cannot be made at all
-        self.node_tree: ShaderNodeTree = bpy.data.node_groups.new('.' + self.bl_idname + '_node_tree', SHADER_NODE_TREE)
+        tree: ShaderNodeTree = bpy.data.node_groups.new(tree_name, SHADER_NODE_TREE)
+        self.node_tree = tree
         
         # The sockets that go on the node itself
         # As of blender 3.4.1, creating node sockets using `self.inputs.new` is no longer supported
         # And as of blender 4.0, creating node sockets using `self.node_tree.inputs.new` is no longer supported
-        self.node_tree.interface.new_socket(in_out="INPUT", socket_type=NODE_SOCKET_FLOAT, name='Scale X')
-        self.node_tree.interface.new_socket(in_out="INPUT", socket_type=NODE_SOCKET_FLOAT, name='Scale Y')
-        self.node_tree.interface.new_socket(in_out="INPUT", socket_type=NODE_SOCKET_FLOAT, name='Translate X')
-        self.node_tree.interface.new_socket(in_out="INPUT", socket_type=NODE_SOCKET_FLOAT, name='Translate Y')
-        self.node_tree.interface.new_socket(in_out="INPUT", socket_type=NODE_SOCKET_VECTOR, name='UV Input')
-        self.node_tree.interface.new_socket(in_out="OUTPUT", socket_type=NODE_SOCKET_VECTOR, name='UV Output')
+        tree.interface.new_socket(in_out="INPUT", socket_type=NODE_SOCKET_FLOAT, name='Scale X')
+        tree.interface.new_socket(in_out="INPUT", socket_type=NODE_SOCKET_FLOAT, name='Scale Y')
+        tree.interface.new_socket(in_out="INPUT", socket_type=NODE_SOCKET_FLOAT, name='Translate X')
+        tree.interface.new_socket(in_out="INPUT", socket_type=NODE_SOCKET_FLOAT, name='Translate Y')
+        tree.interface.new_socket(in_out="INPUT", socket_type=NODE_SOCKET_VECTOR, name='UV Input')
+        tree.interface.new_socket(in_out="OUTPUT", socket_type=NODE_SOCKET_VECTOR, name='UV Output')
         
         # Now handle the internal nodes
-        nodes = self.node_tree.nodes
+        nodes = tree.nodes
 
         input_node = nodes.new(NODE_GROUP_INPUT)
 
@@ -67,7 +74,7 @@ class SUB_CSN_ultimate_uv_transform(ShaderNodeCustomGroup):
         
         output_node = nodes.new(NODE_GROUP_OUTPUT) 
 
-        links = self.node_tree.links
+        links = tree.links
         links.new(combine_scale_node.inputs[0], input_node.outputs[0])
         links.new(combine_scale_node.inputs[1], input_node.outputs[1])
         links.new(combine_trans_node.inputs[0], input_node.outputs[2])

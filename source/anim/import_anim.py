@@ -20,8 +20,10 @@ from ..core.import_paths import walk_import_folders
 from ..model.import_model import get_blender_transform
 from ..core.blender_compat import assign_action, draw_progress, ensure_action_slot
 from ..core.addon_preferences import format_animation_name_on_import
+from contextlib import contextmanager
 from .fcurve_compat import (
-    collapse_material_groups, find_fcurve, new_fcurve, style_material_fcurve, style_visibility_fcurve,
+    collapse_material_groups, find_fcurve, make_fcurve_creator, new_fcurve,
+    style_material_fcurve, style_visibility_fcurve,
 )
 from .visibility_tracks import merge_imported_visibility_nodes, visibility_name_from_mesh
 from . import data_overlay
@@ -44,6 +46,21 @@ if TYPE_CHECKING:
 ANIM_FOLDER_KEY = "sub_anim_import_folder"
 _last_anim_sync_ptr = 0
 _anim_sync_busy = False
+_anim_import_depth = 0
+
+
+def is_importing_anim() -> bool:
+    return _anim_import_depth > 0
+
+
+@contextmanager
+def _importing_anim_scope():
+    global _anim_import_depth
+    _anim_import_depth += 1
+    try:
+        yield
+    finally:
+        _anim_import_depth -= 1
 
 
 def animation_browser(context, overlay):
@@ -263,37 +280,48 @@ def _import_animation_file(context, operator, obj, filepath, include_transform,
         if is_raw:
             operator.report({'ERROR'}, 'Raw animation import requires an armature.')
             return False
-        import_camera_anim(operator, context, filepath, first_frame, camera=obj)
+        with _importing_anim_scope():
+            import_camera_anim(operator, context, filepath, first_frame, camera=obj)
         refresh_smash_viewport()
         return True
 
     from ..rig import create_animation_rig as rig
-    context.view_layer.update()
-    evaluated = obj.evaluated_get(context.evaluated_depsgraph_get())
-    active_limbs = [kind for kind in ('ARMS', 'LEGS')
-                    if rig.armature_has_ik(obj, kind)
-                    and rig.armature_ik_is_enabled(evaluated, kind)]
+    ik_kinds = [kind for kind in ('ARMS', 'LEGS') if rig.armature_has_ik(obj, kind)]
+    active_limbs = []
+    if ik_kinds:
+        context.view_layer.update()
+        evaluated = obj.evaluated_get(context.evaluated_depsgraph_get())
+        active_limbs = [kind for kind in ik_kinds if rig.armature_ik_is_enabled(evaluated, kind)]
     old_mode = obj.mode
     old_auto_key = context.scene.tool_settings.use_keyframe_insert_auto
     try:
-        context.scene.tool_settings.use_keyframe_insert_auto = False
-        if obj.mode != 'POSE':
-            bpy.ops.object.mode_set(mode='POSE', toggle=False)
-        if is_raw:
-            success = import_raw_animation(context, obj, filepath, operator)
-        else:
-            import_model_anim(
-                context, filepath, include_transform, include_material,
-                include_visibility, first_frame, armature_object=obj,
-            )
-            success = True
-        if success and active_limbs and (is_raw or include_transform):
-            action = obj.animation_data.action if obj.animation_data else None
-            already_matched = not is_raw and bool(action and action.get('sub_rig_import_matched'))
-            _refresh_imported_ik(context, obj, active_limbs, preserve_controls=is_raw,
-                                 already_matched=already_matched)
+        with _importing_anim_scope():
+            context.scene.tool_settings.use_keyframe_insert_auto = False
+            if is_raw and obj.mode != 'POSE':
+                bpy.ops.object.mode_set(mode='POSE', toggle=False)
+            if is_raw:
+                success = import_raw_animation(context, obj, filepath, operator)
+            else:
+                import_model_anim(
+                    context, filepath, include_transform, include_material,
+                    include_visibility, first_frame, armature_object=obj,
+                )
+                success = True
+            if success and active_limbs and (is_raw or include_transform):
+                if obj.mode != 'POSE':
+                    bpy.ops.object.mode_set(mode='POSE', toggle=False)
+                action = obj.animation_data.action if obj.animation_data else None
+                already_matched = not is_raw and bool(action and action.get('sub_rig_import_matched'))
+                _refresh_imported_ik(context, obj, active_limbs, preserve_controls=is_raw,
+                                     already_matched=already_matched)
         if success:
             refresh_smash_viewport()
+            if not is_importing_anim():
+                try:
+                    from . import motion_list_ui
+                    motion_list_ui.auto_sync_active_action(context)
+                except Exception:
+                    pass
         return success
     finally:
         context.scene.tool_settings.use_keyframe_insert_auto = old_auto_key
@@ -364,41 +392,48 @@ def import_animation_paths(context, operator, filepaths, succeeded=None):
     progress = Progress(context, total=len(paths), label='Importing animations', cancellable=True)
     progress.__enter__()
     try:
-        for index, path in enumerate(paths):
-            if progress.cancel_requested:
-                operator.report({'WARNING'}, f'Cancelled at {index}/{len(paths)}; animations already imported are kept.')
-                break
-            progress.update(index, path.name)
-            if not path.is_file():
-                operator.report({'WARNING'}, f'Animation file not found: {path}')
-                failed += 1
-                continue
-            try:
-                if import_animation_file(
-                    context,
-                    operator,
-                    obj,
-                    str(path),
-                    include_transform,
-                    include_material,
-                    include_visibility,
-                    1,
-                ):
-                    imported += 1
-                    ssp.last_anim_import_dir = str(path.parent)
-                    if succeeded is not None:
-                        succeeded.append(path)
-                else:
+        with _importing_anim_scope():
+            for index, path in enumerate(paths):
+                if progress.cancel_requested:
+                    operator.report({'WARNING'}, f'Cancelled at {index}/{len(paths)}; animations already imported are kept.')
+                    break
+                progress.update(index, path.name)
+                if not path.is_file():
+                    operator.report({'WARNING'}, f'Animation file not found: {path}')
                     failed += 1
-            except Exception as exc:
-                failed += 1
-                operator.report({'ERROR'}, f"Failed to import '{path.name}': {exc}")
+                    continue
+                try:
+                    if import_animation_file(
+                        context,
+                        operator,
+                        obj,
+                        str(path),
+                        include_transform,
+                        include_material,
+                        include_visibility,
+                        1,
+                    ):
+                        imported += 1
+                        ssp.last_anim_import_dir = str(path.parent)
+                        if succeeded is not None:
+                            succeeded.append(path)
+                    else:
+                        failed += 1
+                except Exception as exc:
+                    failed += 1
+                    operator.report({'ERROR'}, f"Failed to import '{path.name}': {exc}")
     finally:
         progress.__exit__(None, None, None)
         context.scene.tool_settings.use_keyframe_insert_auto = old_auto_key
         if obj.type == 'ARMATURE' and context.mode != old_mode:
             try:
                 bpy.ops.object.mode_set(mode=old_mode, toggle=False)
+            except Exception:
+                pass
+        if imported > 0:
+            try:
+                from . import motion_list_ui
+                motion_list_ui.auto_sync_active_action(context)
             except Exception:
                 pass
     return imported, failed
@@ -619,8 +654,8 @@ class SUB_OP_import_all_animations(bpy.types.Operator):
             self._badge_start = start_index
             self._badge.__enter__()
 
-            # Start timer for processing animations
-            self._timer = context.window_manager.event_timer_add(0.1, window=context.window)
+            # Start timer for processing animations (short interval avoids 100ms idle gaps per clip)
+            self._timer = context.window_manager.event_timer_add(0.005, window=context.window)
             context.window_manager.modal_handler_add(self)
             return {'RUNNING_MODAL'}
         else:
@@ -636,39 +671,50 @@ class SUB_OP_import_all_animations(bpy.types.Operator):
                 self.finish_import(context)
             return
         
-        anim_item = ssp.animation_import_files[self.current_animation_index]
-        self.progress_text = f"Importing: {anim_item.name}"
-        self.progress = self.current_animation_index / total_animations
+        # Import a small time-bounded slice per timer tick so fast clips don't stall on UI redraws.
+        deadline = time.perf_counter() + 0.05
+        obj = context.object
         badge = getattr(self, '_badge', None)
-        if badge is not None:
-            badge.update(self.current_animation_index - self._badge_start, anim_item.name)
-        
-        # Force UI update
+        with _importing_anim_scope():
+            while self.current_animation_index < total_animations:
+                anim_item = ssp.animation_import_files[self.current_animation_index]
+                self.progress_text = f"Importing: {anim_item.name}"
+                self.progress = self.current_animation_index / total_animations
+                if badge is not None:
+                    badge.update(self.current_animation_index - self._badge_start, anim_item.name)
+
+                if not Path(anim_item.path).exists():
+                    self.report({"WARNING"}, f"Animation file not found: {anim_item.path}")
+                else:
+                    try:
+                        import_animation_file(
+                            context,
+                            self,
+                            obj,
+                            anim_item.path,
+                            self.include_transform,
+                            self.include_material,
+                            self.include_visibility,
+                            self.first_frame,
+                        )
+                        self.imported_count += 1
+                    except Exception as e:
+                        self.report({"ERROR"}, f"Failed to import animation '{anim_item.name}': {str(e)}")
+
+                self.current_animation_index += 1
+                if time.perf_counter() >= deadline:
+                    break
+
+        # Force UI update once per slice
         for area in context.screen.areas:
             area.tag_redraw()
-        
-        if not Path(anim_item.path).exists():
-            self.report({"WARNING"}, f"Animation file not found: {anim_item.path}")
-        else:
+        if self.current_animation_index >= total_animations and self.is_importing:
             try:
-                obj = context.object
-                import_animation_file(
-                    context,
-                    self,
-                    obj,
-                    anim_item.path,
-                    self.include_transform,
-                    self.include_material,
-                    self.include_visibility,
-                    self.first_frame,
-                )
-                
-                self.imported_count += 1
-                
-            except Exception as e:
-                self.report({"ERROR"}, f"Failed to import animation '{anim_item.name}': {str(e)}")
-        
-        self.current_animation_index += 1
+                from . import motion_list_ui
+                motion_list_ui.auto_sync_active_action(context)
+            except Exception:
+                pass
+            self.finish_import(context)
     
     def _end_badge(self):
         badge = getattr(self, '_badge', None)
@@ -1406,6 +1452,7 @@ def poll_cameras(self, obj):
 # build them once instead of once per root-bone keyframe.
 _Y_UP_TO_Z_UP = Matrix.Rotation(math.radians(90), 4, 'X')
 _X_MAJOR_TO_Y_MAJOR = Matrix.Rotation(math.radians(-90), 4, 'Z')
+_Q_X_MAJOR_TO_Y_MAJOR = np.array(_X_MAJOR_TO_Y_MAJOR.to_quaternion(), dtype=np.float64)
 
 
 def hierarchy_order(bone, reordered):
@@ -1415,11 +1462,24 @@ def hierarchy_order(bone, reordered):
             hierarchy_order(child, reordered)
 
 def get_hierarchy_order(bone_list: list[bpy.types.PoseBone]) -> list[bpy.types.PoseBone]:
-    root_bones: list[bpy.types.PoseBone] = []
+    bone_set = set(bone_list)
+    children_by_parent: dict[bpy.types.PoseBone | None, list[bpy.types.PoseBone]] = {}
     for bone in bone_list:
-        if bone.parent is None:
-            root_bones.append(bone)
-    return root_bones + [c for root_bone in root_bones for c in root_bone.children_recursive if c in bone_list]
+        parent = bone.parent if bone.parent in bone_set else None
+        children_by_parent.setdefault(parent, []).append(bone)
+    ordered: list[bpy.types.PoseBone] = []
+    roots = children_by_parent.get(None, ())
+    # Match previous ordering: all roots first, then descendants depth-first per root.
+    ordered.extend(roots)
+    for root in roots:
+        stack = list(reversed(children_by_parent.get(root, ())))
+        while stack:
+            curr = stack.pop()
+            ordered.append(curr)
+            kids = children_by_parent.get(curr)
+            if kids:
+                stack.extend(reversed(kids))
+    return ordered
 
 class BoneTranslationFCurves():
     # Keyframe values are stashed as one flat [frame, value, frame, value, ...]
@@ -1660,6 +1720,230 @@ def _basis_constants(animated) -> dict | None:
     return constants
 
 
+def _qmul_left_np(q1: np.ndarray, q2: np.ndarray) -> np.ndarray:
+    """Multiply constant WXYZ quaternion q1 (4,) by array q2 (N, 4)."""
+    w1, x1, y1, z1 = q1
+    w2, x2, y2, z2 = q2[:, 0], q2[:, 1], q2[:, 2], q2[:, 3]
+    out = np.empty_like(q2)
+    out[:, 0] = w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2
+    out[:, 1] = w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2
+    out[:, 2] = w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2
+    out[:, 3] = w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2
+    return out
+
+
+def _qmul_right_np(q1: np.ndarray, q2: np.ndarray) -> np.ndarray:
+    """Multiply array q1 (N, 4) by constant WXYZ quaternion q2 (4,)."""
+    w1, x1, y1, z1 = q1[:, 0], q1[:, 1], q1[:, 2], q1[:, 3]
+    w2, x2, y2, z2 = q2
+    out = np.empty_like(q1)
+    out[:, 0] = w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2
+    out[:, 1] = w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2
+    out[:, 2] = w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2
+    out[:, 3] = w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2
+    return out
+
+
+def _is_rigid_matrix(m: Matrix) -> bool:
+    s = m.to_scale()
+    return (
+        abs(s[0] - 1.0) <= 1e-4
+        and abs(s[1] - 1.0) <= 1e-4
+        and abs(s[2] - 1.0) <= 1e-4
+        and m.determinant() > 0.0
+    )
+
+
+def _analytical_basis_constants(animated) -> dict | None:
+    """Compute per-bone offs_bone**-1 directly from rest-pose Bone.matrix_local.
+
+    Avoids touching pose_bone.matrix or resetting the armature when every
+    animated bone uses standard Blender transform inheritance (the common case).
+    Returns None if any bone uses non-standard inheritance or a singular rest matrix.
+    """
+    constants = {}
+    for bone, _values, _count, _parent_values, _flags, _parent in animated:
+        rest = bone.bone
+        if (
+            not rest.use_inherit_rotation
+            or rest.inherit_scale != 'FULL'
+            or not rest.use_local_location
+        ):
+            return None
+        try:
+            inv_local = rest.matrix_local.inverted()
+        except ValueError:
+            return None
+        if bone.parent is None:
+            bc = inv_local
+        else:
+            bc = inv_local @ bone.parent.bone.matrix_local
+        if not _is_rigid_matrix(bc):
+            return None
+        constants[bone] = bc
+    return constants
+
+
+def _write_vector_fcurves(new_fc, data_path: str, group_name: str, frames: np.ndarray,
+                          values_2d: np.ndarray, channels: int, co_buf: np.ndarray):
+    count = len(frames)
+    for idx in range(channels):
+        fc = new_fc(data_path, index=idx, action_group=group_name)
+        fc.keyframe_points.add(count=count)
+        co_buf[:, 1] = values_2d[:, idx]
+        fc.keyframe_points.foreach_set('co', co_buf.ravel())
+
+
+def _import_transforms_vectorized(animated, basis_constants, bone_action, frame_start: int,
+                                  frame_count: int) -> None:
+    new_fc = make_fcurve_creator(bone_action, id_type='OBJECT')
+    frames_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+
+    def get_frame_bufs(n: int):
+        entry = frames_cache.get(n)
+        if entry is None:
+            fr = np.arange(frame_start, frame_start + n, dtype=np.float32)
+            buf = np.empty((n, 2), dtype=np.float32)
+            buf[:, 0] = fr
+            entry = (fr, buf)
+            frames_cache[n] = entry
+        return entry
+
+    for bone, values, value_count, parent_values, flags, parent in animated:
+        n = min(value_count, frame_count)
+        if n <= 0:
+            continue
+        frames, co_buf = get_frame_bufs(n)
+        bc = basis_constants[bone]
+        bone_name = bone.name
+        base_path = f'pose.bones["{bone_name}"]'
+        sub_values = values if n == value_count else values[:n]
+
+        # Extract raw arrays once across the PyO3 boundary.
+        need_t = not flags.override_translation
+        need_r = parent is None or not flags.override_rotation
+        need_s = parent is None or not flags.override_scale
+
+        # Check whether we can take the shear-free vectorized fast path.
+        use_exact_4x4 = False
+        p_scale_uniform = None
+        if parent_values is not None and len(parent_values) > 0:
+            p_len = len(parent_values)
+            if p_len == 1:
+                ps0 = parent_values[0].scale
+                if abs(ps0[0] - ps0[1]) <= 1e-6 and abs(ps0[0] - ps0[2]) <= 1e-6 and ps0[0] > 0.0:
+                    p_scale_uniform = np.full((n, 1), 1.0 / ps0[0], dtype=np.float64)
+                else:
+                    use_exact_4x4 = True
+            else:
+                ps_arr = np.array(
+                    [parent_values[i if i < p_len else 0].scale for i in range(n)],
+                    dtype=np.float64,
+                )
+                if (
+                    np.all(ps_arr > 0.0)
+                    and np.all(np.abs(ps_arr[:, 0] - ps_arr[:, 1]) <= 1e-6)
+                    and np.all(np.abs(ps_arr[:, 0] - ps_arr[:, 2]) <= 1e-6)
+                ):
+                    p_scale_uniform = (1.0 / ps_arr[:, 0:1])
+                else:
+                    use_exact_4x4 = True
+
+        s_raw = None
+        if not use_exact_4x4 and (need_s or need_r):
+            s_raw = np.array([v.scale for v in sub_values], dtype=np.float64)
+            if np.any(s_raw <= 0.0):
+                use_exact_4x4 = True
+
+        if not use_exact_4x4 and not _is_rigid_matrix(bc):
+            use_exact_4x4 = True
+
+        if use_exact_4x4:
+            t_out = np.empty((n, 3), dtype=np.float64) if need_t else None
+            r_out = np.empty((n, 4), dtype=np.float64)
+            s_out = np.empty((n, 3), dtype=np.float64)
+            for idx in range(n):
+                raw_matrix = get_raw_matrix(sub_values[idx], parent_values, idx)
+                if parent is None:
+                    mb = bc @ _Y_UP_TO_Z_UP @ raw_matrix @ _X_MAJOR_TO_Y_MAJOR
+                    tv, rq, sv = mb.decompose()
+                else:
+                    mb = bc @ get_blender_transform(raw_matrix).transposed()
+                    tv, rq, sv = apply_transform_flags_components(mb, flags)
+                if t_out is not None:
+                    t_out[idx] = tv
+                r_out[idx] = rq
+                s_out[idx] = sv
+        else:
+            if parent is None:
+                A = bc @ _Y_UP_TO_Z_UP
+                if need_t:
+                    t_raw = np.array([v.translation for v in sub_values], dtype=np.float64)
+                    Ra = np.array(A.to_3x3(), dtype=np.float64)
+                    ta = np.array(A.to_translation(), dtype=np.float64)
+                    t_out = t_raw @ Ra.T + ta
+                else:
+                    t_out = None
+                r_raw = np.array([v.rotation for v in sub_values], dtype=np.float64)
+                q_in = np.empty((n, 4), dtype=np.float64)
+                q_in[:, 0] = r_raw[:, 3]
+                q_in[:, 1] = r_raw[:, 0]
+                q_in[:, 2] = r_raw[:, 1]
+                q_in[:, 3] = r_raw[:, 2]
+                qa = np.array(A.to_quaternion(), dtype=np.float64)
+                r_out = _qmul_right_np(_qmul_left_np(qa, q_in), _Q_X_MAJOR_TO_Y_MAJOR)
+                norms = np.linalg.norm(r_out, axis=1, keepdims=True)
+                norms[norms == 0.0] = 1.0
+                r_out /= norms
+                s_out = np.empty((n, 3), dtype=np.float64)
+                s_out[:, 0] = s_raw[:, 1]
+                s_out[:, 1] = s_raw[:, 0]
+                s_out[:, 2] = s_raw[:, 2]
+                if p_scale_uniform is not None:
+                    s_out *= p_scale_uniform
+            else:
+                if need_t:
+                    t_raw = np.array([v.translation for v in sub_values], dtype=np.float64)
+                    Rc = np.array(bc.to_3x3(), dtype=np.float64)
+                    tc = np.array(bc.to_translation(), dtype=np.float64)
+                    t_prime = np.empty((n, 3), dtype=np.float64)
+                    t_prime[:, 0] = -t_raw[:, 1]
+                    t_prime[:, 1] = t_raw[:, 0]
+                    t_prime[:, 2] = t_raw[:, 2]
+                    t_out = t_prime @ Rc.T + tc
+                else:
+                    t_out = None
+                if need_r:
+                    r_raw = np.array([v.rotation for v in sub_values], dtype=np.float64)
+                    q_prime = np.empty((n, 4), dtype=np.float64)
+                    q_prime[:, 0] = r_raw[:, 3]
+                    q_prime[:, 1] = -r_raw[:, 1]
+                    q_prime[:, 2] = r_raw[:, 0]
+                    q_prime[:, 3] = r_raw[:, 2]
+                    qc = np.array(bc.to_quaternion(), dtype=np.float64)
+                    r_out = _qmul_left_np(qc, q_prime)
+                    norms = np.linalg.norm(r_out, axis=1, keepdims=True)
+                    norms[norms == 0.0] = 1.0
+                    r_out /= norms
+                else:
+                    r_out = np.zeros((n, 4), dtype=np.float64)
+                    r_out[:, 0] = 1.0
+                if need_s:
+                    s_out = np.empty((n, 3), dtype=np.float64)
+                    s_out[:, 0] = s_raw[:, 1]
+                    s_out[:, 1] = s_raw[:, 0]
+                    s_out[:, 2] = s_raw[:, 2]
+                    if p_scale_uniform is not None:
+                        s_out *= p_scale_uniform
+                else:
+                    s_out = np.ones((n, 3), dtype=np.float64)
+
+        if t_out is not None:
+            _write_vector_fcurves(new_fc, f'{base_path}.location', bone_name, frames, t_out, 3, co_buf)
+        _write_vector_fcurves(new_fc, f'{base_path}.rotation_quaternion', bone_name, frames, r_out, 4, co_buf)
+        _write_vector_fcurves(new_fc, f'{base_path}.scale', bone_name, frames, s_out, 3, co_buf)
+
+
 def import_model_anim(context, filepath, include_transform_track, include_material_track,
                       include_visibility_track, first_blender_frame, armature_object=None):
     from ..rig.rig_import_match import import_with_matching
@@ -1728,12 +2012,11 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
         bones: list[bpy.types.PoseBone] = arma.pose.bones
         bone_to_node = {bones[n.name]:n for n in transform_group.nodes if n.name in bones}
         reordered: list[bpy.types.PoseBone] = get_hierarchy_order(list(bones)) # Do this to gaurantee we never process a child before its parent
-        bone_to_fcurves = {b:BoneFCurves(b.name, bone_action, len(n.tracks[0].values)) for b,n in bone_to_node.items()} # only create fcurves for animated bones
 
         # Hoist everything that doesn't change per frame out of the inner loop.
         # `node.tracks[0].values` crosses the ssbh_data_py boundary on every access,
         # and this loop runs once per animated bone per frame.
-        animated: list[tuple] = []
+        animated_meta: list[tuple] = []
         for bone in reordered:
             node = bone_to_node.get(bone)
             # Some bones may not be animated, but their children may be.
@@ -1747,93 +2030,78 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
                 parent_node = bone_to_node.get(bone.parent)
                 if parent_node is not None:
                     parent_values = parent_node.tracks[0].values
-            animated.append((
+            animated_meta.append((
                 bone,
                 values,
                 len(values),
                 parent_values,
                 flags,
-                bone_to_fcurves[bone],
                 bone.parent,
             ))
 
-        # Reset all bones to rest pose before importing this animation
-        reset_bones_to_rest_pose(arma)
+        basis_constants = _analytical_basis_constants(animated_meta)
 
-        basis_constants = _basis_constants(animated)
-
-        if basis_constants is None:
-            # Rest-pose shortcut rejected for this rig; drive the pose through
-            # Blender one bone-frame at a time as before.
-            for index, frame in enumerate(range(scene.frame_start, scene.frame_end + 1)): # +1 because range() excludes the final value
-                for bone, values, value_count, parent_values, flags, bone_fcurves, parent in animated:
-                    # Bones either have a value on the first frame or every frame.
-                    if index >= value_count:
-                        continue
-
-                    raw_matrix = get_raw_matrix(values[index], parent_values, index)
-
-                    if parent is None:
-                        # The root bone
-                        bone.matrix = _Y_UP_TO_Z_UP @ raw_matrix @ _X_MAJOR_TO_Y_MAJOR
-
-                        bone_fcurves.stash_keyframe_set_from_matrix(index, frame, bone.matrix_basis)
-                    else:
-                        # The anim transform is relative to the parent bone's animated world transform.
-                        bone.matrix = parent.matrix @ get_blender_transform(raw_matrix).transposed()
-
-                        # Matrix basis is the transform set for the pose bone by the user.
-                        # The fcurves work on these user configurable values.
-                        # Always goes through apply_transform_flags: the decompose /
-                        # recompose it does normalizes the matrix, so skipping it when
-                        # no override flag is set would change the imported values.
-                        matrix_basis = apply_transform_flags(bone.matrix_basis, flags)
-
-                        bone_fcurves.stash_keyframe_set_from_matrix(index, frame, matrix_basis)
+        if basis_constants is not None:
+            _import_transforms_vectorized(
+                animated_meta, basis_constants, bone_action,
+                scene.frame_start, frame_count,
+            )
         else:
-            # matrix_basis is basis_constant @ (the anim transform), so no bone
-            # needs its parent's pose and nothing has to round trip through Blender.
-            for index, frame in enumerate(range(scene.frame_start, scene.frame_end + 1)): # +1 because range() excludes the final value
-                for bone, values, value_count, parent_values, flags, bone_fcurves, parent in animated:
-                    # Bones either have a value on the first frame or every frame.
-                    if index >= value_count:
-                        continue
-
-                    raw_matrix = get_raw_matrix(values[index], parent_values, index)
-                    basis_constant = basis_constants[bone]
-
-                    if parent is None:
-                        # The root bone
-                        matrix_basis = basis_constant @ _Y_UP_TO_Z_UP @ raw_matrix @ _X_MAJOR_TO_Y_MAJOR
-                    else:
-                        # The anim transform is relative to the parent bone's animated world transform.
-                        matrix_basis = basis_constant @ get_blender_transform(raw_matrix).transposed()
-
-                        # Matrix basis is the transform set for the pose bone by the user.
-                        # The fcurves work on these user configurable values.
-                        # Always goes through apply_transform_flags: the decompose /
-                        # recompose it does normalizes the matrix, so skipping it when
-                        # no override flag is set would change the imported values.
-                        bone_fcurves.stash_keyframe_set_from_components(
-                            index, frame, *apply_transform_flags_components(matrix_basis, flags)
-                        )
-                        continue
-
-                    bone_fcurves.stash_keyframe_set_from_matrix(index, frame, matrix_basis)
-
+            # Non-standard bone inheritance or singular rest matrix: probe Blender directly.
+            bone_to_fcurves = {
+                b: BoneFCurves(b.name, bone_action, len(n.tracks[0].values))
+                for b, n in bone_to_node.items()
+            }
+            animated = [
+                (bone, values, value_count, parent_values, flags, bone_to_fcurves[bone], parent)
+                for bone, values, value_count, parent_values, flags, parent in animated_meta
+            ]
             reset_bones_to_rest_pose(arma)
+            probed_constants = _basis_constants(animated)
 
-        for bone, bone_fcurves in bone_to_fcurves.items():
-            bone_fcurves.set_keyframe_values_from_stash()
+            if probed_constants is None:
+                # Rest-pose shortcut rejected for this rig; drive the pose through
+                # Blender one bone-frame at a time as before.
+                for index, frame in enumerate(range(scene.frame_start, scene.frame_end + 1)): # +1 because range() excludes the final value
+                    for bone, values, value_count, parent_values, flags, bone_fcurves, parent in animated:
+                        # Bones either have a value on the first frame or every frame.
+                        if index >= value_count:
+                            continue
 
-        # A translation-override track has no location animation. Do not turn
-        # its neutral translation payload back into zero-valued location keys.
-        from .fcurve_compat import get_all_action_fcurves, remove_fcurve
-        no_location = {b.path_from_id('location') for b, n in bone_to_node.items()
-                       if n.tracks[0].transform_flags.override_translation}
-        for fc in list(get_all_action_fcurves(bone_action)):
-            if fc.data_path in no_location:
-                remove_fcurve(bone_action, fc)
+                        raw_matrix = get_raw_matrix(values[index], parent_values, index)
+
+                        if parent is None:
+                            # The root bone
+                            bone.matrix = _Y_UP_TO_Z_UP @ raw_matrix @ _X_MAJOR_TO_Y_MAJOR
+
+                            bone_fcurves.stash_keyframe_set_from_matrix(index, frame, bone.matrix_basis)
+                        else:
+                            # The anim transform is relative to the parent bone's animated world transform.
+                            bone.matrix = parent.matrix @ get_blender_transform(raw_matrix).transposed()
+
+                            matrix_basis = apply_transform_flags(bone.matrix_basis, flags)
+
+                            bone_fcurves.stash_keyframe_set_from_matrix(index, frame, matrix_basis)
+                for bone, bone_fcurves in bone_to_fcurves.items():
+                    bone_fcurves.set_keyframe_values_from_stash()
+                from .fcurve_compat import get_all_action_fcurves, remove_fcurve
+                no_location = {b.path_from_id('location') for b, n in bone_to_node.items()
+                               if n.tracks[0].transform_flags.override_translation}
+                if no_location:
+                    for fc in list(get_all_action_fcurves(bone_action)):
+                        if fc.data_path in no_location:
+                            remove_fcurve(bone_action, fc)
+            else:
+                # Probed constants succeeded: reuse vectorized importer (and discard temporary BoneFCurves).
+                from .fcurve_compat import get_all_action_fcurves, remove_fcurve
+                for fc in list(get_all_action_fcurves(bone_action)):
+                    remove_fcurve(bone_action, fc)
+                _import_transforms_vectorized(
+                    animated_meta, probed_constants, bone_action,
+                    scene.frame_start, frame_count,
+                )
+                reset_bones_to_rest_pose(arma)
+
         # Sparse, translation-free exports must stay sparse after rig matching.
         bone_action['sub_sparse_transform_import'] = bool(bone_to_node) and all(
             n.tracks[0].transform_flags.override_translation
@@ -1894,124 +2162,108 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
     if not data_only_layer and (visibility_group or material_group):
         assign_action(arma.data.animation_data, sap_action)
 
+    sap_new_fc = make_fcurve_creator(sap_action, id_type='ARMATURE') if (visibility_group or material_group) else None
+
     if visibility_group:
+        from .fcurve_compat import _keyframe_enum_value
+        const_interp = _keyframe_enum_value('interpolation', 'CONSTANT')
         sap = arma.data.sub_anim_properties
         entry_indices_by_case = {
             entry.name.casefold(): index
             for index, entry in enumerate(sap.vis_track_entries)
         }
+        vis_start_frame = first_blender_frame if data_only_layer else scene.frame_start
         for track_name, values in visibility_tracks:
             entry_index = entry_indices_by_case.get(track_name.casefold(), -1)
             if entry_index < 0:
                 continue
             data_path = f'sub_anim_properties.vis_track_entries[{entry_index}].value'
-            if data_only_layer:
-                curve = create_fcurve(sap_action, 'ARMATURE', data_path, action_group='Visibility')
-                previous = None
-                for index, value in enumerate(values):
-                    value = bool(value)
-                    if value != previous:
-                        curve.keyframe_points.insert(first_blender_frame + index, float(value), options={'FAST'})
-                        previous = value
-                curve.update_autoflags(arma.data)
-                for key in curve.keyframe_points:
-                    key.interpolation = 'CONSTANT'
-                style_visibility_fcurve(curve)
-                curve.update()
-                continue
-            vis_entry = sap.vis_track_entries[entry_index]
-            last_value = None
+            flat_co = []
+            previous = None
             for index, value in enumerate(values):
                 bool_value = bool(value)
-                if bool_value == last_value:
-                    continue
-                vis_entry.value = bool_value
-                arma.data.keyframe_insert(
-                    data_path=data_path,
-                    frame=scene.frame_start + index,
-                    group='Visibility',
-                )
-                last_value = bool_value
-            fcurve = find_fcurve(sap_action, data_path, id_type='ARMATURE')
-            if fcurve is not None:
-                for keyframe in fcurve.keyframe_points:
-                    keyframe.interpolation = 'CONSTANT'
-                style_visibility_fcurve(fcurve)
-                fcurve.update()
+                if bool_value != previous:
+                    flat_co.append(float(vis_start_frame + index))
+                    flat_co.append(1.0 if bool_value else 0.0)
+                    previous = bool_value
+            if not data_only_layer and previous is not None:
+                sap.vis_track_entries[entry_index].value = previous
+            if not flat_co and not data_only_layer:
+                continue
+            curve = sap_new_fc(data_path, index=0, action_group='Visibility')
+            n_keys = len(flat_co) // 2
+            if n_keys:
+                curve.keyframe_points.add(count=n_keys)
+                curve.keyframe_points.foreach_set('co', flat_co)
+                if const_interp is not None:
+                    curve.keyframe_points.foreach_set('interpolation', [const_interp] * n_keys)
+                else:
+                    for key in curve.keyframe_points:
+                        key.interpolation = 'CONSTANT'
+            curve.update_autoflags(arma.data)
+            style_visibility_fcurve(curve)
+            curve.update()
 
     if material_group:
         sap = arma.data.sub_anim_properties
+        mat_track_indices = {mt.name: idx for idx, mt in enumerate(sap.mat_tracks)}
+        mat_frames_cache: dict[int, np.ndarray] = {}
+
+        def write_mat_curve(data_path: str, group_name: str, vals_1d, index: int = 0, autoflags: bool = False):
+            count = len(vals_1d)
+            fcurve = sap_new_fc(data_path, index=index, action_group=group_name)
+            if count:
+                co = mat_frames_cache.get(count)
+                if co is None:
+                    co = np.empty((count, 2), dtype=np.float32)
+                    co[:, 0] = np.arange(first_blender_frame, first_blender_frame + count, dtype=np.float32)
+                    mat_frames_cache[count] = co
+                co[:, 1] = vals_1d
+                fcurve.keyframe_points.add(count=count)
+                fcurve.keyframe_points.foreach_set('co', co.ravel())
+            if autoflags:
+                fcurve.update_autoflags(arma.data)
+            style_material_fcurve(fcurve)
+            fcurve.update()
+
         for node in material_group.nodes:
-            mat_track: SUB_PG_mat_track = sap.mat_tracks.get(node.name)
-            mat_track_index = sap.mat_tracks.find(mat_track.name)
+            mat_track_index = mat_track_indices.get(node.name)
+            if mat_track_index is None:
+                continue
+            mat_track = sap.mat_tracks[mat_track_index]
+            prop_indices = {p.name: idx for idx, p in enumerate(mat_track.properties)}
+            group_name = f'Material ({mat_track.name})'
             for track in node.tracks:
-                prop = mat_track.properties.get(track.name)
-                prop_index = mat_track.properties.find(prop.name)
+                prop_index = prop_indices.get(track.name)
+                if prop_index is None:
+                    continue
+                prop = mat_track.properties[prop_index]
+                values = track.values
                 if prop.sub_type == 'VECTOR':
-                    data_path=f'sub_anim_properties.mat_tracks[{mat_track_index}].properties[{prop_index}].custom_vector'
-                    for index in (0,1,2,3):
-                        vector_index_values = [vector[index] for vector in track.values]
-                        fcurve = create_fcurve(sap_action, 'ARMATURE', data_path, index=index, action_group=f'Material ({mat_track.name})')
-                        fcurve.keyframe_points.add(count=len(vector_index_values))
-                        frame_and_value_flattened = []
-                        for index, value in enumerate(vector_index_values):
-                            frame_and_value_flattened.extend([first_blender_frame + index, value])
-                        fcurve.keyframe_points.foreach_set('co', frame_and_value_flattened)
-                        fcurve.update()
-                        style_material_fcurve(fcurve)
+                    data_path = f'sub_anim_properties.mat_tracks[{mat_track_index}].properties[{prop_index}].custom_vector'
+                    arr = np.asarray(values, dtype=np.float64)
+                    for ch in (0, 1, 2, 3):
+                        write_mat_curve(data_path, group_name, arr[:, ch] if len(arr) else (), index=ch)
                 elif prop.sub_type == 'FLOAT':
-                    data_path=f'sub_anim_properties.mat_tracks[{mat_track_index}].properties[{prop_index}].custom_float'
-                    fcurve = create_fcurve(sap_action, 'ARMATURE', data_path, action_group=f'Material ({mat_track.name})')
-                    fcurve.keyframe_points.add(count=len(track.values))
-                    frame_and_value_flattened = []
-                    for index, value in enumerate(track.values):
-                        frame_and_value_flattened.extend([first_blender_frame + index, value])
-                    fcurve.keyframe_points.foreach_set('co', frame_and_value_flattened)
-                    fcurve.update()
-                    style_material_fcurve(fcurve)
+                    data_path = f'sub_anim_properties.mat_tracks[{mat_track_index}].properties[{prop_index}].custom_float'
+                    write_mat_curve(data_path, group_name, values)
                 elif prop.sub_type == 'BOOL':
-                    data_path=f'sub_anim_properties.mat_tracks[{mat_track_index}].properties[{prop_index}].custom_bool'
-                    fcurve = create_fcurve(sap_action, 'ARMATURE', data_path, action_group=f'Material ({mat_track.name})')
-                    fcurve.keyframe_points.add(count=len(track.values))
-                    frame_and_value_flattened = []
-                    for index, value in enumerate(track.values):
-                        frame_and_value_flattened.extend([first_blender_frame + index, value])
-                    fcurve.keyframe_points.foreach_set('co', frame_and_value_flattened)
-                    fcurve.update_autoflags(arma.data)
-                    fcurve.update()
-                    style_material_fcurve(fcurve)
+                    data_path = f'sub_anim_properties.mat_tracks[{mat_track_index}].properties[{prop_index}].custom_bool'
+                    write_mat_curve(data_path, group_name, [1.0 if v else 0.0 for v in values], autoflags=True)
                 elif prop.sub_type == 'PATTERN':
-                    data_path=f'sub_anim_properties.mat_tracks[{mat_track_index}].properties[{prop_index}].pattern_index'
-                    fcurve = create_fcurve(sap_action, 'ARMATURE', data_path, action_group=f'Material ({mat_track.name})')
-                    fcurve.keyframe_points.add(count=len(track.values))
-                    frame_and_value_flattened = []
-                    for index, value in enumerate(track.values):
-                        frame_and_value_flattened.extend([first_blender_frame + index, value])
-                    fcurve.keyframe_points.foreach_set('co', frame_and_value_flattened)
-                    fcurve.update_autoflags(arma.data)
-                    fcurve.update()
-                    style_material_fcurve(fcurve)
+                    data_path = f'sub_anim_properties.mat_tracks[{mat_track_index}].properties[{prop_index}].pattern_index'
+                    write_mat_curve(data_path, group_name, values, autoflags=True)
                 elif prop.sub_type == 'TEXTURE':
-                    data_path=f'sub_anim_properties.mat_tracks[{mat_track_index}].properties[{prop_index}].texture_transform'
-                    for index in (0,1,2,3,4):
-                        if index == 0:
-                            vector_index_values = [uv_transform.scale_u for uv_transform in track.values]
-                        elif index == 1:
-                            vector_index_values = [uv_transform.scale_v for uv_transform in track.values]
-                        elif index == 2:
-                            vector_index_values = [uv_transform.rotation for uv_transform in track.values]
-                        elif index == 3:
-                            vector_index_values = [uv_transform.translate_u for uv_transform in track.values]
-                        elif index == 4:
-                            vector_index_values = [uv_transform.translate_v for uv_transform in track.values]
-                        fcurve = create_fcurve(sap_action, 'ARMATURE', data_path, index=index, action_group=f'Material ({mat_track.name})')
-                        fcurve.keyframe_points.add(count=len(vector_index_values))
-                        frame_and_value_flattened = []
-                        for index, value in enumerate(vector_index_values):
-                            frame_and_value_flattened.extend([first_blender_frame + index, value])
-                        fcurve.keyframe_points.foreach_set('co', frame_and_value_flattened)
-                        fcurve.update()
-                        style_material_fcurve(fcurve)
+                    data_path = f'sub_anim_properties.mat_tracks[{mat_track_index}].properties[{prop_index}].texture_transform'
+                    channels = (
+                        [u.scale_u for u in values],
+                        [u.scale_v for u in values],
+                        [u.rotation for u in values],
+                        [u.translate_u for u in values],
+                        [u.translate_v for u in values],
+                    )
+                    for ch, ch_vals in enumerate(channels):
+                        write_mat_curve(data_path, group_name, ch_vals, index=ch)
                 elif prop.sub_type == 'DIFFUSE_UV':
                     # TODO: implement support for diffuse UV transforms
                     pass
@@ -2337,18 +2589,65 @@ def import_camera_anim(operator, context: bpy.types.Context, filepath, first_ble
     if 'FieldOfView' in camera_tracks:
         camera.data.sensor_fit = 'VERTICAL'
 
-    for index, frame in enumerate(range(scene.frame_start, scene.frame_end + 1)):
-        scene.frame_set(frame)
+    start_f = scene.frame_start
+    if camera_tracks:
+        cam_new_fc = make_fcurve_creator(camera_action, id_type='CAMERA')
         for name, attribute, key_path in (
             ('FieldOfView', 'angle_y', 'lens'),
             ('NearClip', 'clip_start', 'clip_start'),
             ('FarClip', 'clip_end', 'clip_end'),
         ):
-            if (values := camera_tracks.get(name)) is not None and index < len(values):
-                setattr(camera.data, attribute, values[index])
-                camera.data.keyframe_insert(data_path=key_path, frame=frame)
-        if transform:
-            update_camera_transforms(camera, transform[min(index, len(transform) - 1)], frame)
+            values = camera_tracks.get(name)
+            if values is None:
+                continue
+            n = min(len(values), frame_count)
+            if n <= 0:
+                continue
+            if name == 'FieldOfView':
+                # Let Blender convert angle_y -> lens using its exact sensor_fit/aspect rules
+                # without triggering per-frame scene.frame_set() depsgraph evaluations.
+                y_vals = np.empty(n, dtype=np.float64)
+                for idx in range(n):
+                    camera.data.angle_y = values[idx]
+                    y_vals[idx] = camera.data.lens
+            else:
+                y_vals = np.asarray(values[:n], dtype=np.float64)
+            co = np.empty((n, 2), dtype=np.float32)
+            co[:, 0] = np.arange(start_f, start_f + n, dtype=np.float32)
+            co[:, 1] = y_vals
+            fc = cam_new_fc(key_path, index=0)
+            fc.keyframe_points.add(count=n)
+            fc.keyframe_points.foreach_set('co', co.ravel())
+            fc.update()
+
+    if transform:
+        obj_new_fc = make_fcurve_creator(action, id_type='OBJECT')
+        n = frame_count
+        t_len = len(transform)
+        t_out = np.empty((n, 3), dtype=np.float64)
+        r_out = np.empty((n, 4), dtype=np.float64)
+        s_out = np.empty((n, 3), dtype=np.float64)
+        axis_corr = _Y_UP_TO_Z_UP
+        for idx in range(n):
+            val = transform[idx if idx < t_len else t_len - 1]
+            tm = Matrix.Translation(val.translation)
+            q = Quaternion([val.rotation[3], val.rotation[0], val.rotation[1], val.rotation[2]])
+            rm = Matrix.Rotation(q.angle, 4, q.axis)
+            sm = Matrix.Diagonal((val.scale[0], val.scale[1], val.scale[2], 1.0))
+            tv, rq, sv = (axis_corr @ tm @ rm @ sm).decompose()
+            t_out[idx] = tv
+            r_out[idx] = rq
+            s_out[idx] = sv
+        frames = np.arange(start_f, start_f + n, dtype=np.float32)
+        co_buf = np.empty((n, 2), dtype=np.float32)
+        co_buf[:, 0] = frames
+        _write_vector_fcurves(obj_new_fc, 'location', 'Transform', frames, t_out, 3, co_buf)
+        _write_vector_fcurves(obj_new_fc, 'rotation_quaternion', 'Transform', frames, r_out, 4, co_buf)
+        _write_vector_fcurves(obj_new_fc, 'scale', 'Transform', frames, s_out, 3, co_buf)
+        from .fcurve_compat import get_all_action_fcurves
+        for fc in get_all_action_fcurves(action, id_type='OBJECT'):
+            fc.update()
+
     scene.frame_set(scene.frame_current)
 
 

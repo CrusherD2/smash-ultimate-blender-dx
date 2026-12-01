@@ -180,8 +180,9 @@ def load_into_action(context):
     ssp = context.scene.sub_scene_properties
     folder = ssp.animation_import_folder_path or ssp.last_anim_export_dir or ssp.last_anim_import_dir
     paths = resolve_paths(settings, Path(bpy.path.abspath(folder)) / name)
-    doc, source, _ = motion_list.load_all(paths)
-    keys = motion_list.matching_keys(doc, name)
+    source = Path(paths[0])
+    doc, anim_index = motion_list.load_readonly(source)
+    keys = list(anim_index.get(motion_list.hash40(Path(name).name.lower()), ()))
     if len(keys) != 1:
         raise ValueError(f'Expected one motion referencing {name}; found {len(keys)}')
     entry = doc['list'][keys[0]]
@@ -361,6 +362,10 @@ classes = (SUB_PG_action_motion, SUB_PG_motion_list, SUB_OP_set_cancel_frame_mar
 @bpy.app.handlers.persistent
 def motion_list_auto_sync_handler(scene, depsgraph=None):
     """Runs independently of SAP auto-sync; it no-ops unless the action changed."""
+    from ..swing.live_physics import is_updating
+    from .import_anim import is_importing_anim
+    if is_updating() or is_importing_anim():
+        return
     auto_sync_active_action(bpy.context)
 
 

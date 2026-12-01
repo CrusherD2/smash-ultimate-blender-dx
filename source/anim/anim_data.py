@@ -101,6 +101,9 @@ def sync_sap_action_handler(scene):
     """
     if not _sap_auto_sync_enabled:
         return
+    from ..swing.live_physics import is_sampling
+    if is_sampling():
+        return
     global _last_known_actions
     from .layers import anim_layers_compat, data_layers
     from . import data_overlay
@@ -182,7 +185,9 @@ def sync_sap_action_depsgraph_handler(scene, depsgraph):
     This catches more events including action changes.
     """
     try:
-        from .import_anim import sync_anim_importer_to_active
+        from .import_anim import is_importing_anim, sync_anim_importer_to_active
+        if is_importing_anim():
+            return
         sync_anim_importer_to_active(bpy.context)
     except Exception:
         pass

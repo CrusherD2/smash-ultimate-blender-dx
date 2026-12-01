@@ -16,7 +16,10 @@ from bpy.props import StringProperty, BoolProperty, EnumProperty
 from bpy.types import Panel, Operator, EditBone
 from bpy_extras import image_utils
 from mathutils import Matrix
-from .material.create_blender_materials_from_matl import create_blender_materials_from_matl
+from .material.create_blender_materials_from_matl import (
+    create_blender_materials_from_matl,
+    start_material_image_conversions,
+)
 from ..core.blender_compat import assign_bone_to_collection, ensure_bone_collection
 
 from typing import TYPE_CHECKING
@@ -653,45 +656,80 @@ def import_model(operator: bpy.types.Operator, context: bpy.types.Context):
         nuhlpb_name = None
 
     start = time.time()
+    # Read MATL first and kick off background .nutexb -> .png + SHA1 conversions immediately
+    # so external ultimate_tex_cli processes overlap with mesh/skel/armature/mesh construction.
+    ssbh_matl = ssbh_data_py.matl_data.read_matl(str(numatb_name)) if numatb_name != '' else None
+    conversion_job = None
+    material_label_to_material = {}
+    if ssbh_matl is not None:
+        try:
+            conversion_job = start_material_image_conversions(ssbh_matl, str(dir))
+            material_label_to_material = {
+                entry.material_label: bpy.data.materials.new(entry.material_label)
+                for entry in ssbh_matl.entries
+            }
+        except Exception as e:
+            if conversion_job is not None:
+                conversion_job.cleanup_unused()
+                conversion_job = None
+            operator.report({'ERROR'}, f'Failed to prepare materials; Error="{e}" ; Traceback=\n{traceback.format_exc()}')
+
     ssbh_model = ssbh_data_py.modl_data.read_modl(str(numdlb_name)) if numdlb_name != '' else None
 
     # Numpy provides much faster performance than Python lists.
     # TODO: This API for ssbh_data_py will likely have changes and improvements in the future.
     ssbh_mesh = ssbh_data_py.mesh_data.read_mesh(str(numshb_name)) if numshb_name != '' else None
     ssbh_skel = ssbh_data_py.skel_data.read_skel(str(nusktb_name)) if nusktb_name != '' else None
-    ssbh_matl = ssbh_data_py.matl_data.read_matl(str(numatb_name)) if numatb_name != '' else None
     end = time.time()
     print(f'Read files in {end - start} seconds')
 
     armature = None
-    if ssbh_skel is not None:
-        try:
-            armature = create_armature(operator, ssbh_skel, context)
-        except Exception as e:
-            operator.report({'ERROR'}, f'Failed to import {nusktb_name}; Error="{e}" ; Traceback=\n{traceback.format_exc()}')
+    try:
+        if ssbh_skel is not None:
+            try:
+                armature = create_armature(operator, ssbh_skel, context)
+            except Exception as e:
+                operator.report({'ERROR'}, f'Failed to import {nusktb_name}; Error="{e}" ; Traceback=\n{traceback.format_exc()}')
 
-    material_label_to_material = {}
-    if ssbh_matl is not None:
-        try:
-            material_label_to_material = create_blender_materials_from_matl(operator, ssbh_matl)
-        except Exception as e:
-            operator.report({'ERROR'}, f'Failed to import materials; Error="{e}" ; Traceback=\n{traceback.format_exc()}')
+        if ssbh_matl is not None:
+            try:
+                from .material.master_shader import create_master_shader
+                create_master_shader()
+            except Exception:
+                pass
 
-    if armature is not None:
-        try:
-            create_mesh(ssbh_model, ssbh_mesh, ssbh_skel, armature, context, material_label_to_material)
-        except Exception as e:
-            operator.report({'ERROR'}, f'Failed to import .NUMDLB, .NUMATB, or .NUMSHB; Error="{e}" ; Traceback=\n{traceback.format_exc()}')
+        if armature is not None:
+            try:
+                create_mesh(ssbh_model, ssbh_mesh, ssbh_skel, armature, context, material_label_to_material)
+            except Exception as e:
+                operator.report({'ERROR'}, f'Failed to import .NUMDLB, .NUMATB, or .NUMSHB; Error="{e}" ; Traceback=\n{traceback.format_exc()}')
 
-    if nuhlpb_name is not None and armature is not None:
-        try:
-            read_nuhlpb_data(nuhlpb_name, armature)
-        except Exception as e:
-            operator.report({'ERROR'}, f'Failed to import NUHLPB; Error="{e}" ; Traceback=\n{traceback.format_exc()}')
-        else:
-            setup_helper_bone_constraints(armature)
-        
-    bpy.ops.object.mode_set(mode='OBJECT', toggle=False)
+        if nuhlpb_name is not None and armature is not None:
+            try:
+                read_nuhlpb_data(nuhlpb_name, armature)
+            except Exception as e:
+                operator.report({'ERROR'}, f'Failed to import NUHLPB; Error="{e}" ; Traceback=\n{traceback.format_exc()}')
+            else:
+                setup_helper_bone_constraints(armature)
+
+        if ssbh_matl is not None:
+            try:
+                material_label_to_material = create_blender_materials_from_matl(
+                    operator,
+                    ssbh_matl,
+                    str(dir),
+                    conversion_job=conversion_job,
+                    material_label_to_material=material_label_to_material or None,
+                )
+                conversion_job = None
+            except Exception as e:
+                operator.report({'ERROR'}, f'Failed to import materials; Error="{e}" ; Traceback=\n{traceback.format_exc()}')
+    finally:
+        if conversion_job is not None:
+            conversion_job.cleanup_unused()
+
+    if context.mode != 'OBJECT':
+        bpy.ops.object.mode_set(mode='OBJECT', toggle=False)
 
     # Store the model path for animation importing and Smash Viewport
     ssp.last_imported_model_path = str(dir)
@@ -964,52 +1002,97 @@ def get_blender_transform(m) -> Matrix:
     # Perform the transformation m in Ultimate's basis and convert back to Blender.
     return _ULTIMATE_TO_BLENDER_BASIS @ m @ _ULTIMATE_TO_BLENDER_BASIS_INV
 
+_Y_UP_TO_Z_UP = Matrix.Rotation(math.radians(90), 4, 'X')
+_X_MAJOR_TO_Y_MAJOR = Matrix.Rotation(math.radians(-90), 4, 'Z')
+_FINGER_BASE_BONES = frozenset((
+    'FingerL10', 'FingerL20', 'FingerL30', 'FingerL40',
+    'FingerR10', 'FingerR20', 'FingerR30', 'FingerR40',
+))
+_SYSTEM_BONE_NAMES = frozenset(('Trans', 'Rot', 'Throw'))
+_SYSTEM_BONE_SUFFIXES = ('_null', '_eff', '_offset')
+
+
+def _compute_skel_world_transforms(ssbh_skel) -> list[Matrix]:
+    """Compute transposed Blender-order 4x4 world matrices for all skeleton bones in O(N)."""
+    bones = ssbh_skel.bones
+    n = len(bones)
+    local = [Matrix(b.transform).transposed() for b in bones]
+    world: list[Matrix | None] = [None] * n
+    visiting: set[int] = set()
+
+    def resolve(i: int) -> Matrix:
+        w = world[i]
+        if w is not None:
+            return w
+        p = bones[i].parent_index
+        if p is None or p < 0 or p >= n or p in visiting:
+            w = local[i]
+        else:
+            visiting.add(i)
+            w = resolve(p) @ local[i]
+            visiting.discard(i)
+        world[i] = w
+        return w
+
+    for idx in range(n):
+        resolve(idx)
+    return world
+
+
 def are_vectors_close(a: mathutils.Vector, b: mathutils.Vector) -> bool:
-    return all(math.isclose(a[i], b[i], abs_tol=0.00001) for i in [0,1,2])
-        
-def fix_bone_length(blender_bone: EditBone, edit_bones: bpy.types.ArmatureEditBones) -> None:
-    if blender_bone.name.startswith("H_"):
+    return (
+        abs(a[0] - b[0]) <= 0.00001
+        and abs(a[1] - b[1]) <= 0.00001
+        and abs(a[2] - b[2]) <= 0.00001
+    )
+
+def fix_bone_length(blender_bone: EditBone, edit_bones, children=None) -> None:
+    name = blender_bone.name
+    if name.startswith("H_"):
         return
 
-    if len(blender_bone.children) == 0:
+    if children is None:
+        children = blender_bone.children
+
+    child_count = len(children)
+    if child_count == 0:
         if blender_bone.parent:
             blender_bone.length = blender_bone.parent.length
         return
-    
-    if len(blender_bone.children) == 1:
-        if are_vectors_close(blender_bone.head, blender_bone.children[0].head):
+
+    if child_count == 1:
+        if are_vectors_close(blender_bone.head, children[0].head):
             return
-        blender_bone.length = (blender_bone.head - blender_bone.children[0].head).length
+        blender_bone.length = (blender_bone.head - children[0].head).length
         return
-    
-    for child in blender_bone.children:
-        if child.name == blender_bone.name + '_eff':
+
+    eff_name = name + '_eff'
+    for child in children:
+        if child.name == eff_name:
             blender_bone.length = (blender_bone.head - child.head).length
 
-    finger_base_bones = ['FingerL10','FingerL20', 'FingerL30','FingerL40',
-                            'FingerR10','FingerR20', 'FingerR30','FingerR40',]
-    if any(finger_base_bone == blender_bone.name for finger_base_bone in finger_base_bones):
-        if finger_1_bone:= edit_bones.get(blender_bone.name[:-1]+'1'):
+    if name in _FINGER_BASE_BONES:
+        if (finger_1_bone := edit_bones.get(name[:-1] + '1')):
             blender_bone.length = (blender_bone.head - finger_1_bone.head).length
-    
-    if blender_bone.name == 'ArmL' or blender_bone.name == 'ArmR':
-        if hand_bone:= edit_bones.get("Hand" + blender_bone.name[-1]):
+
+    if name == 'ArmL' or name == 'ArmR':
+        if (hand_bone := edit_bones.get("Hand" + name[-1])):
             blender_bone.length = (blender_bone.head - hand_bone.head).length
-    
-    if blender_bone.name == 'ShoulderL' or blender_bone.name == 'ShoulderR':
-        if arm_bone:= edit_bones.get("Arm" + blender_bone.name[-1]):
+
+    if name == 'ShoulderL' or name == 'ShoulderR':
+        if (arm_bone := edit_bones.get("Arm" + name[-1])):
             blender_bone.length = (blender_bone.head - arm_bone.head).length
 
-    if blender_bone.name == 'LegR' or blender_bone.name == 'LegL':
-        if knee_bone:= edit_bones.get('Knee' + blender_bone.name[-1]):
+    if name == 'LegR' or name == 'LegL':
+        if (knee_bone := edit_bones.get('Knee' + name[-1])):
             blender_bone.length = (blender_bone.head - knee_bone.head).length
-    
-    if blender_bone.name == 'KneeR' or blender_bone.name == 'KneeL':
-        if foot_bone:= edit_bones.get('Foot' + blender_bone.name[-1]):
+
+    if name == 'KneeR' or name == 'KneeL':
+        if (foot_bone := edit_bones.get('Foot' + name[-1])):
             blender_bone.length = (blender_bone.head - foot_bone.head).length
-    
-    if blender_bone.name == 'ClavicleC':
-        if neck_bone:= edit_bones.get('Neck'):
+
+    if name == 'ClavicleC':
+        if (neck_bone := edit_bones.get('Neck')):
             blender_bone.length = (blender_bone.head - neck_bone.head).length
 
 def assign_bone_layers(arma_obj: bpy.types.Object) -> None:
@@ -1022,32 +1105,28 @@ def assign_bone_layers(arma_obj: bpy.types.Object) -> None:
     null_collection = ensure_bone_collection(arma_obj.data, "Null Swing Bones")
     system_collection = ensure_bone_collection(arma_obj.data, "System Bones")
 
-    system_bone_names = ['Trans', 'Rot', 'Throw']
-    system_bone_suffixes = ['_null', '_eff', '_offset']
-    
     for bone in arma_obj.pose.bones:
         bone: PoseBone
-        if bone.name.startswith('H_Exo_'):
+        bname = bone.name
+        if bname.startswith('H_Exo_'):
             assign_bone_to_collection(exo_collection, bone)
             bone.color.palette = 'THEME09'
             bone.bone.color.palette = 'THEME09'
-        elif bone.name.startswith('H_'):
+        elif bname.startswith('H_'):
             assign_bone_to_collection(helper_collection, bone)
             bone.color.palette = 'THEME06'
             bone.bone.color.palette = 'THEME06'
-        elif bone.name.startswith('S_'):
+        elif bname.startswith('S_'):
             assign_bone_to_collection(swing_collection, bone)
             bone.color.palette = 'THEME04'
             bone.bone.color.palette = 'THEME04'
-            if '_null' in bone.name:
+            if '_null' in bname:
                 assign_bone_to_collection(null_collection, bone)
                 bone.color.palette = 'THEME10'
                 bone.bone.color.palette = 'THEME10'
         else:
             assign_bone_to_collection(standard_collection, bone)
-            # Fixed the variable names in the any() expressions
-            if any(name == bone.name for name in system_bone_names) or \
-               any(suffix in bone.name for suffix in system_bone_suffixes):
+            if bname in _SYSTEM_BONE_NAMES or any(suffix in bname for suffix in _SYSTEM_BONE_SUFFIXES):
                 assign_bone_to_collection(system_collection, bone)
                 bone.color.palette = 'THEME10'
                 bone.bone.color.palette = 'THEME10'
@@ -1076,37 +1155,50 @@ def create_armature(operator: Operator, ssbh_skel: ssbh_data_py.skel_data.SkelDa
     arma_data.display_type = 'STICK'
     context.view_layer.active_layer_collection.collection.objects.link(arma_obj)
     context.view_layer.objects.active = arma_obj
-    
+
+    world_transforms = _compute_skel_world_transforms(ssbh_skel)
+    y_up_to_z_up = _Y_UP_TO_Z_UP
+    x_major_to_y_major = _X_MAJOR_TO_Y_MAJOR
+
     # Create Blender Bones
     # Edit bones only exist in edit mode, so enter edit mode
     bpy.ops.object.mode_set(mode='EDIT', toggle=False)
-    for ssbh_bone in ssbh_skel.bones:
+    edit_bones_by_name: dict[str, EditBone] = {}
+    ordered_edit_bones: list[EditBone] = []
+    for ssbh_bone, smash_world_transform_matrix in zip(ssbh_skel.bones, world_transforms):
         new_edit_bone = arma_data.edit_bones.new(name=ssbh_bone.name)
-        new_edit_bone.head = [0,0,0]
-        new_edit_bone.tail = [0,1,0] # Doesnt actually matter where its pointing, it just needs to point somewhere
-        smash_world_transform = ssbh_data_py.skel_data.SkelData.calculate_world_transform(ssbh_skel, ssbh_bone)
-        smash_world_transform_matrix = Matrix(smash_world_transform).transposed()
-        y_up_to_z_up = Matrix.Rotation(math.radians(90), 4, 'X')
-        x_major_to_y_major = Matrix.Rotation(math.radians(-90), 4, 'Z')
+        new_edit_bone.head = (0.0, 0.0, 0.0)
+        new_edit_bone.tail = (0.0, 1.0, 0.0) # Doesnt actually matter where its pointing, it just needs to point somewhere
         new_edit_bone.matrix = y_up_to_z_up @ smash_world_transform_matrix @ x_major_to_y_major
+        edit_bones_by_name[new_edit_bone.name] = new_edit_bone
+        ordered_edit_bones.append(new_edit_bone)
         # For some reason, the .nusktb rarely contains scale values for bones
         # Even though this is accounted for with ssbh_data_py's calculate_world_transform function,
         # and the skel will be properly positioned,
         # animations will still import wierd as the scale will be "doubled up"
         scale_vec = smash_world_transform_matrix.to_scale()
-        if not all(math.isclose(i, 1.0, abs_tol=.001) for i in scale_vec):
+        if not (
+            abs(scale_vec[0] - 1.0) <= 0.001
+            and abs(scale_vec[1] - 1.0) <= 0.001
+            and abs(scale_vec[2] - 1.0) <= 0.001
+        ):
             operator.report({'WARNING'}, f'The bone {new_edit_bone.name} contained scale values! Imported animations may look strange, and the scale values will be lost on model export!')
 
-    # Assign parents to bones
-    bone_name_parent_name_dict: dict[str,str] = {bone.name:get_name_from_index(bone.parent_index, ssbh_skel.bones) for bone in ssbh_skel.bones}
-    for edit_bone in arma_data.edit_bones:
-        if parent_bone_name:= bone_name_parent_name_dict.get(edit_bone.name):
-            if parent_bone:= arma_data.edit_bones.get(parent_bone_name):
+    # Assign parents to bones and prebuild children list to avoid O(N^2) edit_bone.children scans
+    bones = ssbh_skel.bones
+    children_by_name: dict[str, list[EditBone]] = {}
+    for ssbh_bone, edit_bone in zip(bones, ordered_edit_bones):
+        parent_idx = ssbh_bone.parent_index
+        if parent_idx is not None:
+            parent_name = bones[parent_idx].name
+            parent_bone = edit_bones_by_name.get(parent_name)
+            if parent_bone is not None:
                 edit_bone.parent = parent_bone
+                children_by_name.setdefault(parent_name, []).append(edit_bone)
 
     # Fix bone length
-    for edit_bone in arma_data.edit_bones:   
-        fix_bone_length(edit_bone, arma_data.edit_bones)
+    for edit_bone in ordered_edit_bones:
+        fix_bone_length(edit_bone, edit_bones_by_name, children=children_by_name.get(edit_bone.name, ()))
         # Fallback in case the bone was made to be too short
         if edit_bone.length < .001:
             operator.report({'INFO'}, f"The bone \"{edit_bone.name}\" has a length less than .001, so it was set to .001.") 
@@ -1116,38 +1208,45 @@ def create_armature(operator: Operator, ssbh_skel: ssbh_data_py.skel_data.SkelDa
     # Assign bone colors and bone layers
     assign_bone_layers(arma_obj)
 
-    bpy.ops.object.mode_set(mode='OBJECT')
     end = time.time()
     print(f'Created armature in {end - start} seconds')
 
     return arma_obj
 
 
-def attach_armature_create_vertex_groups(mesh_obj, skel, armature, ssbh_mesh_object):
+def attach_armature_create_vertex_groups(mesh_obj, skel, armature, ssbh_mesh_object,
+                                         *, skel_bones_by_name=None, skel_world_by_name=None):
     if skel is not None:
         # Create vertex groups for each bone to support skinning.
-        for bone in skel.bones:
-            mesh_obj.vertex_groups.new(name=bone.name)
+        vgroups = mesh_obj.vertex_groups
+        vg_by_name = {bone.name: vgroups.new(name=bone.name) for bone in skel.bones}
 
         # Apply the initial parent bone transform if present.
-        parent_bone = find_bone(skel, ssbh_mesh_object.parent_bone_name)
-        if parent_bone is not None:
-            world_transform = skel.calculate_world_transform(parent_bone)
-            mesh_obj.data.transform(get_matrix4x4_blender(world_transform))
-
-            # Use regular skin weights for mesh objects parented to a bone.
-            # TODO: Should this only apply if there are no influences?
-            # TODO: Should this be handled by actual parenting in Blender?
-
-            # Avoid creating duplicate vertex groups.
-            if parent_bone.name in mesh_obj.vertex_groups:
-                vertex_group = mesh_obj.vertex_groups[parent_bone.name]
+        p_name = ssbh_mesh_object.parent_bone_name
+        if p_name:
+            if skel_bones_by_name is not None:
+                parent_bone = skel_bones_by_name.get(p_name)
             else:
-                vertex_group = mesh_obj.vertex_groups.new(name=parent_bone.name)
+                parent_bone = find_bone(skel, p_name)
+        else:
+            parent_bone = None
+
+        if parent_bone is not None:
+            if skel_world_by_name is not None and p_name in skel_world_by_name:
+                mesh_obj.data.transform(skel_world_by_name[p_name])
+            else:
+                world_transform = skel.calculate_world_transform(parent_bone)
+                mesh_obj.data.transform(get_matrix4x4_blender(world_transform))
+
+            vertex_group = vg_by_name.get(parent_bone.name)
+            if vertex_group is None:
+                vertex_group = vgroups.new(name=parent_bone.name)
+                vg_by_name[parent_bone.name] = vertex_group
 
             # VertexGroup.add() requires plain Python ints, but ssbh_data_py's
             # use_numpy=True mode returns vertex_indices as a numpy uint32 array.
-            vertex_group.add([int(i) for i in ssbh_mesh_object.vertex_indices], 1.0, 'REPLACE')
+            vi = ssbh_mesh_object.vertex_indices
+            vertex_group.add(vi.tolist() if hasattr(vi, 'tolist') else [int(i) for i in vi], 1.0, 'REPLACE')
         else:
             # Set the vertex skin weights for each bone.
             # VertexGroup.add() takes a list of indices, so vertices that share a
@@ -1156,10 +1255,11 @@ def attach_armature_create_vertex_groups(mesh_obj, skel, armature, ssbh_mesh_obj
             for influence in ssbh_mesh_object.bone_influences:
                 # Avoid creating duplicate vertex groups.
                 # Influences may refer to effect bones not in the skel for some models.
-                if influence.bone_name in mesh_obj.vertex_groups:
-                    vertex_group = mesh_obj.vertex_groups[influence.bone_name]
-                else:
-                    vertex_group = mesh_obj.vertex_groups.new(name=influence.bone_name)
+                bname = influence.bone_name
+                vertex_group = vg_by_name.get(bname)
+                if vertex_group is None:
+                    vertex_group = vgroups.new(name=bname)
+                    vg_by_name[bname] = vertex_group
 
                 weight_to_indices: dict[float, list[int]] = {}
                 seen_indices: set[int] = set()
@@ -1172,7 +1272,11 @@ def attach_armature_create_vertex_groups(mesh_obj, skel, armature, ssbh_mesh_obj
                         duplicate_index = True
                         break
                     seen_indices.add(vertex_index)
-                    weight_to_indices.setdefault(w.vertex_weight, []).append(vertex_index)
+                    bucket = weight_to_indices.get(w.vertex_weight)
+                    if bucket is None:
+                        weight_to_indices[w.vertex_weight] = [vertex_index]
+                    else:
+                        bucket.append(vertex_index)
 
                 if duplicate_index:
                     for w in influence.vertex_weights:
@@ -1182,7 +1286,7 @@ def attach_armature_create_vertex_groups(mesh_obj, skel, armature, ssbh_mesh_obj
                         vertex_group.add(indices, weight, 'REPLACE')
 
         # Convert from Y up to Z up.
-        mesh_obj.data.transform(Matrix.Rotation(math.radians(90), 4, 'X'))
+        mesh_obj.data.transform(_Y_UP_TO_Z_UP)
 
     # Attach the mesh object to the armature object.
     if armature is not None:
@@ -1194,17 +1298,13 @@ def attach_armature_create_vertex_groups(mesh_obj, skel, armature, ssbh_mesh_obj
 def create_blender_mesh(ssbh_mesh_object, skel, name_index_mat_dict):
     blender_mesh = bpy.data.meshes.new(ssbh_mesh_object.name)
 
-    # TODO: Handle attribute data arrays not having the appropriate number of rows and columns.
-    # This won't be an issue for in game models.
-
-    # Using foreach_set is much faster than bmesh or from_pydata.
-    # https://devtalk.blender.org/t/alternative-in-2-80-to-create-meshes-from-python-using-the-tessfaces-api/7445/3
-    positions = ssbh_mesh_object.positions[0].data[:,:3]
+    # Using foreach_set with contiguous float32/int32 arrays hits Blender's C memcpy path.
+    positions = np.ascontiguousarray(ssbh_mesh_object.positions[0].data[:, :3], dtype=np.float32)
     blender_mesh.vertices.add(positions.shape[0])
-    blender_mesh.vertices.foreach_set('co', positions.flatten())
+    blender_mesh.vertices.foreach_set('co', positions.ravel())
 
     # Assume triangles, which is the only primitive used in Smash Ultimate.
-    vertex_indices = np.array(ssbh_mesh_object.vertex_indices, dtype=np.int32)
+    vertex_indices = np.asarray(ssbh_mesh_object.vertex_indices, dtype=np.int32)
     loop_start = np.arange(0, vertex_indices.shape[0], 3, dtype=np.int32)
     loop_total = np.full(loop_start.shape[0], 3, dtype=np.int32)
 
@@ -1219,39 +1319,37 @@ def create_blender_mesh(ssbh_mesh_object, skel, name_index_mat_dict):
         uv_layer = blender_mesh.uv_layers.new(name=attribute_data.name)
 
         # Flip vertical.
-        uvs = attribute_data.data[:,:2].copy()
-        uvs[:,1] = 1.0 - uvs[:,1]
+        uvs = np.array(attribute_data.data[:, :2], dtype=np.float32, copy=True)
+        uvs[:, 1] = 1.0 - uvs[:, 1]
 
         # This is set per loop rather than per vertex.
-        loop_uvs = uvs[vertex_indices].flatten()
+        loop_uvs = np.ascontiguousarray(uvs[vertex_indices], dtype=np.float32).ravel()
         uv_layer.data.foreach_set('uv', loop_uvs)
 
     for attribute_data in ssbh_mesh_object.color_sets:
-        # TODO: Just set this per vertex instead?
         # Byte color still uses floats but restricts their range to 0.0 to 1.0.
         color_attribute = blender_mesh.color_attributes.new(name=attribute_data.name, type='BYTE_COLOR', domain='CORNER')
-        colors = attribute_data.data[:,:4]
+        colors = np.asarray(attribute_data.data[:, :4], dtype=np.float32)
 
         # This is set per loop rather than per vertex.
-        loop_colors = colors[vertex_indices].flatten()
+        loop_colors = np.ascontiguousarray(colors[vertex_indices], dtype=np.float32).ravel()
         color_attribute.data.foreach_set('color', loop_colors)
 
     # These calls are necessary since we're setting mesh data manually.
     blender_mesh.update()
     blender_mesh.validate()
 
-    blender_mesh.normals_split_custom_set_from_vertices(ssbh_mesh_object.normals[0].data[:,:3])
+    # Passing a Python list avoids per-row NumPy ndarray allocations inside Blender's RNA sequence reader (~4x faster).
+    blender_mesh.normals_split_custom_set_from_vertices(ssbh_mesh_object.normals[0].data[:, :3].tolist())
 
     # Try and assign the material.
     # Mesh import should still succeed even if materials couldn't be created.
     # Users can still choose to not export the matl.
-    # TODO: Report errors to the user?
     try:
         material = name_index_mat_dict[(ssbh_mesh_object.name, ssbh_mesh_object.subindex)]
         blender_mesh.materials.append(material)
     except Exception as e:
         print(f'Failed to assign material for {ssbh_mesh_object.name}{ssbh_mesh_object.subindex}: {e}')
-
 
     return blender_mesh
 
@@ -1264,29 +1362,16 @@ def create_mesh(ssbh_model: ssbh_data_py.modl_data.ModlData, ssbh_mesh, ssbh_ske
     example, bpy.data.materials.new('A') might create 'A' or 'A.001', so store reference to the mat created rather than the name
     '''
     created_meshes = []
-    '''
-    unique_numdlb_material_labels = {e.material_label for e in ssbh_model.entries}
-    
-    texture_name_to_image_dict = {}
-    texture_name_to_image_dict = import_material_images(ssbh_matl, context.scene.sub_scene_properties.model_import_folder_path)
-
-    label_to_material_dict = {}
-    for label in unique_numdlb_material_labels:
-        blender_mat = bpy.data.materials.new(label)
-
-        # Mesh import should still succeed even if materials can't be created.
-        # TODO: Report some sort of error to the user?
-        try:
-            setup_blender_mat(blender_mat, label, ssbh_matl, texture_name_to_image_dict)
-            label_to_material_dict[label] = blender_mat
-        except Exception as e:
-            # TODO: Report an exception instead.
-            print(f'Failed to create material for {label}:  Error="{e}" ; Traceback=\n{traceback.format_exc()}')
-    '''
     name_index_mat_dict = { 
         (e.mesh_object_name,e.mesh_object_subindex):material_label_to_material[e.material_label] 
         for e in ssbh_model.entries if e.material_label in material_label_to_material
     }
+    skel_bones_by_name = {bone.name: bone for bone in ssbh_skel.bones} if ssbh_skel is not None else None
+    skel_world_by_name = (
+        {bone.name: mat for bone, mat in zip(ssbh_skel.bones, _compute_skel_world_transforms(ssbh_skel))}
+        if ssbh_skel is not None
+        else None
+    )
 
     start = time.time()
 
@@ -1294,7 +1379,11 @@ def create_mesh(ssbh_model: ssbh_data_py.modl_data.ModlData, ssbh_mesh, ssbh_ske
         blender_mesh = create_blender_mesh(ssbh_mesh_object, ssbh_skel, name_index_mat_dict)
         mesh_obj = bpy.data.objects.new(blender_mesh.name, blender_mesh)
 
-        attach_armature_create_vertex_groups(mesh_obj, ssbh_skel, armature, ssbh_mesh_object)
+        attach_armature_create_vertex_groups(
+            mesh_obj, ssbh_skel, armature, ssbh_mesh_object,
+            skel_bones_by_name=skel_bones_by_name,
+            skel_world_by_name=skel_world_by_name,
+        )
         mesh_obj["numshb order"] = i
         mesh_obj["numshb name"] = ssbh_mesh_object.name
         mesh_obj["numshb subindex"] = int(ssbh_mesh_object.subindex)
