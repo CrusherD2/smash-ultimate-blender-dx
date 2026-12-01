@@ -1,0 +1,22 @@
+name: Guard main PR target
+
+on:
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  require-dev-source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify PR into main comes from dev
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          if [ "$HEAD_REF" != "dev" ] || [ "$HEAD_REPO" != "$BASE_REPO" ]; then
+            echo "::error::Pull requests into 'main' are reserved for releases merged from 'dev'. Please change this PR's base branch to 'dev' (see CONTRIBUTING.md)."
+            exit 1
+          fi
+          echo "Verified: release PR from $HEAD_REPO:$HEAD_REF into main."

@@ -475,7 +475,7 @@ Disable the addon, restart Blender, Remove, then install the new zip.
 
 ## Contributing and releases
 
-Open feature and fix PRs against `dev`. Test the result there with the Development update channel. To publish a stable release, prepare the version bump and changelog on `dev`, then open a release PR from `dev` to `main`. Merge it after review and bring any stable-only fixes back to `dev`.
+All development happens on **`dev`** — `main` is never committed to directly and is only updated by merging `dev` into `main` for stable releases. Branch off `dev`, open feature and fix PRs targeting `dev`, and test via the Development update channel. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full branching model, repository layout, test commands, and release workflow.
 
 ## Uninstalling
 
