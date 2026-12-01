@@ -1,7 +1,7 @@
 # Expy Kit Retargeting Integration
 
 ## Overview
-The Expy Kit retargeting plugin has been fully integrated into Smash Ultimate Blender Tools as a new "Retargeting" category. The integration is 1:1 with the original plugin, with the only modification being that all functionality is **only visible when in POSE mode**.
+The Expy Kit retargeting plugin has been integrated into Smash Ultimate Blender Deluxe in the Ultimate tab's **Retargeting** panel.
 
 ## Features Included
 All Expy Kit features are available:
@@ -82,7 +82,7 @@ Bone mapping presets are automatically installed on first run:
 
 ### File Structure
 ```
-smash-ultimate-blender-animation-workflow/
+smash-ultimate-blender-dx/
 ├── source/
 │   └── retargeting/
 │       └── __init__.py         # Integration module
@@ -124,13 +124,13 @@ For detailed documentation on Expy Kit features:
 - [Expy Kit GitHub](https://github.com/carlosedubarreto/ExPy-Kit)
 - [Expy Kit Video Tutorial](https://www.youtube.com/watch?v=pFouaNVxcso)
 
-For Smash Ultimate Blender tools:
-- [Main GitHub](https://github.com/ssbucarlos/smash-ultimate-blender)
-- [Wiki](https://github.com/ssbucarlos/smash-ultimate-blender/wiki)
+For Smash Ultimate Blender Deluxe:
+- [GitHub Repository](https://github.com/joobert/smash-ultimate-blender-dx)
+- [Classic Wiki](https://github.com/ssbucarlos/smash-ultimate-blender/wiki)
 
 ## Credits
 
 - **Expy Kit** by Carlos Eduardo Barreto
-- Integration into Smash Ultimate Blender Tools
-- Smash Ultimate Blender by Carlos Aguilar & SMG
+- Integrated into **Smash Ultimate Blender Deluxe** (joobert & CrusherD2)
+- Original **Smash Ultimate Blender** by Carlos Aguilar & ScanMountGoat (SMG)
 

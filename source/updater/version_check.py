@@ -39,7 +39,7 @@ UPDATE_CHANNEL: str = None
 UPDATE_CHECK_ERROR: bool = False
 RETURNING_TO_STABLE: bool = False
 
-REPO = "joobert/smash-ultimate-blender"
+REPO = "joobert/smash-ultimate-blender-dx"
 STABLE_CHANNEL = "main"
 DEV_CHANNEL = "dev"
 _selected_channel = None

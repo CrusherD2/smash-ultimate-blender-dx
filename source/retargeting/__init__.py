@@ -1,5 +1,5 @@
 """
-Retargeting module - Integration of expy_kit into Smash Ultimate Blender Tools
+Retargeting module - Integration of expy_kit into Smash Ultimate Blender Deluxe
 This module provides 1:1 integration of expy_kit retargeting tools.
 Panels are always visible and will guide the user to enter POSE mode when necessary.
 All functionality is consolidated in the 'Retargeting' section of the 'Ultimate' tab.

@@ -24,9 +24,9 @@ from bpy.types import Operator
 from . import anim_layers_compat as layers
 from . import startup_gate
 
-_HEADLINE = "Use Animation Layers with Smash Ultimate Blender Tools?"
+_HEADLINE = "Use Animation Layers with Smash Ultimate Blender Deluxe?"
 _INTRO = (
-    "The Animation Layers add-on is installed. Smash Ultimate Blender Tools can work "
+    "The Animation Layers add-on is installed. Smash Ultimate Blender Deluxe can work "
     "with it, so you can animate in layers and still export normal Smash animations."
 )
 _FEATURES = (
@@ -39,7 +39,7 @@ _FEATURES = (
 )
 _OFF_NOTE = ("If you choose No Thanks, Animation Layers keeps working on its own and Smash tools "
              "treat layered objects as single-action objects.")
-_OUTRO = "You can change this any time in Preferences > Add-ons > Smash Ultimate Blender Tools."
+_OUTRO = "You can change this any time in Preferences > Add-ons > Smash Ultimate Blender Deluxe."
 
 DIALOG_WIDTH = 560
 # Blender opens a dialog with the cursor near its top, left of its middle.

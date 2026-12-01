@@ -1,5 +1,5 @@
 """Shared panel documentation links; keep destinations in step with README."""
-DOCS_ROOT = 'https://github.com/CrusherD2/smash-ultimate-blender/blob/animation-workflow/'
+DOCS_ROOT = 'https://github.com/joobert/smash-ultimate-blender-dx/blob/main/'
 
 # Retired panel types can survive an add-on reload or third-party tab reordering.
 # Their controls now live inside the parents' draw functions.
@@ -66,7 +66,7 @@ def panel_doc_path(panel):
     elif 'stage_tools' in module:
         anchor = 'stage-tools'
     elif '.material.texture' in module:
-        anchor = 'texture-optimization'
+        anchor = 'texture-resizing'
     elif '.material' in module:
         anchor = 'materials'
     elif '.skel' in module:

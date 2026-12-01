@@ -3,15 +3,17 @@
 Patch notes shown by the plugin's updater. When you bump `bl_info['version']` in
 `__init__.py`, add a section for that version at the top:
 
-    ## 4.8.1 - 2026-10-01
+    ## 1.0.1 - 2026-12-15
     - One short, user-facing line per change
 
 The updater shows every section newer than the user's installed version, and
 the "What's New" popup shows them once after the update installs. Sections
 that aren't headed by a version number (like "Unreleased") are never shown.
 
-## Unreleased
+## 0.9.0 - Pre-release (2026-12-01)
 
+- Pre-release of **Smash Ultimate Blender Deluxe** (`joobert/smash-ultimate-blender-dx`), building on the original `ssbucarlos/smash-ultimate-blender` and `CrusherD2/smash-ultimate-blender` projects ahead of the v1.0.0 stable release.
+- Export Doctor automatically reveals and expands itself in the Ultimate sidebar when preflight finds issues, and warns on camera framing mismatches (non-16:9 render aspect ratio, non-perspective projection, or non-zero lens shift) with one-click fixes.
 - Retargeting workflow redesign: a six-step panel (Groundwork, Line Up, Map Bones, Bind, Check the Motion, Bake) with a collapsible Guided Mode, motion browsing, adjustment-pose tools, improved mapping controls and pose/foot/toe matching, front-orthographic Line Up framing, the SmashIK preset applied after creating arm and leg IK controls, binding from edited mappings (name matching off by default), and stale retarget constraints on unmapped IK-driven bones removed on full rebind.
 - Swing Data panel redesign: two-column chain/bone lists with Bone, Chain, Collisions and Presets tabs, collision shape icons on chain and bone rows, one Collision Shapes panel (All view plus per-type filters) with an in-panel add form, "Collide with" buttons for the active swing bone or its chain, Select Active Bone, and Follow Viewport Selection. Import/Export swing.prc moved to the top of Ultimate Swing Data; the sidebar Swing panel keeps Live Swing Physics, Transfer Collisions, and Add Null Swing Bones.
 - Swing Auto-Detect (161s to 0.4s) and swing.prc import (24s to 0.7s) batch their ParamLabels.csv writes.
@@ -70,22 +72,26 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Retargeting and swing presets keep your edits while untouched presets update with the add-on. The Retargeting panel also flags an active copy of the separate Expy Kit add-on.
 - Undo now works one step at a time across more material, rigging, swing and animation tools.
 
-## 5.0.4 - 2026-11-17
+## Pre-Deluxe History (Smash Ultimate Blender Tools)
+
+The entries below preserve the pre-Deluxe changelog history from the earlier fork series.
+
+### 5.0.4 - 2026-11-17
 
 - Open Smash Toolbar from Blender's editor selector. Add commands and settings from their right-click menus, then arrange them as buttons or groups.
 - Add the Animation Importer and Idle Pose Library to Smash Toolbar. Import or apply items directly, or open a larger searchable list.
 - The Animation Importer selects the animation under the cursor on the first click after scrolling.
 - Smash Viewport removes a model as soon as its armature and child meshes are deleted.
 
-## 5.0.3 - 2026-11-17
+### 5.0.3 - 2026-11-17
 
 - New hand and foot IK controls follow the orientation of the hands and feet they drive. Their longer widgets make them easier to pick.
 
-## 5.0.2 - 2026-11-17
+### 5.0.2 - 2026-11-17
 
 - Smash Viewport refreshes the pose after bones are reparented in Edit Mode, preventing the model from twisting until the next edit.
 
-## 5.0.1 - 2026-11-17
+### 5.0.1 - 2026-11-17
 
 - Smash Viewport shows separate poses for copies of the same fighter, refreshes after armature edits and follows camera pans while zoomed in.
 - Facial Picker thumbnails capture Smash Viewport when active, with overlays and gizmos hidden.
@@ -93,7 +99,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - The model export file picker includes its export options again. Export also restores hidden facial meshes after it finishes.
 - Mesh Data properties, including vertex groups and shape keys, are available while Smash Viewport is active.
 
-## 5.0.0 - 2026-11-16
+### 5.0.0 - 2026-11-16
 
 - Smash Viewport supports Vulkan playback with improved GPU readback, color and transparency. Playback updates reuse visibility data and reduce repeated bone uploads.
 - Locked orthographic views stay aligned with the model while you animate or zoom. Moved meshes follow the armature, deleted meshes disappear from the preview, and material animation affects the intended material.
@@ -104,12 +110,12 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - GIF capture offers 24, 30 and 60 FPS. Profile Playback and Find Slow Animation Parts help identify costly animation updates.
 - Linked collection presets preserve imported materials. Mirroring bones selects the new counterparts, and IK matching on helper-bone rigs and swing.prc export run faster.
 
-## 4.9.10 - 2026-11-14
+### 4.9.10 - 2026-11-14
 
 - Use the Animation Importer to pair forward, back, up and down throw and thrown animations from the attacker's motion folder.
 - Link the victim to the attacker's Throw bone to preview the pair in Blender. Export uses the victim's authored motion.
 
-## 4.8.0 - 2026-09-23
+### 4.8.0 - 2026-09-23
 - Drag and drop Smash files onto the 3D Viewport or Outliner to import them: model files, animations (.nuanmb/.rawanim), swing.prc, stage lighting and .shpcanim. A single drop can mix types, and animations and swing.prc go onto the model that was just imported. Also under File > Import > Smash Ultimate
 - Mirror Animation: IK controls now move to the other side with the body, and keyed IK pole angles are swapped and flipped
 - Mirror Animation: custom bones (including ones with unusual rest orientations) mirror correctly and follow their parents' mirrored pose, so meshes line up even on rigs with slightly uneven left/right bones
@@ -122,14 +128,14 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - The update check runs in the background, so it no longer slows down Blender startup
 - Update Now offers to save unsaved changes before Blender restarts
 
-## 4.7.1 - 2026-09-22
+### 4.7.1 - 2026-09-22
 - Much faster animation rig creation and finger matching with a native solver on Windows (e.g. a 55-frame Machamp animation: finger matching went from about 1 minute to about 1 second)
 - New Add > Image > From Clipboard in the 3D Viewport: paste a copied image (or a copied image path) as a reference image
 - Model export has a "Convert Non-Smash Materials" option (on by default), and the Export Doctor has a matching default in its settings
 - The Export Doctor now checks only the animations you are exporting, not every action in the file
 - Fixes for applying IK animation, bulk IK and material conversion
 
-## 4.7.0 - 2026-09-16
+### 4.7.0 - 2026-09-16
 - Custom Components moved into the Animation Tools sidebar, with a new Match Animation button
 - Custom Components gained face poses, a bake/remove workflow, appearance presets, and Make Custom Components (work in progress)
 - Importing onto an Animation Rig now matches IK, finger sliders and custom components
@@ -143,7 +149,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Raw animation export runs the Export Doctor checks first
 - Preference to hide the "?" help buttons on Ultimate panels
 
-## 4.6.0 - 2026-09-11
+### 4.6.0 - 2026-09-11
 - IK Floor Contact places foot IK controls on the floor and locks their contact
 - New FootRollIK, improved reverse foot IK, and a "Stretch Chain" option for stretch IK
 - Custom IK: build IK on any bone chain and save or load it as a preset
@@ -156,7 +162,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Removed the "Bake and Exit" checkbox from the bake dialogs
 - Fixed animation export
 
-## 4.5.0 - 2026-09-08
+### 4.5.0 - 2026-09-08
 - New Export Doctor: checks models and animations before export, fixes safe issues in one click, and can block invalid exports
 - Stage Tools: import a Battlefield stage, scaled to your fighter's in-game size, as a size reference
 - Optimize Textures previews and halves texture sizes for the active material
@@ -168,7 +174,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Move panels and reset the panel order from Panel Presets
 - IK fixes
 
-## 4.4.0 - 2026-09-05
+### 4.4.0 - 2026-09-05
 - Panel Presets: built-in All / Animate / Modeling layouts that control which Ultimate panels are shown and in what order
 - Armature Collection Presets: save, apply, import and export bone collection setups, with a match report before applying
 - Timeline FPS shortcut buttons, plus Play Animation Sequence and next/previous action buttons

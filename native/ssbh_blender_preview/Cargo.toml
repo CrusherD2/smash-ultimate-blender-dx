@@ -2,7 +2,7 @@
 name = "ssbh_blender_preview"
 version = "0.1.0"
 edition = "2021"
-description = "ssbh_wgpu offscreen renderer for the Smash Ultimate Blender addon"
+description = "ssbh_wgpu offscreen renderer for Smash Ultimate Blender Deluxe"
 
 [lib]
 crate-type = ["cdylib"]
