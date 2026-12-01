@@ -763,6 +763,9 @@ def in_sync(obj):
 def _depsgraph_post(scene, depsgraph=None):
     if _busy or compat.is_paused() or not compat.integration_enabled():
         return
+    from ...swing.live_physics import is_updating
+    if is_updating():
+        return
     try:
         sync_all(scene)
     except (ReferenceError, RuntimeError, AttributeError) as error:

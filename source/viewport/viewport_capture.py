@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import ctypes
+import math
 import os
 import struct
 import sys
@@ -719,11 +720,15 @@ class SUB_OP_gif_or_photo(Operator):
         self._gif_end = end
         self._gif_step = 60 / int(self.gif_fps)
         self._gif_next = float(start)
+        self._gif_last_frame = None
         self._gif_original = (scene.frame_current, scene.frame_subframe)
         self._gif_completed = 0
         self._gif_total = int((end - start) / self._gif_step) + 1
         self._gif_gl_cache = {}
         self._timer = None
+
+        from ..swing import live_physics
+        self._gif_swing_active = live_physics.begin_capture(context)
 
         wm = context.window_manager
         try:
@@ -736,6 +741,10 @@ class SUB_OP_gif_or_photo(Operator):
         return {"RUNNING_MODAL"}
 
     def _stop_gif_timer(self, context):
+        if getattr(self, "_gif_swing_active", False):
+            from ..swing import live_physics
+            live_physics.end_capture()
+            self._gif_swing_active = False
         timer = getattr(self, "_timer", None)
         if timer is not None:
             try:
@@ -827,11 +836,20 @@ class SUB_OP_gif_or_photo(Operator):
         if encoder is None:
             return self._cancel_gif(context, "GIF encoder is missing.")
         end = float(self._gif_end)
+        swing_active = bool(getattr(self, "_gif_swing_active", False))
         for _ in range(GIF_FRAMES_PER_TICK):
             if self._gif_next > end:
                 break
-            frame = int(self._gif_next)
-            scene.frame_set(frame, subframe=self._gif_next - frame)
+            target = float(self._gif_next)
+            last = getattr(self, "_gif_last_frame", None)
+            if swing_active and last is not None:
+                step_frame = math.floor(last) + 1
+                while step_frame < target - 1e-6:
+                    scene.frame_set(step_frame, subframe=0.0)
+                    step_frame += 1
+            frame = math.floor(target)
+            scene.frame_set(frame, subframe=target - frame)
+            self._gif_last_frame = target
             context.view_layer.update()
             self._gif_progress(context, self._gif_completed + 1, self._gif_total)
             captured = capture_rgba(

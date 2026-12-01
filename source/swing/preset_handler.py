@@ -170,43 +170,70 @@ def set_preset(preset, context):
     """Apply a preset to the active swing bone"""
     if not preset or preset == '--':
         return False
-    
+    obj = getattr(context, 'object', None)
+    if obj is None or obj.type != 'ARMATURE':
+        return False
+    ssd = obj.data.sub_swing_data
+    ci = ssd.active_swing_bone_chain_index
+    if not (0 <= ci < len(ssd.swing_bone_chains)):
+        return False
+    chain = ssd.swing_bone_chains[ci]
+    if not (0 <= chain.active_swing_bone_index < len(chain.swing_bones)):
+        return False
+
     if not preset.endswith(".py"):
         preset += ".py"
-    
+
     preset_path = os.path.join(get_swing_presets_dir(), preset)
     if not os.path.isfile(preset_path):
         return False
-    
-    # Execute the preset - it will apply values to the active swing bone
-    spec = importlib.util.spec_from_file_location("swing_preset", preset_path)
-    preset_mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(preset_mod)
-    
+
+    try:
+        # Execute the preset - it will apply values to the active swing bone
+        spec = importlib.util.spec_from_file_location("swing_preset", preset_path)
+        preset_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(preset_mod)
+    except Exception as exc:
+        print(f"Error applying preset {preset}: {exc}")
+        return False
+
     return True
 
 def set_chain_preset(preset, context):
-    """Apply a chain preset to the active swing bone chain"""
+    """Apply a chain preset to the active swing bone chain.
+
+    Returns 'APPLIED', 'MISMATCH', or None on error.
+    """
     if not preset or preset == '--':
-        return False
-    
+        return None
+    obj = getattr(context, 'object', None)
+    if obj is None or obj.type != 'ARMATURE':
+        return None
+    swing_data = obj.data.sub_swing_data
+    ci = swing_data.active_swing_bone_chain_index
+    if not (0 <= ci < len(swing_data.swing_bone_chains)):
+        return None
+
     if not preset.endswith(".py"):
         preset += ".py"
-    
+
     preset_path = os.path.join(get_swing_chain_presets_dir(), preset)
     if not os.path.isfile(preset_path):
-        return False
-    
+        return None
+
     # Load preset data safely
-    preset_data = get_chain_preset_data(preset.replace('.py', ''))
+    preset_data = get_chain_preset_data(preset[:-3])
     if not preset_data:
-        return False
-    
-    # Apply the preset data manually
-    swing_data = context.object.data.sub_swing_data
-    active_chain = swing_data.swing_bone_chains[swing_data.active_swing_bone_chain_index]
-    
-    # Apply chain configuration
+        return None
+
+    active_chain = swing_data.swing_bone_chains[ci]
+    preset_bone_count = len(preset_data['bone_values'])
+    target_bone_count = len(active_chain.swing_bones)
+
+    if preset_bone_count != target_bone_count:
+        # Defer all mutations until the user confirms the mismatch mapping dialog.
+        return 'MISMATCH'
+
     if 'chain_config' in preset_data:
         chain_config = preset_data['chain_config']
         active_chain.is_skirt = chain_config["is_skirt"]
@@ -214,19 +241,10 @@ def set_chain_preset(preset, context):
         active_chain.curve_rotate_x = chain_config["curve_rotate_x"]
         active_chain.has_unk_8 = chain_config["has_unk_8"]
         active_chain.unk_8 = chain_config["unk_8"]
-    
-    # Check bone count and handle mismatches
-    preset_bone_count = len(preset_data['bone_values'])
-    target_bone_count = len(active_chain.swing_bones)
-    
-    if preset_bone_count == target_bone_count:
-        # Perfect match - apply directly
-        for i, bone_values in enumerate(preset_data['bone_values']):
-            apply_bone_values_to_bone(active_chain.swing_bones[i], bone_values)
-        return True
-    else:
-        # Bone count mismatch - return False to trigger mismatch dialog
-        return False
+
+    for i, bone_values in enumerate(preset_data['bone_values']):
+        apply_bone_values_to_bone(active_chain.swing_bones[i], bone_values)
+    return 'APPLIED'
 
 def apply_bone_values_to_bone(bone, values):
     """Apply bone values to a swing bone"""

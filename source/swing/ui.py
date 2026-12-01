@@ -56,41 +56,62 @@ class SUB_PT_active_bone_swing_info(Panel):
 
     @classmethod
     def poll(cls, context):
-        return context.active_bone
+        obj = getattr(context, 'object', None)
+        return bool(obj and obj.type == 'ARMATURE' and context.active_bone is not None)
 
     def draw(self, context):
-        active_bone: bpy.types.Bone = context.active_object.data.bones.get(context.active_bone.name) 
-        sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        sub_swing_blender_bone_data: SUB_PG_blender_bone_data = active_bone.sub_swing_blender_bone_data
+        arma_data = context.object.data
+        active_bone = arma_data.bones.get(context.active_bone.name)
         layout = self.layout
         col = layout.column()
-        chain_index = sub_swing_blender_bone_data.swing_bone_chain_index
+        if active_bone is None:
+            col.label(text='Exit Edit Mode to inspect newly added bones', icon='INFO')
+            return
+        sub_swing_data: SUB_PG_sub_swing_data = arma_data.sub_swing_data
+        sub_swing_blender_bone_data: SUB_PG_blender_bone_data = active_bone.sub_swing_blender_bone_data
         if not active_bone.name.startswith('S_'):
             col.label(text='This bone does not start with "S_",')
             col.label(text='so it cannot be part of a swing bone chain')
             return
         if active_bone.name.endswith('_null'):
-            col.label(text='This is a "null" swing bone,') 
+            col.label(text='This is a "null" swing bone,')
             col.label(text='so it contains no swing info,')
             col.label(text='but it is needed for the swing chain to properly function.')
             return
-        if chain_index == -1:
+        chain_index = sub_swing_blender_bone_data.swing_bone_chain_index
+        bone_index = sub_swing_blender_bone_data.swing_bone_index
+        chains = sub_swing_data.swing_bone_chains
+        swing_bone_chain = None
+        swing_bone = None
+        if (0 <= chain_index < len(chains)
+                and 0 <= bone_index < len(chains[chain_index].swing_bones)
+                and chains[chain_index].swing_bones[bone_index].name == active_bone.name):
+            swing_bone_chain = chains[chain_index]
+            swing_bone = swing_bone_chain.swing_bones[bone_index]
+        else:
+            for chain in chains:
+                for candidate in chain.swing_bones:
+                    if candidate.name == active_bone.name:
+                        swing_bone_chain = chain
+                        swing_bone = candidate
+                        break
+                if swing_bone is not None:
+                    break
+        if swing_bone is None:
             col.label(text='This swing bone is not part of a swing bone chain')
             return
-        swing_bone_chain: SUB_PG_swing_bone_chain = sub_swing_data.swing_bone_chains[chain_index]
         col.label(text=f'Swing Bone Chain Name: {swing_bone_chain.name}')
-        swing_bone: SUB_PG_swing_bone = swing_bone_chain.swing_bones[sub_swing_blender_bone_data.swing_bone_index]
-        col.label(text=f'Swing Bone Collisions')
+        col.label(text='Swing Bone Collisions')
         col.template_list(
-                        'SUB_UL_swing_bone_collisions',
-                        '',
-                        swing_bone,
-                        'collisions',
-                        swing_bone,
-                        'active_collision_index',
-                        rows=5,
-                        maxrows=5,
-                    )
+            'SUB_UL_swing_bone_collisions',
+            '',
+            swing_bone,
+            'collisions',
+            swing_bone,
+            'active_collision_index',
+            rows=5,
+            maxrows=5,
+        )
         col.label(text='Swing Bone Props:')
         col.prop(swing_bone, 'air_resistance')
         col.prop(swing_bone, 'water_resistance')
@@ -115,41 +136,50 @@ class SUB_PT_active_mesh_swing_info(Panel):
 
     @classmethod
     def poll(cls, context):
-        try:
-            type = bpy.context.active_object.type
-        except:
-            return False
-        else:
-            return type == 'MESH'
+        obj = getattr(context, 'active_object', None) or getattr(context, 'object', None)
+        return obj is not None and obj.type == 'MESH'
 
     def draw(self, context):
         layout = self.layout
-        mesh_obj: bpy.types.Object = bpy.context.active_object
+        mesh_obj: bpy.types.Object = getattr(context, 'active_object', None) or context.object
         mesh_data: bpy.types.Mesh = mesh_obj.data
         sub_swing_data_linked_mesh: SUB_PG_sub_swing_data_linked_mesh = mesh_data.sub_swing_data_linked_mesh
 
         if not sub_swing_data_linked_mesh.is_swing_mesh:
             layout.row().label(text="This is not a swing collision mesh.")
             return
-        sub_swing_data: SUB_PG_sub_swing_data = mesh_obj.parent.data.sub_swing_data
+        parent = mesh_obj.parent
+        if parent is None or parent.type != 'ARMATURE' or parent.data is None:
+            layout.row().label(text="Swing mesh is not parented to an armature.", icon='ERROR')
+            return
+        arma_data = parent.data
+        sub_swing_data: SUB_PG_sub_swing_data = arma_data.sub_swing_data
 
         if sub_swing_data_linked_mesh.is_swing_bone_shape:
-            swing_bone_chain: SUB_PG_swing_bone_chain = sub_swing_data.swing_bone_chains[sub_swing_data_linked_mesh.swing_chain_index]
-            swing_bone: SUB_PG_swing_bone = swing_bone_chain.swing_bones[sub_swing_data_linked_mesh.swing_bone_index]
+            ci = sub_swing_data_linked_mesh.swing_chain_index
+            bi = sub_swing_data_linked_mesh.swing_bone_index
+            if not (0 <= ci < len(sub_swing_data.swing_bone_chains)):
+                layout.label(text="Linked swing chain no longer exists.", icon='ERROR')
+                return
+            swing_bone_chain = sub_swing_data.swing_bone_chains[ci]
+            if not (0 <= bi < len(swing_bone_chain.swing_bones)):
+                layout.label(text="Linked swing bone no longer exists.", icon='ERROR')
+                return
+            swing_bone = swing_bone_chain.swing_bones[bi]
             col = layout.column()
             col.label(text=f'Swing Bone Chain Name: {swing_bone_chain.name}')
             col.label(text=f'Swing Bone Name: {swing_bone.name}')
-            col.label(text=f'Swing Bone Collisions')
+            col.label(text='Swing Bone Collisions')
             col.template_list(
-                            'SUB_UL_swing_bone_collisions',
-                            '',
-                            swing_bone,
-                            'collisions',
-                            swing_bone,
-                            'active_collision_index',
-                            rows=5,
-                            maxrows=5,
-                        )
+                'SUB_UL_swing_bone_collisions',
+                '',
+                swing_bone,
+                'collisions',
+                swing_bone,
+                'active_collision_index',
+                rows=5,
+                maxrows=5,
+            )
             col.label(text='Swing Bone Props:')
             col.prop(swing_bone, 'air_resistance')
             col.prop(swing_bone, 'water_resistance')
@@ -165,51 +195,29 @@ class SUB_PT_active_mesh_swing_info(Panel):
             col.prop(swing_bone, 'wind_affect')
             return
 
-        
-        if sub_swing_data_linked_mesh.collision_collection_type == 'SPHERE':
-            swing_sphere: SUB_PG_swing_sphere = sub_swing_data.spheres[sub_swing_data_linked_mesh.collision_collection_index]
-            layout.row().prop(swing_sphere, "bone")
-            layout.row().prop(swing_sphere, "offset")
-            layout.row().prop(swing_sphere, "radius")
-        
-        if sub_swing_data_linked_mesh.collision_collection_type == 'OVAL':
-            swing_oval = sub_swing_data.ovals[sub_swing_data_linked_mesh.collision_collection_index]
-            layout.row().prop(swing_oval, "start_bone_name")
-            layout.row().prop(swing_oval, "end_bone_name")
-            layout.row().prop(swing_oval, "radius")
-            layout.row().prop(swing_oval, "start_offset")
-            layout.row().prop(swing_oval, "end_offset")
-
-        if sub_swing_data_linked_mesh.collision_collection_type == 'ELLIPSOID':
-            swing_ellipsoid = sub_swing_data.ellipsoids[sub_swing_data_linked_mesh.collision_collection_index]
-            layout.row().prop(swing_ellipsoid, "bone_name")
-            layout.row().prop(swing_ellipsoid, "offset")
-            layout.row().prop(swing_ellipsoid, "rotation")
-            layout.row().prop(swing_ellipsoid, "scale")
-
-        if sub_swing_data_linked_mesh.collision_collection_type == 'CAPSULE':
-            swing_capsule = sub_swing_data.capsules[sub_swing_data_linked_mesh.collision_collection_index]
-            layout.row().prop(swing_capsule, "start_bone_name")
-            layout.row().prop(swing_capsule, "end_bone_name")
-            layout.row().prop(swing_capsule, "start_offset")
-            layout.row().prop(swing_capsule, "end_offset")
-            layout.row().prop(swing_capsule, "start_radius")
-            layout.row().prop(swing_capsule, "end_radius")
-        
-        if sub_swing_data_linked_mesh.collision_collection_type == 'PLANE':
-            swing_plane = sub_swing_data.planes[sub_swing_data_linked_mesh.collision_collection_index]
-            layout.row().prop(swing_plane, "bone_name")
-            layout.row().prop(swing_plane, "nx")
-            layout.row().prop(swing_plane, "ny")
-            layout.row().prop(swing_plane, "nz")
-            layout.row().prop(swing_plane, "distance")
-
-        if sub_swing_data_linked_mesh.collision_collection_type == 'CONNECTION':
-            swing_connection = sub_swing_data.connections[sub_swing_data_linked_mesh.collision_collection_index]
-            layout.row().prop(swing_connection, "start_bone_name")
-            layout.row().prop(swing_connection, "end_bone_name")
-            layout.row().prop(swing_connection, "radius")
-            layout.row().prop(swing_connection, "length")
+        kind = sub_swing_data_linked_mesh.collision_collection_type
+        shape_info = SHAPE_TYPES.get(kind)
+        if shape_info is None:
+            layout.label(text="Unrecognized swing collision mesh.", icon='ERROR')
+            return
+        collection = getattr(sub_swing_data, shape_info.collection)
+        idx = sub_swing_data_linked_mesh.collision_collection_index
+        if not (0 <= idx < len(collection)):
+            layout.label(text="Linked collision shape no longer exists.", icon='ERROR')
+            return
+        item = collection[idx]
+        col = layout.column()
+        col.use_property_split = True
+        col.use_property_decorate = False
+        for prop, text, is_bone in SHAPE_FIELDS[kind]:
+            if is_bone:
+                col.prop_search(item, prop, arma_data, 'bones', text=text, icon='BONE_DATA')
+            else:
+                col.prop(item, prop, text=text)
+            if kind == 'PLANE' and prop == 'bone_name':
+                row = col.row(align=True, heading='Normal')
+                for axis in ('nx', 'ny', 'nz'):
+                    row.prop(item, axis, text=axis[1].upper())
 
         
 
@@ -254,10 +262,13 @@ class SUB_PT_swing_bone_chains(Panel, SwingPropertyPanel):
         layout = self.layout
         sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
         chains = sub_swing_data.swing_bone_chains
-        active_chain = chains[sub_swing_data.active_swing_bone_chain_index] if len(chains) > 0 else None
+        ci = sub_swing_data.active_swing_bone_chain_index
+        active_chain = chains[ci] if 0 <= ci < len(chains) else None
         active_bone = None
-        if active_chain is not None and len(active_chain.swing_bones) > 0:
-            active_bone = active_chain.swing_bones[active_chain.active_swing_bone_index]
+        if active_chain is not None:
+            bi = active_chain.active_swing_bone_index
+            if 0 <= bi < len(active_chain.swing_bones):
+                active_bone = active_chain.swing_bones[bi]
 
         split = layout.split(factor=.5)
         c = split.column()
@@ -441,30 +452,20 @@ class SUB_UL_swing_bones(UIList):
 
 class SUB_UL_swing_bone_collisions(UIList):
     def draw_item(self, context, layout: bpy.types.UILayout, _data, item, icon, active_data, _active_propname, index):
-        obj = active_data
         entry: SUB_PG_swing_bone_collision = item
 
         arma = entry.id_data
         ssd: SUB_PG_sub_swing_data = arma.sub_swing_data
-        
+
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             row = layout.row()
-            if entry.collision_type == 'SPHERE':
-                collision = ssd.spheres[entry.collision_index]
-                icon = 'SPHERE'
-            elif entry.collision_type == 'OVAL':
-                collision = ssd.ovals[entry.collision_index]
-                icon = 'MESH_CYLINDER'
-            elif entry.collision_type == 'ELLIPSOID':
-                collision = ssd.ellipsoids[entry.collision_index]
-                icon = 'META_ELLIPSOID'
-            elif entry.collision_type == 'CAPSULE':
-                collision = ssd.capsules[entry.collision_index]
-                icon = 'META_CAPSULE'
-            elif entry.collision_type == 'PLANE':
-                collision = ssd.planes[entry.collision_index]
-                icon = 'MESH_PLANE'
-            row.label(text=f'{collision.name}', icon=icon)
+            shape_info = SHAPE_TYPES.get(entry.collision_type)
+            collection = getattr(ssd, shape_info.collection) if shape_info is not None else None
+            if collection is not None and 0 <= entry.collision_index < len(collection):
+                collision = collection[entry.collision_index]
+                row.label(text=f'{collision.name}', icon=shape_info.icon)
+            else:
+                row.label(text='<Missing collision>', icon='ERROR')
         elif self.layout_type == 'GRID':
             layout.alignment = 'CENTER'
             layout.label(text="", icon_value=icon)
@@ -625,28 +626,37 @@ class SUB_PT_swing_collision_shapes(Panel, SwingPropertyPanel):
             else:
                 col.prop(draft, field)
 
-        if kind != 'CONNECTION' and len(ssd.swing_bone_chains) > 0:
-            chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-            if len(chain.swing_bones) > 0:
-                bone = chain.swing_bones[chain.active_swing_bone_index]
+        ci = ssd.active_swing_bone_chain_index
+        if kind != 'CONNECTION' and 0 <= ci < len(ssd.swing_bone_chains):
+            chain = ssd.swing_bone_chains[ci]
+            bi = chain.active_swing_bone_index
+            if 0 <= bi < len(chain.swing_bones):
+                bone = chain.swing_bones[bi]
                 attach = col.column(heading='Collide With')
                 attach.prop(draft, 'attach_to_bone', text=bone.name)
                 attach.prop(draft, 'attach_to_chain', text=f'Whole Chain {chain.name}')
 
         row = box.row()
         add = row.row()
-        add.enabled = all(getattr(draft, field) for field in fields if field.endswith('bone_name'))
+        bones = context.object.data.bones
+        bone_fields = [field for field in fields if field.endswith('bone_name')]
+        bones_valid = all(getattr(draft, field) in bones for field in bone_fields)
+        if kind == 'CONNECTION' and bones_valid:
+            bones_valid = draft.start_bone_name != draft.end_bone_name
+        add.enabled = bones_valid
         add.operator('sub.swing_shape_add_confirm', text=f'Add {shape.label}', icon='CHECKMARK')
         row.operator('sub.swing_shape_add_cancel', text='Cancel', icon='X')
 
     @staticmethod
     def draw_attach_buttons(layout: UILayout, ssd, kind: str, index: int):
-        if len(ssd.swing_bone_chains) == 0:
+        ci = ssd.active_swing_bone_chain_index
+        if not (0 <= ci < len(ssd.swing_bone_chains)):
             return
-        chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        if len(chain.swing_bones) == 0:
+        chain = ssd.swing_bone_chains[ci]
+        bi = chain.active_swing_bone_index
+        if not (0 <= bi < len(chain.swing_bones)):
             return
-        bone = chain.swing_bones[chain.active_swing_bone_index]
+        bone = chain.swing_bones[bi]
 
         def collides(swing_bone) -> bool:
             return any(c.collision_type == kind and c.collision_index == index for c in swing_bone.collisions)
