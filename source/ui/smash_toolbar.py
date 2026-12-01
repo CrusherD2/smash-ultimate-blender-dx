@@ -13,7 +13,7 @@ TREE_ID = "SUB_SmashToolbarTree"
 _SKIP_OPS = {"sub.toolbar_run", "sub.toolbar_add", "sub.toolbar_edit", "sub.toolbar_icon", "sub.toolbar_import_animation",
              "sub.toolbar_animation_menu", "sub.toolbar_group_toggle", "sub.toolbar_group_assign",
              "sub.toolbar_group_new", "sub.toolbar_add_setting", "sub.toolbar_apply_idle_pose",
-             "sub.toolbar_idle_pose_menu"}
+             "sub.toolbar_idle_pose_menu", "sub.toolbar_panel_presets"}
 # Blender's collection colors, so new groups start out easy to tell apart.
 GROUP_COLORS = ((0.89, 0.27, 0.25), (0.94, 0.58, 0.20), (0.93, 0.82, 0.27), (0.42, 0.75, 0.32),
                 (0.27, 0.52, 0.92), (0.60, 0.40, 0.85), (0.90, 0.45, 0.70), (0.60, 0.45, 0.30))
@@ -804,6 +804,37 @@ class SUB_PT_toolbar_edit(_ToolbarPanel, Panel):
             op.index, op.action = index, action
 
 
+class SUB_OT_toolbar_panel_presets(Operator):
+    bl_idname = "sub.toolbar_panel_presets"
+    bl_label = "Panel Presets"
+    bl_description = "Choose and edit the Ultimate sidebar panel presets"
+    bl_options = {"INTERNAL"}
+
+    def execute(self, context):
+        bpy.ops.wm.call_panel(name=SUB_PT_toolbar_panel_presets.__name__, keep_open=True)
+        return {"FINISHED"}
+
+
+class SUB_PT_toolbar_panel_presets(Panel):
+    bl_label = "Panel Presets"
+    bl_space_type = "NODE_EDITOR"
+    bl_region_type = "HEADER"
+    bl_ui_units_x = 20
+
+    def draw(self, context):
+        from .panel_presets import SUB_PT_panel_presets
+        SUB_PT_panel_presets.draw(self, context)
+
+
+def draw_panel_presets(layout, context):
+    row = layout.row(align=True)
+    strip = row.row()
+    strip.ui_units_x = ANIMATION_LIST_UNITS
+    strip.template_list("SUB_UL_panel_presets", "smash_toolbar_presets", context.scene,
+                        "sub_panel_presets", context.scene, "sub_panel_presets_index", rows=1, maxrows=1)
+    row.operator(SUB_OT_toolbar_panel_presets.bl_idname, text="", icon="DOWNARROW_HLT")
+
+
 def draw_animation_list(layout, context):
     ssp = context.scene.sub_scene_properties
     if not len(ssp.animation_import_files):
@@ -832,6 +863,7 @@ def draw_pose_list(layout, context):
 
 
 LIST_KINDS = {
+    "sub.toolbar_panel_presets": draw_panel_presets,
     "sub.toolbar_import_animation": draw_animation_list,
     "sub.toolbar_apply_idle_pose": draw_pose_list,
 }
@@ -1086,6 +1118,28 @@ def draw_toolbar_button_context(layout, context, index):
 def draw_button_context(self, context):
     op_props = getattr(context, "button_operator", None)
     prop = getattr(context, "button_prop", None)
+    if (op_props is None and getattr(prop, "identifier", "") == "sub_panel_presets_index"
+            and getattr(context, "button_pointer", None) == context.scene):
+        buttons = _buttons(context) or ()
+        index = next((i for i, b in enumerate(buttons)
+                      if b.idname == SUB_OT_toolbar_panel_presets.bl_idname), -1)
+        on_toolbar = getattr(getattr(context, "space_data", None), "tree_type", "") == TREE_ID
+        self.layout.separator()
+        legacy_index = _setting_index(buttons, ('SCENE', '', 'sub_panel_presets_index'))
+        if on_toolbar and legacy_index >= 0:
+            draw_toolbar_button_context(self.layout, context, legacy_index)
+            if index >= 0:
+                remove = self.layout.operator(SUB_OT_toolbar_edit.bl_idname,
+                                              text="Remove Panel Presets List from Smash Toolbar", icon="X")
+                remove.index, remove.action = index, "REMOVE"
+        elif on_toolbar and index >= 0:
+            draw_toolbar_button_context(self.layout, context, index)
+        else:
+            add = self.layout.operator(SUB_OT_toolbar_add.bl_idname,
+                                       text="Add Panel Presets to Smash Toolbar", icon="SOLO_ON")
+            add.idname = SUB_OT_toolbar_panel_presets.bl_idname
+            add.props = "{}"
+        return
     if op_props is None and getattr(prop, "identifier", "") in LIST_INDEX_PROPS:
         buttons = _buttons(context) or ()
         kind = LIST_INDEX_PROPS[prop.identifier]
@@ -1213,6 +1267,8 @@ CLASSES = (
     SUB_UL_toolbar_animations_expanded,
     SUB_OT_toolbar_animation_menu,
     SUB_PT_toolbar_animations,
+    SUB_OT_toolbar_panel_presets,
+    SUB_PT_toolbar_panel_presets,
     SUB_OT_toolbar_apply_idle_pose,
     SUB_UL_toolbar_poses,
     SUB_UL_toolbar_poses_expanded,
