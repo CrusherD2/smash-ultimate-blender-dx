@@ -5,6 +5,7 @@ Every clip starts from rest and writes complete transforms, including rest keys.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -14,10 +15,84 @@ import time
 
 import bpy
 import numpy as np
-from mathutils import Matrix
+from mathutils import Matrix, Quaternion
 
-from ..fcurve_compat import action_frame_range_safe, ensure_fcurve_for_datablock
-from ...core.blender_compat import assign_action, ensure_action_slot, slot_display_name, slot_id_type
+from ..fcurve_compat import (
+    _get_or_create_channelbag,
+    action_frame_range_safe,
+    ensure_fcurve_for_datablock,
+)
+from ...core.blender_compat import (
+    assign_action,
+    ensure_action_slot,
+    slot_display_name,
+    slot_id_type,
+    uses_legacy_action_fcurves,
+)
+
+# Only pay subprocess startup + snapshot save cost when bulk work justifies it.
+_PARALLEL_MIN_ACTIONS = 28
+_PARALLEL_MIN_TOTAL_FRAMES = 4200
+_CONST_CHANNEL_EPS = 1e-6
+
+_INTERP_ENUM_CACHE: dict[str, int | None] = {}
+_ADDON_ROOT_PREFIX = (
+    __package__.rsplit('.source.anim.retargeting', 1)[0] + '.'
+    if __package__ and '.source.anim.retargeting' in __package__
+    else ''
+)
+
+
+def _interpolation_enum_value(identifier: str) -> int | None:
+    if identifier in _INTERP_ENUM_CACHE:
+        return _INTERP_ENUM_CACHE[identifier]
+    try:
+        val = bpy.types.Keyframe.bl_rna.properties['interpolation'].enum_items[identifier].value
+    except (AttributeError, KeyError, TypeError):
+        val = None
+    _INTERP_ENUM_CACHE[identifier] = val
+    return val
+
+
+@contextmanager
+def _suspend_addon_handlers():
+    """Temporarily pause this add-on's frame/depsgraph handlers during baking.
+
+    Matches the isolated ``--factory-startup`` worker environment and prevents
+    UI/viewport/IK-visibility handlers from firing on every sampled frame,
+    while leaving third-party handlers and SourceObjectBakeLock untouched.
+    """
+    if not _ADDON_ROOT_PREFIX or getattr(bpy, 'app', None) is None:
+        yield
+        return
+    handlers_ns = getattr(bpy.app, 'handlers', None)
+    if handlers_ns is None:
+        yield
+        return
+    saved: list[tuple[list, list]] = []
+    try:
+        for attr in ('frame_change_pre', 'frame_change_post', 'depsgraph_update_pre', 'depsgraph_update_post'):
+            hlist = getattr(handlers_ns, attr, None)
+            if not hlist:
+                continue
+            removed = [
+                fn for fn in hlist
+                if (getattr(fn, '__module__', '') or '').startswith(_ADDON_ROOT_PREFIX)
+                and getattr(fn, '__name__', '') != '_source_object_bake_lock_handler'
+            ]
+            if removed:
+                saved.append((hlist, removed))
+                for fn in removed:
+                    try:
+                        hlist.remove(fn)
+                    except ValueError:
+                        pass
+        yield
+    finally:
+        for hlist, removed in saved:
+            for fn in removed:
+                if fn not in hlist:
+                    hlist.append(fn)
 
 
 def load_baked_action(armature, action):
@@ -73,36 +148,381 @@ def _reset_pose(armature):
     for bone in armature.pose.bones:
         if bone.name.endswith("_RET"):
             continue
-        bone.location = (0, 0, 0)
-        bone.rotation_euler = (0, 0, 0)
-        bone.rotation_quaternion = (1, 0, 0, 0)
-        bone.rotation_axis_angle = (0, 0, 1, 0)
-        bone.scale = (1, 1, 1)
+        bone.location = (0.0, 0.0, 0.0)
+        bone.rotation_euler = (0.0, 0.0, 0.0)
+        bone.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+        bone.rotation_axis_angle = (0.0, 0.0, 1.0, 0.0)
+        bone.scale = (1.0, 1.0, 1.0)
 
 
 def _decompose_sequence(matrices, mode):
-    locations, rotations, scales = [], [], []
-    previous = None
-    for matrix in matrices:
-        loc, quat, scale = matrix.decompose()
-        if mode == 'QUATERNION':
-            if previous is not None and quat.dot(previous) < 0:
-                quat.negate()
-            rot = quat
-        elif mode == 'AXIS_ANGLE':
+    n = len(matrices)
+    locations = np.empty((n, 3), dtype=np.float32)
+    scales = np.empty((n, 3), dtype=np.float32)
+    if mode == 'QUATERNION':
+        rotations = np.empty((n, 4), dtype=np.float32)
+        pw = px = py = pz = 0.0
+        for i, matrix in enumerate(matrices):
+            loc, quat, scale = matrix.decompose()
+            w, x, y, z = quat.w, quat.x, quat.y, quat.z
+            if i > 0 and (w * pw + x * px + y * py + z * pz) < 0.0:
+                w, x, y, z = -w, -x, -y, -z
+            pw, px, py, pz = w, x, y, z
+            locations[i, 0] = loc.x
+            locations[i, 1] = loc.y
+            locations[i, 2] = loc.z
+            rotations[i, 0] = w
+            rotations[i, 1] = x
+            rotations[i, 2] = y
+            rotations[i, 3] = z
+            scales[i, 0] = scale.x
+            scales[i, 1] = scale.y
+            scales[i, 2] = scale.z
+        return locations, rotations, scales
+    if mode == 'AXIS_ANGLE':
+        rotations = np.empty((n, 4), dtype=np.float32)
+        for i, matrix in enumerate(matrices):
+            loc, quat, scale = matrix.decompose()
             axis, angle = quat.to_axis_angle()
-            rot = (angle, *axis)
+            locations[i, 0] = loc.x
+            locations[i, 1] = loc.y
+            locations[i, 2] = loc.z
+            rotations[i, 0] = angle
+            rotations[i, 1] = axis.x
+            rotations[i, 2] = axis.y
+            rotations[i, 3] = axis.z
+            scales[i, 0] = scale.x
+            scales[i, 1] = scale.y
+            scales[i, 2] = scale.z
+        return locations, rotations, scales
+    rotations = np.empty((n, 3), dtype=np.float32)
+    previous = None
+    for i, matrix in enumerate(matrices):
+        loc, quat, scale = matrix.decompose()
+        rot = quat.to_euler(mode, previous) if previous is not None else quat.to_euler(mode)
+        previous = rot
+        locations[i, 0] = loc.x
+        locations[i, 1] = loc.y
+        locations[i, 2] = loc.z
+        rotations[i, 0] = rot.x
+        rotations[i, 1] = rot.y
+        rotations[i, 2] = rot.z
+        scales[i, 0] = scale.x
+        scales[i, 1] = scale.y
+        scales[i, 2] = scale.z
+    return locations, rotations, scales
+
+
+def _decompose_basis_batch(Bmat: np.ndarray):
+    """Vectorized decompose of ``(K, F, 4, 4)`` float64 affine matrices.
+
+    Returns ``(locs_f32, quats_f64, scales_f32, sheared_mask)`` where
+    ``sheared_mask`` flags any ``(k, f)`` entry whose upper-3x3 columns are not
+    orthogonal (or degenerate) so the caller can fall back to Blender's exact
+    ``Matrix.decompose()`` only for those entries.
+    """
+    K, F = Bmat.shape[:2]
+    locs = Bmat[:, :, :3, 3].astype(np.float32)
+    R3 = Bmat[:, :, :3, :3]
+    c0_v = R3[:, :, :, 0]
+    c1_v = R3[:, :, :, 1]
+    c2_v = R3[:, :, :, 2]
+    sx = np.linalg.norm(c0_v, axis=-1)
+    sy = np.linalg.norm(c1_v, axis=-1)
+    sz = np.linalg.norm(c2_v, axis=-1)
+    dets = np.linalg.det(R3)
+    sx = np.where(dets < 0.0, -sx, sx)
+    scales = np.stack((sx, sy, sz), axis=-1).astype(np.float32)
+
+    degenerate = (np.abs(sx) <= 1e-10) | (np.abs(sy) <= 1e-10) | (np.abs(sz) <= 1e-10)
+    safe_sx = np.where(np.abs(sx) > 1e-10, sx, 1.0)
+    safe_sy = np.where(np.abs(sy) > 1e-10, sy, 1.0)
+    safe_sz = np.where(np.abs(sz) > 1e-10, sz, 1.0)
+    R = np.empty_like(R3)
+    R[:, :, :, 0] = c0_v / safe_sx[:, :, None]
+    R[:, :, :, 1] = c1_v / safe_sy[:, :, None]
+    R[:, :, :, 2] = c2_v / safe_sz[:, :, None]
+
+    # Detect non-orthogonal (sheared) upper-3x3 blocks so mathutils.Matrix.decompose
+    # handles polar decomposition identically to Blender.
+    d01 = np.abs(np.einsum('kfi,kfi->kf', R[:, :, :, 0], R[:, :, :, 1]))
+    d02 = np.abs(np.einsum('kfi,kfi->kf', R[:, :, :, 0], R[:, :, :, 2]))
+    d12 = np.abs(np.einsum('kfi,kfi->kf', R[:, :, :, 1], R[:, :, :, 2]))
+    sheared = degenerate | (d01 > 1e-4) | (d02 > 1e-4) | (d12 > 1e-4)
+
+    r00, r01, r02 = R[:, :, 0, 0], R[:, :, 0, 1], R[:, :, 0, 2]
+    r10, r11, r12 = R[:, :, 1, 0], R[:, :, 1, 1], R[:, :, 1, 2]
+    r20, r21, r22 = R[:, :, 2, 0], R[:, :, 2, 1], R[:, :, 2, 2]
+    tr = r00 + r11 + r22
+    q = np.empty((K, F, 4), dtype=np.float64)
+    m0 = tr > 0.0
+    m1 = (~m0) & (r00 >= r11) & (r00 >= r22)
+    m2 = (~m0) & (~m1) & (r11 >= r22)
+    m3 = (~m0) & (~m1) & (~m2)
+    if np.any(m0):
+        s = np.sqrt(np.maximum(tr[m0] + 1.0, 1e-20)) * 2.0
+        q[m0, 0] = 0.25 * s
+        q[m0, 1] = (r21[m0] - r12[m0]) / s
+        q[m0, 2] = (r02[m0] - r20[m0]) / s
+        q[m0, 3] = (r10[m0] - r01[m0]) / s
+    if np.any(m1):
+        s = np.sqrt(np.maximum(1.0 + r00[m1] - r11[m1] - r22[m1], 1e-20)) * 2.0
+        q[m1, 0] = (r21[m1] - r12[m1]) / s
+        q[m1, 1] = 0.25 * s
+        q[m1, 2] = (r01[m1] + r10[m1]) / s
+        q[m1, 3] = (r02[m1] + r20[m1]) / s
+    if np.any(m2):
+        s = np.sqrt(np.maximum(1.0 + r11[m2] - r00[m2] - r22[m2], 1e-20)) * 2.0
+        q[m2, 0] = (r02[m2] - r20[m2]) / s
+        q[m2, 1] = (r01[m2] + r10[m2]) / s
+        q[m2, 2] = 0.25 * s
+        q[m2, 3] = (r12[m2] + r21[m2]) / s
+    if np.any(m3):
+        s = np.sqrt(np.maximum(1.0 + r22[m3] - r00[m3] - r11[m3], 1e-20)) * 2.0
+        q[m3, 0] = (r10[m3] - r01[m3]) / s
+        q[m3, 1] = (r02[m3] + r20[m3]) / s
+        q[m3, 2] = (r12[m3] + r21[m3]) / s
+        q[m3, 3] = 0.25 * s
+    qn = np.linalg.norm(q, axis=-1, keepdims=True)
+    q /= np.where(qn > 1e-12, qn, 1.0)
+    return locs, q, scales, sheared
+
+
+def _collect_eval_dependencies(source, dest):
+    """Collect minimal object set needed to evaluate ``dest`` driven by ``source``.
+
+    Returns ``(objects, uses_scene_driver)``. When ``uses_scene_driver`` is
+    True, callers should fall back to evaluating on the original scene so any
+    scene-targeted drivers still read the active scene.
+    """
+    needed = set()
+    uses_scene_driver = False
+    queue = [obj for obj in (source, dest) if obj is not None]
+    while queue:
+        obj = queue.pop()
+        if obj is None or obj in needed:
+            continue
+        needed.add(obj)
+        if getattr(obj, 'parent', None) is not None:
+            queue.append(obj.parent)
+        for con in getattr(obj, 'constraints', ()):
+            for attr in ('target', 'pole_target', 'object', 'space_object'):
+                t = getattr(con, attr, None)
+                if isinstance(t, bpy.types.Object):
+                    queue.append(t)
+            for ct in getattr(con, 'targets', ()):
+                t = getattr(ct, 'target', None)
+                if isinstance(t, bpy.types.Object):
+                    queue.append(t)
+        pose = getattr(obj, 'pose', None)
+        if pose is not None:
+            for pb in pose.bones:
+                for con in pb.constraints:
+                    for attr in ('target', 'pole_target', 'object', 'space_object'):
+                        t = getattr(con, attr, None)
+                        if isinstance(t, bpy.types.Object):
+                            queue.append(t)
+                    for ct in getattr(con, 'targets', ()):
+                        t = getattr(ct, 'target', None)
+                        if isinstance(t, bpy.types.Object):
+                            queue.append(t)
+        if getattr(obj, 'type', None) != 'ARMATURE':
+            for mod in getattr(obj, 'modifiers', ()):
+                for attr in ('object', 'target', 'mirror_object', 'origin'):
+                    t = getattr(mod, attr, None)
+                    if isinstance(t, bpy.types.Object):
+                        queue.append(t)
+        for id_block in (obj, getattr(obj, 'data', None)):
+            ad = getattr(id_block, 'animation_data', None)
+            if ad is None:
+                continue
+            for fc in getattr(ad, 'drivers', ()):
+                drv = getattr(fc, 'driver', None)
+                if drv is None:
+                    continue
+                for var in getattr(drv, 'variables', ()):
+                    for tgt in getattr(var, 'targets', ()):
+                        tid = getattr(tgt, 'id', None)
+                        if isinstance(tid, bpy.types.Scene) or getattr(tgt, 'id_type', None) == 'SCENE':
+                            uses_scene_driver = True
+                        elif isinstance(tid, bpy.types.Object):
+                            queue.append(tid)
+    return needed, uses_scene_driver
+
+
+@contextmanager
+def _evaluation_scene(context, source, dest):
+    """Evaluate armatures in a lightweight scene without unrelated skinned meshes.
+
+    Uses ``context.temp_override`` so ``context.window.scene`` never changes in
+    interactive Blender sessions. Falls back cleanly to ``context.scene`` when
+    a driver targets a Scene datablock or when the scene has no extra objects.
+    """
+    orig_scene = context.scene
+    deps, uses_scene_driver = _collect_eval_dependencies(source, dest)
+    if uses_scene_driver or len(orig_scene.objects) <= len(deps):
+        yield orig_scene, context.view_layer, context.evaluated_depsgraph_get
+        return
+
+    tmp_scene = bpy.data.scenes.new('__ultimate_bake_eval')
+    try:
+        tmp_scene.render.fps = orig_scene.render.fps
+        tmp_scene.render.fps_base = orig_scene.render.fps_base
+        tmp_scene.frame_step = orig_scene.frame_step
+        for obj in deps:
+            tmp_scene.collection.objects.link(obj)
+        tmp_vl = tmp_scene.view_layers[0]
+        with context.temp_override(scene=tmp_scene, view_layer=tmp_vl):
+            yield tmp_scene, tmp_vl, context.evaluated_depsgraph_get
+    finally:
+        try:
+            bpy.data.scenes.remove(tmp_scene, do_unlink=True)
+        except Exception:
+            pass
+
+
+class _RigSamplePlan:
+    """Precomputed rest-pose constants and bone metadata reused across all clips."""
+
+    __slots__ = (
+        'names', 'n_bones', 'modes', 'all_modes', 'in_order', 'parent_idx',
+        'rest_inv', 'rest_rel_inv', 'rest_rel_np', 'fast_ok', 'has_parent',
+        'active_indices', 'active_fast_roots', 'active_fast_children',
+        'active_fast_child_parents', 'active_fast_uniq_parents',
+        'active_fast_parent_inv_map', 'active_fast_all', 'active_slow',
+        'quat_indices', 'aa_indices', 'aa_identity', 'obj_mode',
+        'use_foreach_matrix',
+    )
+
+    def __init__(self, source, dest, names):
+        self.names = list(names)
+        self.n_bones = len(self.names)
+        pose_bones = dest.pose.bones
+        data_bones = dest.data.bones
+        self.modes = [pose_bones[n].rotation_mode for n in self.names]
+        self.obj_mode = dest.rotation_mode
+        self.all_modes = self.modes + [self.obj_mode]
+        self.in_order = (
+            len(pose_bones) == self.n_bones
+            and all(pb.name == n for pb, n in zip(pose_bones, self.names))
+        )
+        bone_idx = {n: i for i, n in enumerate(self.names)}
+        self.parent_idx = [-1] * self.n_bones
+        self.rest_inv = [None] * self.n_bones
+        self.rest_rel_inv = [None] * self.n_bones
+        self.fast_ok = [False] * self.n_bones
+
+        for bi, n in enumerate(self.names):
+            b = data_bones[n]
+            ml = b.matrix_local
+            ml_det = abs(ml.determinant())
+            ml_inv = ml.inverted_safe()
+            self.rest_inv[bi] = ml_inv
+            parent = b.parent
+            if parent is not None and parent.name in bone_idx:
+                pi = bone_idx[parent.name]
+                self.parent_idx[bi] = pi
+                self.rest_rel_inv[bi] = ml_inv @ parent.matrix_local
+                self.fast_ok[bi] = (
+                    b.inherit_scale == 'FULL'
+                    and b.use_inherit_rotation
+                    and b.use_local_location
+                    and ml_det > 1e-12
+                    and abs(parent.matrix_local.determinant()) > 1e-12
+                )
+            else:
+                self.rest_rel_inv[bi] = ml_inv
+                self.fast_ok[bi] = (parent is None and ml_det > 1e-12)
+
+        self.rest_rel_np = (
+            np.array([np.array(m, dtype=np.float64) for m in self.rest_rel_inv], dtype=np.float64)
+            if self.n_bones else np.empty((0, 4, 4), dtype=np.float64)
+        )
+        self.has_parent = dest.parent is not None
+
+        # Determine which bones can ever deviate from identity local basis.
+        can_skip_rest = False
+        if source != dest:
+            ad = getattr(dest, 'animation_data', None)
+            data_ad = getattr(dest.data, 'animation_data', None)
+            has_nla = bool(ad and ad.use_nla and len(ad.nla_tracks) > 0)
+            has_pose_drivers = bool(
+                (ad and any('pose.bones[' in (fc.data_path or '') for fc in ad.drivers))
+                or (data_ad and len(data_ad.drivers) > 0)
+            )
+            can_skip_rest = not has_nla and not has_pose_drivers
+
+        if can_skip_rest:
+            active_set = set()
+            for bi, n in enumerate(self.names):
+                pb = pose_bones[n]
+                if not self.fast_ok[bi] or n.endswith('_RET') or len(pb.constraints) > 0:
+                    active_set.add(bi)
+                for con in pb.constraints:
+                    ctype = getattr(con, 'type', '')
+                    if ctype in {'IK', 'SPLINE_IK'}:
+                        chain = int(getattr(con, 'chain_count', 0) or 0)
+                        cur = self.parent_idx[bi]
+                        steps = 0
+                        while cur >= 0 and (chain == 0 or steps < chain):
+                            active_set.add(cur)
+                            cur = self.parent_idx[cur]
+                            steps += 1
+            self.active_indices = sorted(active_set)
         else:
-            rot = quat.to_euler(mode, previous) if previous is not None else quat.to_euler(mode)
-        locations.append(tuple(loc))
-        rotations.append(tuple(rot))
-        scales.append(tuple(scale))
-        previous = rot.copy() if hasattr(rot, 'copy') else rot
-    return np.asarray(locations), np.asarray(rotations), np.asarray(scales)
+            self.active_indices = list(range(self.n_bones))
+
+        fast_roots = [bi for bi in self.active_indices if self.fast_ok[bi] and self.parent_idx[bi] < 0]
+        fast_children = [bi for bi in self.active_indices if self.fast_ok[bi] and self.parent_idx[bi] >= 0]
+        self.active_fast_roots = np.array(fast_roots, dtype=np.intp)
+        self.active_fast_children = np.array(fast_children, dtype=np.intp)
+        self.active_fast_child_parents = np.array(
+            [self.parent_idx[bi] for bi in fast_children], dtype=np.intp
+        )
+        if len(fast_children):
+            uniq_p, inv_map = np.unique(self.active_fast_child_parents, return_inverse=True)
+            self.active_fast_uniq_parents = uniq_p
+            self.active_fast_parent_inv_map = inv_map
+        else:
+            self.active_fast_uniq_parents = np.empty(0, dtype=np.intp)
+            self.active_fast_parent_inv_map = np.empty(0, dtype=np.intp)
+        self.active_fast_all = np.array(
+            [bi for bi in self.active_indices if self.fast_ok[bi]], dtype=np.intp
+        )
+        self.active_slow = [bi for bi in self.active_indices if not self.fast_ok[bi]]
+
+        self.quat_indices = [i for i, m in enumerate(self.all_modes) if m == 'QUATERNION']
+        self.aa_indices = [i for i, m in enumerate(self.all_modes) if m == 'AXIS_ANGLE']
+        axis, angle = Quaternion().to_axis_angle()
+        self.aa_identity = (float(angle), float(axis.x), float(axis.y), float(axis.z))
+        # PoseBones.foreach_get('matrix', ...) is a single C memcpy in Blender 4.x/5.x
+        # when names match dest.pose.bones in order and we have fast-path bones.
+        self.use_foreach_matrix = (
+            self.in_order
+            and len(self.active_fast_all) > 0
+            and hasattr(pose_bones, 'foreach_get')
+        )
 
 
-def _sample_action(context, source, dest, action, names, source_basis, dest_basis, slot_handle=None):
-    """Sample LOCAL basis from the evaluated hierarchy, without mutating it."""
+def _sample_action_packed(
+    eval_scene,
+    eval_view_layer,
+    get_depsgraph,
+    source,
+    dest,
+    action,
+    plan: _RigSamplePlan,
+    source_basis,
+    dest_basis,
+    slot_handle=None,
+):
+    """Sample LOCAL basis from the evaluated hierarchy into compact float32 arrays.
+
+    Returns ``(frames_f32, modes, locs, rots, scales)`` where:
+    - ``locs`` has shape ``(n_bones + 1, n_frames, 3)``
+    - ``rots`` has shape ``(n_bones + 1, n_frames, 4)`` (3 cols used for Euler)
+    - ``scales`` has shape ``(n_bones + 1, n_frames, 3)``
+    """
     assign_action(source.animation_data, None)
     if source != dest:
         assign_action(dest.animation_data, None)
@@ -112,59 +532,412 @@ def _sample_action(context, source, dest, action, names, source_basis, dest_basi
     source.matrix_basis = Matrix(source_basis)
     dest.matrix_basis = Matrix(dest_basis)
     _assign_driving_action(source, action, slot_handle)
+
     start, end = action_frame_range_safe(action)
     start, end = int(np.floor(start)), int(np.ceil(end))
-    frames = np.arange(start, max(start, end) + 1, dtype=float)
-    matrices = [[] for _ in names]
-    object_matrices = []
-    for frame in frames:
-        context.scene.frame_set(int(frame))
-        context.view_layer.update()
-        evaluated = dest.evaluated_get(context.evaluated_depsgraph_get())
-        for index, name in enumerate(names):
-            bone = evaluated.pose.bones[name]
-            kwargs = {}
-            if bone.parent is not None:
-                kwargs = dict(parent_matrix=bone.parent.matrix,
-                              parent_matrix_local=bone.parent.bone.matrix_local)
-            matrices[index].append(bone.bone.convert_local_to_pose(
-                bone.matrix, bone.bone.matrix_local, invert=True, **kwargs))
-        # matrix_local includes the parent inverse. Remove it to obtain the
-        # writable basis. Blender also handles bone parenting in matrix_local.
-        object_matrices.append(evaluated.matrix_parent_inverse.inverted_safe()
-                               @ evaluated.matrix_local if evaluated.parent
-                               else evaluated.matrix_world.copy())
-    modes = [dest.pose.bones[name].rotation_mode for name in names]
-    channels = [_decompose_sequence(values, mode) for values, mode in zip(matrices, modes)]
-    channels.append(_decompose_sequence(object_matrices, dest.rotation_mode))
-    return frames, modes + [dest.rotation_mode], channels
+    end = max(start, end)
+    n_frames = end - start + 1
+    frames_int = range(start, end + 1)
+    frames_f32 = np.arange(start, end + 1, dtype=np.float32)
+
+    n_bones = plan.n_bones
+    n_total = n_bones + 1
+    locs = np.zeros((n_total, n_frames, 3), dtype=np.float32)
+    rots = np.zeros((n_total, n_frames, 4), dtype=np.float32)
+    scales = np.ones((n_total, n_frames, 3), dtype=np.float32)
+    if plan.quat_indices:
+        rots[plan.quat_indices, :, 0] = 1.0
+    if plan.aa_indices:
+        rots[plan.aa_indices, :, :] = plan.aa_identity
+
+    # Flush newly assigned action once before the frame loop in case start == frame_current.
+    eval_view_layer.update()
+
+    names = plan.names
+    modes = plan.modes
+    in_order = plan.in_order
+    has_parent = plan.has_parent
+    obj_mode = plan.obj_mode
+    frame_set = eval_scene.frame_set
+
+    if plan.use_foreach_matrix:
+        raw_all = np.empty((n_frames, n_bones, 16), dtype=np.float32)
+        active_slow = plan.active_slow
+        slow_mats = [[None] * n_frames for _ in active_slow] if active_slow else None
+        obj_mats = [None] * n_frames
+
+        for fi, frame in enumerate(frames_int):
+            frame_set(frame)
+            evaluated = dest.evaluated_get(get_depsgraph())
+            ev_bones = evaluated.pose.bones
+            ev_bones.foreach_get('matrix', raw_all[fi].ravel())
+            if active_slow:
+                for si, bi in enumerate(active_slow):
+                    bone = ev_bones[bi]
+                    kwargs = {}
+                    if bone.parent is not None:
+                        kwargs = dict(
+                            parent_matrix=bone.parent.matrix,
+                            parent_matrix_local=bone.parent.bone.matrix_local,
+                        )
+                    slow_mats[si][fi] = bone.bone.convert_local_to_pose(
+                        bone.matrix, bone.bone.matrix_local, invert=True, **kwargs)
+            obj_mats[fi] = (
+                evaluated.matrix_parent_inverse.inverted_safe() @ evaluated.matrix_local
+                if has_parent else evaluated.matrix_world.copy()
+            )
+
+        # Blender's PoseBones.foreach_get('matrix', ...) writes column-major 4x4
+        # floats; transpose the last two axes into standard row-major mathutils order.
+        M = raw_all.reshape(n_frames, n_bones, 4, 4).transpose(0, 1, 3, 2).astype(np.float64)
+
+        # Compute basis matrices for all active fast-path bones in batched NumPy.
+        fast_all = plan.active_fast_all
+        n_fast = len(fast_all)
+        if n_fast:
+            # Map bone index -> compact fast slot index
+            basis_fast = np.empty((n_frames, n_fast, 4, 4), dtype=np.float64)
+            slot_of = {int(bi): idx for idx, bi in enumerate(fast_all)}
+            fast_roots = plan.active_fast_roots
+            if len(fast_roots):
+                root_slots = np.array([slot_of[int(bi)] for bi in fast_roots], dtype=np.intp)
+                basis_fast[:, root_slots] = plan.rest_rel_np[None, fast_roots] @ M[:, fast_roots]
+            fast_children = plan.active_fast_children
+            if len(fast_children):
+                child_slots = np.array([slot_of[int(bi)] for bi in fast_children], dtype=np.intp)
+                parent_mats = M[:, plan.active_fast_uniq_parents]
+                try:
+                    parent_invs = np.linalg.inv(parent_mats)
+                except np.linalg.LinAlgError:
+                    # Handle any singular parent matrix gracefully with pseudoinverse.
+                    parent_invs = np.linalg.pinv(parent_mats)
+                basis_fast[:, child_slots] = (
+                    plan.rest_rel_np[None, fast_children]
+                    @ parent_invs[:, plan.active_fast_parent_inv_map]
+                    @ M[:, fast_children]
+                )
+
+            Bmat = basis_fast.transpose(1, 0, 2, 3)  # (n_fast, n_frames, 4, 4)
+            f_locs, f_quats, f_scales, sheared = _decompose_basis_batch(Bmat)
+
+            # Exact mathutils fallback for any sheared or degenerate matrix.
+            if np.any(sheared):
+                for ki, fi in zip(*np.nonzero(sheared)):
+                    loc, quat, scl = Matrix(Bmat[ki, fi]).decompose()
+                    f_locs[ki, fi] = (loc.x, loc.y, loc.z)
+                    f_quats[ki, fi] = (quat.w, quat.x, quat.y, quat.z)
+                    f_scales[ki, fi] = (scl.x, scl.y, scl.z)
+
+            locs[fast_all] = f_locs
+            scales[fast_all] = f_scales
+
+            # Store rotations according to each bone's rotation_mode.
+            fast_quat_pos = [ki for ki, bi in enumerate(fast_all) if modes[int(bi)] == 'QUATERNION']
+            if fast_quat_pos:
+                q_pos = np.array(fast_quat_pos, dtype=np.intp)
+                q_bones = fast_all[q_pos]
+                q = f_quats[q_pos]
+                if n_frames > 1:
+                    dots = np.einsum('qfi,qfi->qf', q[:, :-1], q[:, 1:])
+                    flips = np.cumprod(np.where(dots < 0.0, -1.0, 1.0), axis=1)
+                    q[:, 1:] *= flips[:, :, None]
+                rots[q_bones] = q.astype(np.float32)
+
+            for ki, bi_np in enumerate(fast_all):
+                bi = int(bi_np)
+                mode = modes[bi]
+                if mode == 'QUATERNION':
+                    continue
+                if mode == 'AXIS_ANGLE':
+                    for fi in range(n_frames):
+                        axis, angle = Quaternion(f_quats[ki, fi]).to_axis_angle()
+                        rots[bi, fi] = (angle, axis.x, axis.y, axis.z)
+                else:
+                    prev = None
+                    for fi in range(n_frames):
+                        q_m = Quaternion(f_quats[ki, fi])
+                        eu = q_m.to_euler(mode, prev) if prev is not None else q_m.to_euler(mode)
+                        prev = eu
+                        rots[bi, fi, 0] = eu.x
+                        rots[bi, fi, 1] = eu.y
+                        rots[bi, fi, 2] = eu.z
+
+        if active_slow:
+            for si, bi in enumerate(active_slow):
+                sl, sr, ss = _decompose_sequence(slow_mats[si], modes[bi])
+                locs[bi] = sl
+                rots[bi, :, :sr.shape[1]] = sr
+                scales[bi] = ss
+
+        ol, orot, oscl = _decompose_sequence(obj_mats, obj_mode)
+        locs[n_bones] = ol
+        rots[n_bones, :, :orot.shape[1]] = orot
+        scales[n_bones] = oscl
+        return frames_f32, plan.all_modes, locs, rots, scales
+
+    # Fallback path when bone order doesn't match or no fast bones exist.
+    parent_idx = plan.parent_idx
+    rest_inv = plan.rest_inv
+    rest_rel_inv = plan.rest_rel_inv
+    fast_ok = plan.fast_ok
+    active_indices = plan.active_indices
+    prev_euler = [None] * n_total
+    read_all = len(active_indices) == n_bones
+    if not read_all:
+        read_set = set(active_indices)
+        for bi in active_indices:
+            pi = parent_idx[bi]
+            if pi >= 0:
+                read_set.add(pi)
+        read_indices = sorted(read_set)
+
+    for fi, frame in enumerate(frames_int):
+        frame_set(frame)
+        evaluated = dest.evaluated_get(get_depsgraph())
+        ev_bones = evaluated.pose.bones
+
+        if read_all:
+            raw = [pb.matrix for pb in ev_bones] if in_order else [ev_bones[n].matrix for n in names]
+        else:
+            raw = [None] * n_bones
+            if in_order:
+                for idx in read_indices:
+                    raw[idx] = ev_bones[idx].matrix
+            else:
+                for idx in read_indices:
+                    raw[idx] = ev_bones[names[idx]].matrix
+
+        raw_inv = [None] * n_bones
+        for bi in active_indices:
+            pi = parent_idx[bi]
+            if pi < 0:
+                if fast_ok[bi]:
+                    mat = rest_inv[bi] @ raw[bi]
+                else:
+                    bone = ev_bones[bi] if in_order else ev_bones[names[bi]]
+                    kwargs = {}
+                    if bone.parent is not None:
+                        kwargs = dict(
+                            parent_matrix=bone.parent.matrix,
+                            parent_matrix_local=bone.parent.bone.matrix_local,
+                        )
+                    mat = bone.bone.convert_local_to_pose(
+                        raw[bi], bone.bone.matrix_local, invert=True, **kwargs)
+            elif fast_ok[bi]:
+                pinv = raw_inv[pi]
+                if pinv is None:
+                    pinv = raw_inv[pi] = raw[pi].inverted_safe()
+                mat = rest_rel_inv[bi] @ pinv @ raw[bi]
+            else:
+                bone = ev_bones[bi] if in_order else ev_bones[names[bi]]
+                mat = bone.bone.convert_local_to_pose(
+                    raw[bi],
+                    bone.bone.matrix_local,
+                    parent_matrix=raw[pi],
+                    parent_matrix_local=bone.parent.bone.matrix_local,
+                    invert=True,
+                )
+
+            loc, quat, scl = mat.decompose()
+            locs[bi, fi, 0] = loc.x
+            locs[bi, fi, 1] = loc.y
+            locs[bi, fi, 2] = loc.z
+            scales[bi, fi, 0] = scl.x
+            scales[bi, fi, 1] = scl.y
+            scales[bi, fi, 2] = scl.z
+            mode = modes[bi]
+            if mode == 'QUATERNION':
+                rots[bi, fi, 0] = quat.w
+                rots[bi, fi, 1] = quat.x
+                rots[bi, fi, 2] = quat.y
+                rots[bi, fi, 3] = quat.z
+            elif mode == 'AXIS_ANGLE':
+                axis, angle = quat.to_axis_angle()
+                rots[bi, fi, 0] = angle
+                rots[bi, fi, 1] = axis.x
+                rots[bi, fi, 2] = axis.y
+                rots[bi, fi, 3] = axis.z
+            else:
+                prev = prev_euler[bi]
+                eu = quat.to_euler(mode, prev) if prev is not None else quat.to_euler(mode)
+                prev_euler[bi] = eu
+                rots[bi, fi, 0] = eu.x
+                rots[bi, fi, 1] = eu.y
+                rots[bi, fi, 2] = eu.z
+
+        omat = (
+            evaluated.matrix_parent_inverse.inverted_safe() @ evaluated.matrix_local
+            if has_parent else evaluated.matrix_world
+        )
+        loc, quat, scl = omat.decompose()
+        locs[n_bones, fi, 0] = loc.x
+        locs[n_bones, fi, 1] = loc.y
+        locs[n_bones, fi, 2] = loc.z
+        scales[n_bones, fi, 0] = scl.x
+        scales[n_bones, fi, 1] = scl.y
+        scales[n_bones, fi, 2] = scl.z
+        if obj_mode == 'QUATERNION':
+            rots[n_bones, fi, 0] = quat.w
+            rots[n_bones, fi, 1] = quat.x
+            rots[n_bones, fi, 2] = quat.y
+            rots[n_bones, fi, 3] = quat.z
+        elif obj_mode == 'AXIS_ANGLE':
+            axis, angle = quat.to_axis_angle()
+            rots[n_bones, fi, 0] = angle
+            rots[n_bones, fi, 1] = axis.x
+            rots[n_bones, fi, 2] = axis.y
+            rots[n_bones, fi, 3] = axis.z
+        else:
+            prev = prev_euler[n_bones]
+            eu = quat.to_euler(obj_mode, prev) if prev is not None else quat.to_euler(obj_mode)
+            prev_euler[n_bones] = eu
+            rots[n_bones, fi, 0] = eu.x
+            rots[n_bones, fi, 1] = eu.y
+            rots[n_bones, fi, 2] = eu.z
+
+    if n_frames > 1 and plan.quat_indices:
+        q = rots[plan.quat_indices]
+        dots = np.einsum('qfi,qfi->qf', q[:, :-1], q[:, 1:])
+        flips = np.cumprod(np.where(dots < 0.0, -1.0, 1.0), axis=1).astype(np.float32)
+        q[:, 1:] *= flips[:, :, None]
+        rots[plan.quat_indices] = q
+
+    return frames_f32, plan.all_modes, locs, rots, scales
+
+
+def _unpack_packed_result(frames, modes, locs, rots, scales):
+    """Convert compact (N, F, C) arrays to the (frames, modes, channels) tuple."""
+    channels = []
+    for i, mode in enumerate(modes):
+        rot_width = 4 if mode in ('QUATERNION', 'AXIS_ANGLE') else 3
+        channels.append((locs[i], rots[i, :, :rot_width], scales[i]))
+    return frames, modes, channels
+
+
+def _sample_action(context, source, dest, action, names, source_basis, dest_basis, slot_handle=None):
+    """Sample LOCAL basis from the evaluated hierarchy, without mutating it."""
+    plan = _RigSamplePlan(source, dest, names)
+    with _evaluation_scene(context, source, dest) as (eval_scene, eval_vl, get_dg):
+        packed = _sample_action_packed(
+            eval_scene, eval_vl, get_dg, source, dest, action, plan,
+            source_basis, dest_basis, slot_handle,
+        )
+    return _unpack_packed_result(*packed)
 
 
 def _write_channel(action, dest, path, axis, frames, values, group, interpolation):
     curve = ensure_fcurve_for_datablock(action, dest, path, index=axis,
                                       action_group=group, id_type='OBJECT')
-    curve.keyframe_points.add(len(frames))
-    coords = np.column_stack((frames, values)).ravel()
-    curve.keyframe_points.foreach_set('co', coords)
-    for point in curve.keyframe_points:
-        point.interpolation = interpolation
-    curve.update()
+    n = len(frames)
+    kp = curve.keyframe_points
+    kp.add(n)
+    coords = np.empty(n * 2, dtype=np.float32)
+    coords[0::2] = np.asarray(frames, dtype=np.float32)
+    coords[1::2] = np.asarray(values, dtype=np.float32)
+    kp.foreach_set('co', coords)
+    interp_val = _interpolation_enum_value(interpolation)
+    if interp_val is not None:
+        kp.foreach_set('interpolation', np.full(n, interp_val, dtype=np.int32))
+    else:
+        for point in kp:
+            point.interpolation = interpolation
+    if interpolation != 'LINEAR':
+        curve.update()
 
 
-def _write_action(dest, name, names, result, fake_user, interpolation):
+_DEFAULT_WRITE_CHANNEL = _write_channel
+
+
+def _build_bone_write_specs(dest, names):
+    """Precompute (group, loc_path, rot_paths_by_mode, scale_path) once per batch."""
+    specs = []
+    for name in names:
+        prefix = dest.pose.bones[name].path_from_id() + '.'
+        specs.append((name, prefix + 'location', prefix, prefix + 'scale'))
+    specs.append(('Object Transforms', 'location', '', 'scale'))
+    return specs
+
+
+def _write_action(dest, name, names, result, fake_user, interpolation, write_specs=None):
     frames, modes, channels = result
     action = bpy.data.actions.new(name)
     try:
         ensure_action_slot(action, dest)
         action.use_fake_user = fake_user
-        for bone_name, mode, (loc, rot, scale) in zip([*names, None], modes, channels):
-            prefix = dest.pose.bones[bone_name].path_from_id() + '.' if bone_name else ''
-            rotation = ('rotation_quaternion' if mode == 'QUATERNION' else
-                        'rotation_axis_angle' if mode == 'AXIS_ANGLE' else 'rotation_euler')
-            for prop, values in [('location', loc), (rotation, rot), ('scale', scale)]:
-                for axis in range(values.shape[1]):
-                    _write_channel(action, dest, prefix + prop, axis, frames, values[:, axis],
-                                   bone_name or 'Object Transforms', interpolation)
+        if write_specs is None:
+            write_specs = _build_bone_write_specs(dest, names)
+
+        if _write_channel is not _DEFAULT_WRITE_CHANNEL:
+            # Preserve monkeypatch hook used by rollback tests.
+            for (group, loc_path, prefix, scl_path), mode, (loc, rot, scale) in zip(write_specs, modes, channels):
+                rot_path = prefix + ('rotation_quaternion' if mode == 'QUATERNION' else
+                                     'rotation_axis_angle' if mode == 'AXIS_ANGLE' else 'rotation_euler')
+                for path, values in ((loc_path, loc), (rot_path, rot), (scl_path, scale)):
+                    for axis in range(values.shape[1]):
+                        _write_channel(action, dest, path, axis, frames, values[:, axis],
+                                       group, interpolation)
+            return action
+
+        # Fast bulk path: direct O(1) F-curve creation on a brand-new action,
+        # contiguous float32/int32 foreach_set, no premature action assignment.
+        is_legacy = uses_legacy_action_fcurves(action)
+        if is_legacy:
+            fcurves_new = action.fcurves.new
+        else:
+            fcurves_new = _get_or_create_channelbag(
+                action, id_type='OBJECT', ensure=True, slot_name=dest.name
+            ).fcurves.new
+
+        n_frames = len(frames)
+        frames_f32 = frames if (isinstance(frames, np.ndarray) and frames.dtype == np.float32) else np.asarray(frames, dtype=np.float32)
+        coords_buf = np.empty(n_frames * 2, dtype=np.float32)
+        coords_buf[0::2] = frames_f32
+        interp_val = _interpolation_enum_value(interpolation)
+        interps_i32 = np.full(n_frames, interp_val, dtype=np.int32) if interp_val is not None else None
+        needs_update = interpolation != 'LINEAR'
+        can_compress_const = n_frames > 2
+        if can_compress_const:
+            const_coords = np.empty(4, dtype=np.float32)
+            const_coords[0] = frames_f32[0]
+            const_coords[2] = frames_f32[-1]
+            const_interps = np.full(2, interp_val, dtype=np.int32) if interp_val is not None else None
+
+        for (group, loc_path, prefix, scl_path), mode, (loc, rot, scale) in zip(write_specs, modes, channels):
+            rot_path = prefix + ('rotation_quaternion' if mode == 'QUATERNION' else
+                                 'rotation_axis_angle' if mode == 'AXIS_ANGLE' else 'rotation_euler')
+            loc_f32 = loc if (isinstance(loc, np.ndarray) and loc.dtype == np.float32) else np.asarray(loc, dtype=np.float32)
+            rot_f32 = rot if (isinstance(rot, np.ndarray) and rot.dtype == np.float32) else np.asarray(rot, dtype=np.float32)
+            scl_f32 = scale if (isinstance(scale, np.ndarray) and scale.dtype == np.float32) else np.asarray(scale, dtype=np.float32)
+            for path, vals in ((loc_path, loc_f32), (rot_path, rot_f32), (scl_path, scl_f32)):
+                for axis in range(vals.shape[1]):
+                    curve = (
+                        fcurves_new(path, index=axis, action_group=group)
+                        if is_legacy else
+                        fcurves_new(path, index=axis, group_name=group)
+                    )
+                    kp = curve.keyframe_points
+                    col = vals[:, axis]
+                    if can_compress_const and float(col.max() - col.min()) <= _CONST_CHANNEL_EPS:
+                        kp.add(2)
+                        const_coords[1] = col[0]
+                        const_coords[3] = col[-1]
+                        kp.foreach_set('co', const_coords)
+                        if const_interps is not None:
+                            kp.foreach_set('interpolation', const_interps)
+                        else:
+                            for point in kp:
+                                point.interpolation = interpolation
+                    else:
+                        kp.add(n_frames)
+                        coords_buf[1::2] = col
+                        kp.foreach_set('co', coords_buf)
+                        if interps_i32 is not None:
+                            kp.foreach_set('interpolation', interps_i32)
+                        else:
+                            for point in kp:
+                                point.interpolation = interpolation
+                    if needs_update:
+                        curve.update()
     except BaseException:
         bpy.data.actions.remove(action, do_unlink=True)
         raise
@@ -188,12 +961,19 @@ def _parallel_samples(context, source, dest, actions, names, bases, slots, progr
     not finished are simply never produced.
     """
     worker = Path(__file__).with_name('bake_worker.py')
-    workers = min(len(actions), max(1, (os.cpu_count() or 2) // 2), 4)
+    cpu_count = os.cpu_count() or 2
+    # Cap at 4 workers so Windows process creation and snapshot I/O stay lean.
+    workers = min(len(actions), max(1, cpu_count // 3), 4)
     with tempfile.TemporaryDirectory(prefix='ultimate-bake-') as directory:
         directory = Path(directory)
         snapshot = directory / 'preview.blend'
         # This leaves the user's current filename and saved project untouched.
-        bpy.ops.wm.save_as_mainfile(filepath=str(snapshot), copy=True, check_existing=False)
+        # Uncompressed save avoids burning CPU on ZSTD compression for a temp file.
+        try:
+            bpy.ops.wm.save_as_mainfile(
+                filepath=str(snapshot), copy=True, check_existing=False, compress=False)
+        except TypeError:
+            bpy.ops.wm.save_as_mainfile(filepath=str(snapshot), copy=True, check_existing=False)
         jobs = []
         try:
             for index in range(workers):
@@ -206,7 +986,7 @@ def _parallel_samples(context, source, dest, actions, names, bases, slots, progr
                 config.write_text(json.dumps(manifest), encoding='utf-8')
                 log = open(directory / f'worker-{index}.log', 'w', encoding='utf-8')
                 command = [bpy.app.binary_path, '--background', '--threads',
-                           str(max(1, (os.cpu_count() or 2) // workers)),
+                           str(max(1, cpu_count // workers)),
                            '--factory-startup', str(snapshot), '--python-exit-code', '1', '--python', str(worker),
                            '--', str(config)]
                 try:
@@ -231,6 +1011,7 @@ def _parallel_samples(context, source, dest, actions, names, bases, slots, progr
                         log.flush()
                         detail = Path(log.name).read_text(encoding='utf-8', errors='replace')[-3000:]
                         raise RuntimeError(f'Blender bake worker failed ({code}): {detail}')
+                produced_any = False
                 for index in sorted(pending):
                     output = directory / f'result-{index}.npz'
                     if not output.exists():
@@ -241,10 +1022,17 @@ def _parallel_samples(context, source, dest, actions, names, bases, slots, progr
                         raise RuntimeError(f'Cannot read bake result for {actions[index].name}: {error}') from error
                     with stream, np.load(stream, allow_pickle=False) as data:
                         modes = data['modes'].tolist()
-                        channels = [(data[f'loc{i}'], data[f'rot{i}'], data[f'scale{i}'])
-                                    for i in range(len(modes))]
-                        yield index, (data['frames'], modes, channels)
+                        frames = data['frames']
+                        if 'locs' in data:
+                            result = _unpack_packed_result(
+                                frames, modes, data['locs'], data['rots'], data['scales'])
+                        else:
+                            channels = [(data[f'loc{i}'], data[f'rot{i}'], data[f'scale{i}'])
+                                        for i in range(len(modes))]
+                            result = (frames, modes, channels)
+                    produced_any = True
                     pending.remove(index)
+                    yield index, result
                     progress((len(actions) - len(pending)) / len(actions))
                 if pending and all_exited:
                     details = []
@@ -255,10 +1043,10 @@ def _parallel_samples(context, source, dest, actions, names, bases, slots, progr
                     missing = ', '.join(actions[i].name for i in sorted(pending))
                     raise RuntimeError(f'Bake workers exited without producing clips: {missing}\n'
                                        + '\n'.join(details))
-                if pending:
+                if pending and not produced_any:
                     # Keeps the badge current while the workers run.
                     progress((len(actions) - len(pending)) / len(actions))
-                    time.sleep(0.1)
+                    time.sleep(0.01)
             for process, _ in jobs:
                 if process.wait() != 0:
                     raise RuntimeError('Blender bake worker failed during shutdown')
@@ -268,6 +1056,30 @@ def _parallel_samples(context, source, dest, actions, names, bases, slots, progr
                     process.terminate()
                 process.wait()
                 log.close()
+
+
+def _should_use_workers(actions, parallel: bool) -> bool:
+    if not parallel or len(actions) < _PARALLEL_MIN_ACTIONS:
+        return False
+    total_frames = 0
+    for action in actions:
+        start, end = action_frame_range_safe(action)
+        total_frames += max(1, int(np.ceil(end)) - int(np.floor(start)) + 1)
+        if total_frames >= _PARALLEL_MIN_TOTAL_FRAMES:
+            return True
+    return False
+
+
+def _live_samples(context, source, dest, actions, names, bases, slots):
+    """Yield sampled arrays in-process using a shared plan and lightweight eval scene."""
+    plan = _RigSamplePlan(source, dest, names)
+    with _evaluation_scene(context, source, dest) as (eval_scene, eval_vl, get_dg):
+        for i, action in enumerate(actions):
+            packed = _sample_action_packed(
+                eval_scene, eval_vl, get_dg, source, dest, action, plan,
+                bases[0], bases[1], slots[i],
+            )
+            yield i, _unpack_packed_result(*packed)
 
 
 def bake_visual_actions(context, source, dest, actions, fake_user_new=True,
@@ -289,10 +1101,12 @@ def bake_visual_actions(context, source, dest, actions, fake_user_new=True,
                obj.matrix_basis.copy(), [pb.matrix_basis.copy() for pb in obj.pose.bones]) for obj in objects]
     frame, subframe = context.scene.frame_current, context.scene.frame_subframe
     bases = [list(map(list, obj.matrix_basis)) for obj in (source, dest)]
+    write_specs = _build_bone_write_specs(dest, names)
     original_names = [action.name for action in actions]
     original_fake = [action.use_fake_user for action in actions]
     slots = [getattr(source.animation_data, 'action_slot_handle', None)
              if source.animation_data.action == action else None for action in actions]
+    use_workers = _should_use_workers(actions, parallel)
     baked = {}
     success = False
     cancelled = False
@@ -300,33 +1114,33 @@ def bake_visual_actions(context, source, dest, actions, fake_user_new=True,
     badge = Progress(context, total=len(actions), label=log_label, cancellable=True)
     badge.__enter__()
     try:
-        # Free every original name before evaluation starts. Never normalize real
-        # names (e.g. a legitimate .001); only our temporary suffix is removed.
-        for action, name in zip(actions, original_names):
-            action.name = name + '_old'
-            action.use_fake_user = True
-        progress = badge.set_fraction
-        if parallel:
-            samples = _parallel_samples(context, source, dest, actions, names, bases, slots, progress,
-                                        lambda: badge.cancel_requested)
-        else:
-            samples = ((i, _sample_action(context, source, dest, action, names, *bases, slots[i]))
-                       for i, action in enumerate(actions))
-        try:
-            for index, result in samples:
-                baked[index] = _write_action(dest, original_names[index], names, result,
-                                             fake_user_new, interp_name)
-                progress(len(baked) / len(actions))
-                # Esc keeps every clip already baked and stops before the next.
-                if badge.cancel_requested:
-                    break
-        finally:
-            close = getattr(samples, 'close', None)
-            if close:
-                close()
-        cancelled = badge.cancel_requested and len(baked) < len(actions)
-        # Nothing finished before the cancel: roll back exactly as on failure.
-        success = bool(baked)
+        with _suspend_addon_handlers():
+            # Free every original name before evaluation starts. Never normalize real
+            # names (e.g. a legitimate .001); only our temporary suffix is removed.
+            for action, name in zip(actions, original_names):
+                action.name = name + '_old'
+                action.use_fake_user = True
+            progress = badge.set_fraction
+            if use_workers:
+                samples = _parallel_samples(context, source, dest, actions, names, bases, slots, progress,
+                                            lambda: badge.cancel_requested)
+            else:
+                samples = _live_samples(context, source, dest, actions, names, bases, slots)
+            try:
+                for index, result in samples:
+                    baked[index] = _write_action(dest, original_names[index], names, result,
+                                                 fake_user_new, interp_name, write_specs=write_specs)
+                    progress(len(baked) / len(actions))
+                    # Esc keeps every clip already baked and stops before the next.
+                    if badge.cancel_requested:
+                        break
+            finally:
+                close = getattr(samples, 'close', None)
+                if close:
+                    close()
+            cancelled = badge.cancel_requested and len(baked) < len(actions)
+            # Nothing finished before the cancel: roll back exactly as on failure.
+            success = bool(baked)
     finally:
         if success and cancelled:
             # Unbaked originals get their names back, as if never touched.
@@ -373,7 +1187,7 @@ def bake_visual_actions(context, source, dest, actions, fake_user_new=True,
         context.scene.frame_set(frame, subframe=subframe)
         context.view_layer.update()
         badge.__exit__(None, None, None)
-    print(f'{log_label}: baked {len(baked)} actions using ' + ('Blender worker processes' if parallel else 'live evaluation')
+    print(f'{log_label}: baked {len(baked)} actions using ' + ('Blender worker processes' if use_workers else 'live evaluation')
           + (f' (cancelled, {len(actions) - len(baked)} not baked)' if cancelled else ''))
     return [(actions[i], baked[i]) for i in sorted(baked)]
 
