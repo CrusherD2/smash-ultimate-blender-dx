@@ -1,10 +1,12 @@
-# Smash Ultimate Blender Tools (Animation Workflow)
+# Smash Ultimate Blender Deluxe
 
-[![wiki](https://img.shields.io/badge/wiki-guide-success)](https://github.com/ssbucarlos/smash-ultimate-blender/wiki)
+[![wiki](https://img.shields.io/badge/classic%20wiki-guide-success)](https://github.com/ssbucarlos/smash-ultimate-blender/wiki)
 
-Blender addon for Super Smash Bros. Ultimate models and animations. This fork of [ssbucarlos/smash-ultimate-blender](https://github.com/ssbucarlos/smash-ultimate-blender) keeps the original import/export pipeline and adds the animator-facing tools below.
+**Smash Ultimate Blender Deluxe** (`joobert/smash-ultimate-blender-dx`) is a standalone, full-featured Blender add-on for Super Smash Bros. Ultimate models, animations, materials, stage lighting, live swing physics, retargeting, and Smash shader previewing.
 
-If you only need vanilla model and animation I/O, the [upstream addon](https://github.com/ssbucarlos/smash-ultimate-blender) is enough. Use this fork if you want Smash Viewport, the animation rig, folder/raw anim workflows, retargeting, facial tools, and the rest of the Ultimate tab extras.
+Originally grown from [ssbucarlos/smash-ultimate-blender](https://github.com/ssbucarlos/smash-ultimate-blender) and [CrusherD2/smash-ultimate-blender](https://github.com/CrusherD2/smash-ultimate-blender) (Animation Workflow), Smash Ultimate Blender Deluxe preserves the core SSBH import/export pipeline and expands it into a unified standalone suite — adding Smash Viewport, an independent IK/FK Animation Rig with Pin in Place and Custom Components, Live Swing Physics, Loop & Transition Lab, Animation Layers & NLA integration, Stage Tools render-folder workflows, `flip.prc` generation, direct `.nutexb` & AI texture upscaling, a redesigned six-step Retargeting workflow, Export Doctor, and more.
+
+If you only need minimal vanilla model and animation I/O, the original [ssbucarlos/smash-ultimate-blender](https://github.com/ssbucarlos/smash-ultimate-blender) add-on remains available. Use **Smash Ultimate Blender Deluxe** for the complete modern modding and animation suite.
 
 ![Mario in Smash Viewport with the Ultimate tab](docs/readme/blender-overview.png)
 
@@ -38,9 +40,9 @@ Shipped native plugins (the addon updater installs these with the rest of the zi
 
 After a native plugin update, **fully quit Blender** (not F3 reload) so the OS can replace the loaded library. Build notes: [`native/README.md`](native/README.md).
 
-## What this fork adds
+## Features
 
-These are the pieces that are **not** in the main plugin, or are substantially different here.
+Smash Ultimate Blender Deluxe combines the full Smash Ultimate SSBH I/O pipeline with dedicated animation, rigging, physics, lighting, and quality-of-life tools.
 
 ### Animation importer and exporter
 
@@ -121,7 +123,8 @@ Setup details: [Model workflow folders](docs/model-workflow-folders.md).
 
 **Export Doctor** in the Ultimate tab checks model and animation export data before files are written. Use **Run Checks**, **Model Only**, or **Animation Only** to inspect a scene at any time.
 
-- Seventeen checks cover materials and shader attributes, textures, weights, modifiers, transforms, naming collisions, skeletons, IK/unbaked controls, action slots, camera names, frame ranges, scale inheritance, non-finite values, and missing paths
+- Eighteen checks cover materials and shader attributes, textures, weights, modifiers, transforms, naming collisions, skeletons, IK/unbaked controls, action slots, camera names and framing (16:9 render aspect, perspective projection, lens shift), frame ranges, scale inheritance, non-finite values, and missing paths
+- When preflight finds issues, Export Doctor automatically reveals and expands itself in the Ultimate sidebar without opening a popup
 - The texture check finds images with no pixel data, sizes that aren't multiples of 4 (the encoder can't compress them), and normal, PRM or color maps in the wrong color space, and reports how many textures will be copied through untouched and how many re-encoded. It is skipped when the export isn't writing textures
 - Click a result to select its object, material, bone, or action; severity counts filter the list
 - **Fix Safe Issues** applies safe fixes and reruns checks. Individual fixes are also available; rig baking requires a separate decision
@@ -150,7 +153,9 @@ Setup details: [Model workflow folders](docs/model-workflow-folders.md).
 - **Live Floor Contact** — calibrate heel/toe or palm/finger points, keep them above a world-Z floor, plant limbs manually or at editable markers, and optionally align rotation or adjust `Trans` height. The constraint/driver setup is live and non-destructive; calibration can be saved in Armature Collection Presets. See [Live IK floor contact](docs/ik-floor-contact.md)
 - **Reverse heel lift** — leave `FootIK` and `ToeIK` in place and rotate `FootRollIK` to raise/rotate the heel and ankle around the stationary toe. For a chain such as `FootL → ToeL → BaseToeL`, the last toe bone (`BaseToeL`) stays grounded while the foot and preceding toe segment move around it. Parented toe descendants are recognized even with Blender's **Connected** option off, and they are found through the foot's hierarchy rather than by name, so rigs that split the toe into `Toe1L` / `Toe2L` instead of a plain `ToeL` still get the roll controls. `ToeIK` independently rotates the terminal toe. Fresh IK automatically sets up the corrected pivot; no repair button or floor-contact setup is needed. Exact planting requires a reachable ankle target or enabled leg stretch; live floor correction can move the whole foot. See [Live IK floor contact](docs/ik-floor-contact.md)
 - **Independent toe articulation** — multi-joint feet also get `ToeBendIKL/R`. Rotate this control to bend the foot relative to the first toe joint while the toe chain remains stationary; combine it with `FootRollIK` for heel lift. Zero bend preserves the existing roll. Single-toe feet need no extra control. Matching, keying, and Bake & Remove include the new control.
-- **Mirror Animation** — Y swaps left and right across the rig's rest symmetry plane (Trans keeps its direction, IK controls and pole angles cross over), custom extra bones, **Mirror All Loaded Animations**. X / Z negate fixed channels, with the chosen space
+- **Pin in Place** — hold a matched rig's foot or hand in place while editing the body (`Pin Here`, `End Pin Here`, `Release Blend`, and `Resume Pin`), preserving animated offsets smoothly on export
+- **Mirror Animation** — Y swaps left and right across the rig's rest symmetry plane (Trans keeps its direction, IK controls and pole angles cross over, fingers mirrored by default), custom extra bones, **Mirror All Loaded Animations**. X / Z negate fixed channels, with the chosen space
+- **Rotate Animation & Port Visibility Animation** — rotate a copy of an action around a chosen pivot while preserving travel/root keys, or preview and port explicitly mapped visibility tracks between `.nuanmb` files into a separate output folder
 - **Misc Anim Stuff** (collapsible) — Transfer Hip Animation to Trans, Reset Bone Locations, Ground Character, Invert Positive and Negative, Remove Animation from Swing Bones, **GIF or Photo** (also on the Action Editor header)
 - **Animation Layers** — works with the Animation Layers add-on if you own it (tested with 2.2.10; it is never bundled or modified). Its layer list opens from the Animation Layers entry in this panel and in the animation import/export panels, for armatures and cameras. Everything else below also works with plain NLA tracks
   - **Export combines the layers.** `.nuanmb` export (bones, material, visibility, camera) evaluates every unmuted layer with its blend mode, influence and timing, so the file matches the viewport. Export Doctor lists the layers being combined and warns about layers that don't cover the exported frames
@@ -256,6 +261,8 @@ armature pairing and combined skeleton controls remain together there.
 - Unstack UV Islands
 - Convert Shape Keys to Meshes (prefix)
 - Remove Selected Bones, Connect Bone Chain, Delete Unweighted Bones
+- **VIS Mesh Bake** — sample facial poses into new Smash meshes, map weights onto the destination rig, and link matching visibility tracks
+- **`flip.prc` Export** — write `flip.prc` alongside `update.prc` in the fighter motion folder from a vanilla reference for custom bones, FLIP meshes, left/right materials, and optional swing bones
 - **Refresh Bone Drawing** in Armature Data > Viewport Display works around invisible bones on imported rigs without retaining any rig edits
 - **Roll Value Copier** — copy bone roll from a source armature to a target (name-matched, optional selected-only)
 
@@ -356,16 +363,12 @@ keyed through their own Expression and Strength controls.
 
 ### Retargeting
 
-The **Bind To** and **Expy Mapping** controls are embedded directly in
-**Retargeting**. Custom Bones, Core, Arms, Legs, Fingers, and Root are dropdown
-sections inside that same panel, so they stay together when the sidebar is reordered.
+The **Retargeting** panel in the Ultimate tab embeds Expy Kit in a six-step workflow (**Groundwork**, **Line Up**, **Map Bones**, **Bind**, **Check the Motion**, **Bake**) with an optional collapsible **Guided Mode**.
 
-Expy Kit lives in the Ultimate tab (always listed; most operators want Pose Mode).
-
-- Smash auto-preset for `smush_blender_import`
-- Save/load bone-map presets
-- Map by proximity from a reference armature
-- Bind, conversion, bake constrained actions
+- Smash auto-preset for `smush_blender_import` and `SmashIK` preset after creating arm/leg IK controls
+- Save/load bone-map presets (user edits are preserved across updates), categorized proximity mapping from a reference armature, and `Add Selected Bones` for custom bones
+- **Create Transforms Offset** (location, rotation, and scale together via non-destructive source parent empties), front-orthographic Line Up framing, and pose/foot/toe matching
+- Bind, conversion, adjustment-pose tools, and batch baking of constrained actions
 
 ### Stage Tools
 
@@ -427,13 +430,14 @@ at which the accelerator hands chain-frames back to Blender.
 
 Use the `BL_` prefix for custom helper bones that should be excluded from model and animation export. Internal solver bones already use `BL_SUB_IK_*`, but named hand/foot targets and poles can use names such as `HandIK` or `KneeIK`. Bake and remove IK through the provided operators before final export; Export Doctor warns when IK bones remain. The prefix excludes a bone, but does not bake its effect onto the exported bones.
 
-## Shared with the main plugin
+## Core SSBH Import / Export & Classic Tools
 
-Still here, documented on the [upstream wiki](https://github.com/ssbucarlos/smash-ultimate-blender/wiki):
+All core import/export functionality from the original [ssbucarlos/smash-ultimate-blender](https://github.com/ssbucarlos/smash-ultimate-blender) add-on is included (tutorials on the [classic wiki](https://github.com/ssbucarlos/smash-ultimate-blender/wiki)):
 
-- Import/export of `.numdlb`, `.numshb`, `.nusktb`, `.nuhlpb`, `update.prc`, `.numeshexb`, `.adjb`, `.numatb`, `.nutexb`, `.nuanmb`, `swing.prc`
+- Import/export of `.numdlb`, `.numshb`, `.nusktb`, `.nuhlpb`, `update.prc`, `flip.prc`, `.numeshexb`, `.adjb`, `.numatb`, `.nutexb`, `.nuanmb`, `swing.prc`
 - Batch `.nuanmb` import from the file browser, plus Ctrl-click/Shift-click multi-selection in the loaded animation-folder list
 - Camera `.nuanmb`
+- Collada `.dae` import on Blender 5.x (including BrawlBox exports)
 - Magic Exo Skel Maker (build, preview modifiers, un-exo, bone align, weight transfer, cleanup)
 - Material Re-Importer, Attribute Renamer, swing collision editing
 - Vis/mat drivers and the original eye modal
@@ -441,11 +445,11 @@ Still here, documented on the [upstream wiki](https://github.com/ssbucarlos/smas
 
 ## Installation
 
-Tutorials for the shared import/export flow are on the [wiki](https://github.com/ssbucarlos/smash-ultimate-blender/wiki).
+Tutorials for the core import/export flow are on the [classic wiki](https://github.com/ssbucarlos/smash-ultimate-blender/wiki).
 
-1. Download the [Stable ZIP from joobert/smash-ultimate-blender](https://github.com/joobert/smash-ultimate-blender/archive/refs/heads/main.zip).
+1. Download the [Stable ZIP from joobert/smash-ultimate-blender-dx](https://github.com/joobert/smash-ultimate-blender-dx/archive/refs/heads/main.zip).
 2. Blender → Edit → Preferences → Add-ons → Install From Disk → pick the zip
-3. Enable **Smash Ultimate Blender Tools**
+3. Enable **Smash Ultimate Blender Deluxe**
 4. In the 3D Viewport, open the Sidebar (`N`) and open the **Ultimate** tab. **If the tab is missing, switch to Object or Pose mode** (Edit Mesh hides most of these panels). Model Importer/Exporter, Swing, Material Re-Importer, Attribute Renamer, and Magic Exo Skel Maker are available in Pose mode too, not just Object mode
 5. If a panel you expect is missing while the tab is visible, check the active preset in **Panel Presets** at the bottom of the tab
 
@@ -453,13 +457,13 @@ Tutorials for the shared import/export flow are on the [wiki](https://github.com
 
 64-bit **Blender 4.4+** and **Blender 5.x** on Windows, Linux, and macOS (including Apple Silicon). Smash Viewport needs a working DX12 / Vulkan / Metal GPU stack on those platforms.
 
-If Blender runs but the addon will not enable, open an issue on [this fork](https://github.com/joobert/smash-ultimate-blender/issues).
+If Blender runs but the addon will not enable, open an issue on [joobert/smash-ultimate-blender-dx](https://github.com/joobert/smash-ultimate-blender-dx/issues).
 
 ## Updating
 
 ### Auto-updater
 
-Choose a channel in **Preferences → Add-ons → Smash Ultimate Blender Tools → Plugin Updates**.
+Choose a channel in **Preferences → Add-ons → Smash Ultimate Blender Deluxe → Plugin Updates**.
 
 - **Stable (main)** is the default. The updater offers a build when its add-on version increases.
 - **Development (dev)** is opt-in. The updater offers new commits even between version bumps. Use **Skip This Build** to skip a specific commit.
@@ -469,11 +473,11 @@ The updater checks in the background at startup and downloads the exact commit i
 
 - **Patch notes** come from [`CHANGELOG.md`](CHANGELOG.md): add a `## <version>` section when bumping the version. If there is no matching section, recent commit messages are shown instead. After an update installs, a one-time **What's New** popup shows the new notes.
 - **Blender requirement:** if the update's `bl_info['blender']` is newer than the running Blender, there is no popup. The panel says which Blender version is required and disables installing.
-- **Turning the popup off:** Preferences › Add-ons › Smash Ultimate Blender Tools › Plugin Updates › *Show Update Popup*. A skipped version can be cleared there too.
+- **Turning the popup off:** Preferences › Add-ons › Smash Ultimate Blender Deluxe › Plugin Updates › *Show Update Popup*. A skipped version can be cleared there too.
 
-Older installs still check CrusherD2's `animation-workflow` branch. Once the first release with update channels is available, install the Stable ZIP once to switch to this repository.
+If you are migrating from an earlier **Smash Ultimate Blender Tools** install (`CrusherD2/smash-ultimate-blender` or `joobert/smash-ultimate-blender`), disable and remove the old add-on, restart Blender, and install the **Smash Ultimate Blender Deluxe** ZIP once to switch to `joobert/smash-ultimate-blender-dx`. Existing user config, presets, and `ParamLabels.csv` are preserved automatically.
 
-Smash Viewport binaries ship in that zip. After an update that changes them, quit Blender completely once so the new `.dll` / `.so` / `.dylib` can load.
+Smash Viewport and Live Swing Physics binaries ship in that zip. After an update that changes them, quit Blender completely once so the new `.dll` / `.so` / `.dylib` can load.
 
 ### Manual update
 
@@ -491,7 +495,7 @@ Disable the addon, restart Blender, then Remove.
 
 1. Export issues: run **Export Doctor** in the Ultimate tab, then consult [wiki: export issues](https://github.com/ssbucarlos/smash-ultimate-blender/wiki/Read-this-if-you-have-export-issues.-Or-want-to-avoid-Export-Issues)
 2. [Known issues](https://github.com/ssbucarlos/smash-ultimate-blender/wiki/Known-Blender-Issues)
-3. Fork-specific bugs: [joobert/smash-ultimate-blender issues](https://github.com/joobert/smash-ultimate-blender/issues)
+3. Bug reports & feature requests: [joobert/smash-ultimate-blender-dx issues](https://github.com/joobert/smash-ultimate-blender-dx/issues)
 
 ## Running the tests
 
@@ -505,9 +509,11 @@ test files). Tests that need assets you don't have print a SKIP line and pass.
 - Ultimate Tex — https://github.com/ScanMountGoat/ultimate_tex
 - Switch Toolbox — https://github.com/KillzXGaming/Switch-Toolbox
 
-## Special thanks
+## Credits & Special Thanks
 
-- SMG for [ssbh_data_py](https://github.com/ScanMountGoat/ssbh_data_py), SSBH Editor / `ssbh_wgpu`, and CrossMod shader reference
-- [ssbucarlos/smash-ultimate-blender](https://github.com/ssbucarlos/smash-ultimate-blender) for the original addon
-- The Rokoko plugin for UI patterns used in the exo panels
-- Expy Kit, which the Retargeting tab embeds
+- **Carlos Aguilar** ([ssbucarlos/smash-ultimate-blender](https://github.com/ssbucarlos/smash-ultimate-blender)) — original Smash Ultimate Blender add-on, core SSBH import/export pipeline, and wiki
+- **ScanMountGoat (SMG)** — [ssbh_data_py](https://github.com/ScanMountGoat/ssbh_data_py), [SSBH Editor](https://github.com/ScanMountGoat/ssbh_editor) / `ssbh_wgpu`, [Ultimate Tex](https://github.com/ScanMountGoat/ultimate_tex), SSBH Studio (live swing physics & upscaler references), and CrossMod shader reference
+- **CrusherD2** ([CrusherD2/smash-ultimate-blender](https://github.com/CrusherD2/smash-ultimate-blender)) — Animation Workflow foundation, Smash Viewport, Animation Rig, Retargeting workflow, and ongoing contributions to Smash Ultimate Blender Deluxe
+- **Directal** ([DirectalArrowYT/DirectWorkflow](https://github.com/DirectalArrowYT/DirectWorkflow)) — workflow ideas and features ported from the DirectWorkflow fork
+- **Carlos Eduardo Barreto** ([Expy Kit](https://github.com/carlosedubarreto/ExPy-Kit)) — retargeting engine embedded in the Retargeting tab
+- **Rokoko** — UI patterns used as reference for the Magic Exo Skel Maker panels

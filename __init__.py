@@ -1,15 +1,15 @@
 bl_info = {
-    'name': 'Smash Ultimate Blender Tools',
+    'name': 'Smash Ultimate Blender Deluxe',
     'author': 'Carlos Aguilar, ScanMountGoat (SMG), CrusherD2, joobert',
     'category': 'Object',
     'location': 'View 3D > Tool Shelf > Ultimate',
-    'description': 'A collection of tools for importing models and animations to smash ultimate.',
-    'version': (4, 8, 0),
+    'description': 'Super Smash Bros. Ultimate model, animation, lighting, swing physics, retargeting, and Smash Viewport suite for Blender.',
+    'version': (0, 9, 0),
     'blender': (4, 4, 0),
     'warning': 'TO REMOVE: First "Disable" the plugin, then restart blender, then you can hit "Remove" to uninstall',
-    'doc_url': 'https://github.com/ssbucarlos/smash-ultimate-blender/wiki',
-    'tracker_url': 'https://github.com/ssbucarlos/smash-ultimate-blender/issues',
-    'special thanks': 'SMG for making SSBH_DATA_PY, which none of this would be possible without. and also the rokoko plugin for being the reference used to make the exo_skel UI'
+    'doc_url': 'https://github.com/joobert/smash-ultimate-blender-dx#readme',
+    'tracker_url': 'https://github.com/joobert/smash-ultimate-blender-dx/issues',
+    'special thanks': 'Carlos Aguilar (ssbucarlos/smash-ultimate-blender), ScanMountGoat (SMG) for ssbh_data_py / SSBH Editor / ssbh_wgpu / SSBH Studio, CrusherD2 (Animation Workflow & Smash Viewport), Directal (DirectalArrowYT/DirectWorkflow), Carlos Eduardo Barreto (Expy Kit), and the Rokoko plugin for exo_skel UI patterns'
 }
 
 def check_unsupported_blender_versions():
@@ -74,7 +74,7 @@ def register():
 
 def _register_impl():
     import bpy
-    print('Loading Smash Ultimate Blender Tools...')
+    print('Loading Smash Ultimate Blender Deluxe...')
 
     check_unsupported_blender_versions()
 
@@ -168,7 +168,7 @@ def _register_impl():
     from .source.extras import panel_presets
     _register_step(panel_presets.register, panel_presets.unregister)
 
-    print('Loaded Smash Ultimate Blender Tools!')
+    print('Loaded Smash Ultimate Blender Deluxe!')
 
 def unregister():
     if _registration_steps:
@@ -182,7 +182,7 @@ def unregister():
 
 def _unregister_legacy():
     import bpy
-    print('Unloading Smash Ultimate Blender Tools...')
+    print('Unloading Smash Ultimate Blender Deluxe...')
 
     from .source.extras import set_linear_vertex_color
     from .source import new_classes_to_register
@@ -249,7 +249,7 @@ def _unregister_legacy():
     from .source import addon_preferences
     addon_preferences.unregister()
 
-    print('Unloaded Smash Ultimate Blender Tools!')
+    print('Unloaded Smash Ultimate Blender Deluxe!')
             
 if __name__ == '__main__':
     register()

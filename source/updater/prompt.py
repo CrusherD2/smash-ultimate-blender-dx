@@ -191,7 +191,7 @@ class SUB_OP_update_prompt(Operator):
         remote = format_version(version_check.REMOTE_ADDON_VERSION)
         channel = version_check.UPDATE_CHANNEL
         return context.window_manager.invoke_props_dialog(
-            self, width=520, title=f"Smash Ultimate Blender Tools ({channel})  v{local} → v{remote}")
+            self, width=520, title=f"Smash Ultimate Blender Deluxe ({channel})  v{local} → v{remote}")
 
     def draw(self, context):
         from .ui import draw_notes
@@ -299,7 +299,7 @@ class SUB_OP_whats_new(Operator):
             ]
         installed = format_version(version_check.get_local_addon_version())
         return context.window_manager.invoke_props_dialog(
-            self, width=520, title=f"What's new in Smash Ultimate Blender Tools v{installed}")
+            self, width=520, title=f"What's new in Smash Ultimate Blender Deluxe v{installed}")
 
     def draw(self, context):
         from .ui import draw_notes

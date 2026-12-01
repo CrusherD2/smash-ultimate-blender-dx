@@ -252,7 +252,7 @@ def _download_official(dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     request = urllib.request.Request(
         DOWNLOAD_URL,
-        headers={"User-Agent": "SmashUltimateBlenderTools"},
+        headers={"User-Agent": "SmashUltimateBlenderDeluxe"},
     )
     with urllib.request.urlopen(request, timeout=30) as response:
         data = response.read()

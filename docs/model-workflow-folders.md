@@ -1,6 +1,6 @@
 # Model workflow folders
 
-In Blender Preferences, expand Smash Ultimate Blender Tools and find **Model Workflow Folders**.
+In Blender Preferences, expand Smash Ultimate Blender Deluxe and find **Model Workflow Folders**.
 
 - **Default Vanilla .nusktb Folder** sets the initial folder for the vanilla skeleton selector when no reference is selected. An existing selected reference takes priority.
 - **Default Model Export Folder** sets the fallback destination for the model export browser.

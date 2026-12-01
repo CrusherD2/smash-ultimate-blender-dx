@@ -2,7 +2,7 @@
 
 ## What Was Done
 
-I've successfully integrated the expy_kit retargeting plugin into your Smash Ultimate Blender Tools addon. The integration is **1:1 with the original plugin**, with the only modification being that all panels and features **only appear when in POSE mode**.
+I've successfully integrated the expy_kit retargeting plugin into your Smash Ultimate Blender Deluxe addon. The integration is **1:1 with the original plugin**, with the only modification being that all panels and features **only appear when in POSE mode**.
 
 ## Changes Made
 
@@ -112,7 +112,7 @@ This ensures:
 ## File Organization
 
 ```
-smash-ultimate-blender-animation-workflow/
+smash-ultimate-blender-dx/
 │
 ├── __init__.py                          [MODIFIED - Added retargeting registration]
 │
@@ -253,8 +253,8 @@ Three documentation files created:
 ## Credits
 
 - **Expy Kit** by Carlos Eduardo Barreto
-- **Integration** completed for Smash Ultimate Blender Tools
-- **Original Plugin** by Carlos Aguilar & SMG
+- **Integration** completed for Smash Ultimate Blender Deluxe (CrusherD2 & joobert)
+- **Original Plugin** by Carlos Aguilar & ScanMountGoat (SMG)
 
 ---
 

@@ -105,18 +105,18 @@ After enabling the plugin:
 
 On plugin enable, you should see:
 ```
-Loading Smash Ultimate Blender Tools...
+Loading Smash Ultimate Blender Deluxe...
   Registering Retargeting module (expy_kit integration)...
   Retargeting module registered successfully!
-Loaded Smash Ultimate Blender Tools!
+Loaded Smash Ultimate Blender Deluxe!
 ```
 
 On plugin disable:
 ```
-Unloading Smash Ultimate Blender Tools...
+Unloading Smash Ultimate Blender Deluxe...
   Unregistering Retargeting module...
   Retargeting module unregistered successfully!
-Unloaded Smash Ultimate Blender Tools!
+Unloaded Smash Ultimate Blender Deluxe!
 ```
 
 ## Common Issues & Solutions

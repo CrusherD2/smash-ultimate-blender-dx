@@ -65,7 +65,7 @@ class FakeResponse:
 class FakeRequests:
     @staticmethod
     def get(url, **_kwargs):
-        assert '/joobert/smash-ultimate-blender/' in url, url
+        assert '/joobert/smash-ultimate-blender-dx/' in url, url
         requests_seen.append(url)
         for branch, sha in HEADS.items():
             if url.endswith('/commits/' + branch):
@@ -191,7 +191,8 @@ stored_sha[0] = 'installedsha'
 # An explicit Stable selection can replace a Dev install, including a lower version.
 prefs.update_channel = 'main'
 with patch.object(vc, 'installed_update_channel', return_value=vc.DEV_CHANNEL):
-    remote((LOCAL[0] - 1, 0, 0))
+    older = (LOCAL[0] - 1, 0, 0) if LOCAL[0] > 0 else (0, max(LOCAL[1] - 1, 0), 0)
+    remote(older)
     vc.check_for_newer_version()
     assert vc.RETURNING_TO_STABLE and vc.update_is_available() and vc.LOCAL_VERSION_AHEAD
     assert prompt.should_prompt_for_update()
@@ -238,10 +239,10 @@ with tempfile.TemporaryDirectory() as folder:
 assert prompt.whats_new_sections() == []
 assert prompt.load_state()['last_seen_version'] == '.'.join(map(str, LOCAL))
 state = prompt.load_state()
-state['last_seen_version'] = '4.6.0'
+state['last_seen_version'] = '0.0.1'
 prompt.save_state(state)
 local_sections = vc.get_local_changelog_sections()
-expected = [s.version for s in local_sections if (4, 6, 0) < s.version <= LOCAL]
+expected = [s.version for s in local_sections if (0, 0, 1) < s.version <= LOCAL]
 assert [s.version for s in prompt.whats_new_sections()] == expected and expected
 assert prompt.whats_new_sections() == [], 'What\'s New shows only once'
 
