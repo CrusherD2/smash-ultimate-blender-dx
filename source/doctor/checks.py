@@ -1255,6 +1255,79 @@ def check_action_slots(scene):
 
 
 @check(
+    'camera_framing',
+    'Camera framing settings',
+    'Smash Ultimate cameras are 16:9 perspective cameras without lens shift.',
+    scopes=(SCOPE_ANIM,),
+)
+def check_camera_framing(scene):
+    camera = scene.camera
+    if camera is None:
+        return []
+    results = []
+    cam_data = camera.data
+    editable = cam_data.is_editable
+
+    if cam_data.type != 'PERSP':
+        results.append(DoctorResult(
+            check_id='camera_framing',
+            severity=WARNING,
+            blocking=False,
+            message=f'Camera "{camera.name}" uses {cam_data.type.title()} projection, not Perspective.',
+            detail='Smash Ultimate camera animations only support perspective FieldOfView tracks. '
+                   'Non-perspective cameras will not match in-game framing.'
+                   + ('' if editable else ' Make the camera data local before changing its projection.'),
+            target_type=TARGET_OBJECT,
+            target_name=camera.name,
+            fix_id='set_camera_perspective' if editable else '',
+            fix_label='Set to Perspective' if editable else '',
+            fix_is_safe=False,
+            payload={'object': camera.name},
+        ))
+
+    render = scene.scene.render
+    if render.resolution_y > 0 and render.pixel_aspect_y > 0:
+        aspect = (render.resolution_x * render.pixel_aspect_x) / (render.resolution_y * render.pixel_aspect_y)
+        if abs(aspect - (16.0 / 9.0)) > 0.01:
+            results.append(DoctorResult(
+                check_id='camera_framing',
+                severity=WARNING,
+                blocking=False,
+                message=f'Scene render aspect ratio is {render.resolution_x}x{render.resolution_y} '
+                        f'({aspect:.2f}:1), not 16:9.',
+                detail='Smash Ultimate renders in 16:9. A different render aspect ratio changes horizontal '
+                       'framing in Blender and affects the exported vertical FOV when sensor fit is Auto '
+                       'or Horizontal.',
+                target_type=TARGET_OBJECT,
+                target_name=camera.name,
+                fix_id='set_scene_aspect_16_9',
+                fix_label='Set render resolution to 1920x1080 (16:9)',
+                fix_is_safe=False,
+                payload={'object': camera.name},
+            ))
+
+    if abs(cam_data.shift_x) > 1e-5 or abs(cam_data.shift_y) > 1e-5:
+        results.append(DoctorResult(
+            check_id='camera_framing',
+            severity=WARNING,
+            blocking=False,
+            message=f'Camera "{camera.name}" has a non-zero lens shift '
+                    f'({cam_data.shift_x:g}, {cam_data.shift_y:g}).',
+            detail='Smash Ultimate .nuanmb camera animations do not store lens shift, so shifted framing '
+                   'will not match in game.'
+                   + ('' if editable else ' Make the camera data local before resetting shift.'),
+            target_type=TARGET_OBJECT,
+            target_name=camera.name,
+            fix_id='reset_camera_shift' if editable else '',
+            fix_label='Reset lens shift to 0' if editable else '',
+            fix_is_safe=False,
+            payload={'object': camera.name},
+        ))
+
+    return results
+
+
+@check(
     'camera_node_names',
     'Camera node names',
     'Camera anims are written with fixed node names that the scene should match.',
@@ -1881,6 +1954,39 @@ def fix_sync_data_layers(context, result):
     if reasons:
         return False, f'Still out of sync: {"; ".join(reasons)}'
     return True, f'Synced the data layers of "{obj.name}".'
+
+
+@fixer('set_camera_perspective')
+def fix_camera_perspective(context, result):
+    camera = _object_from(result)
+    if camera.type != 'CAMERA':
+        return False, 'That object is no longer a camera.'
+    if not camera.data.is_editable:
+        return False, 'Make the camera data local before changing its projection.'
+    camera.data.type = 'PERSP'
+    return True, f'Set camera "{camera.name}" projection to Perspective.'
+
+
+@fixer('set_scene_aspect_16_9')
+def fix_scene_aspect_16_9(context, result):
+    render = context.scene.render
+    render.resolution_x = 1920
+    render.resolution_y = 1080
+    render.pixel_aspect_x = 1.0
+    render.pixel_aspect_y = 1.0
+    return True, 'Set scene render resolution to 1920x1080 (16:9).'
+
+
+@fixer('reset_camera_shift')
+def fix_reset_camera_shift(context, result):
+    camera = _object_from(result)
+    if camera.type != 'CAMERA':
+        return False, 'That object is no longer a camera.'
+    if not camera.data.is_editable:
+        return False, 'Make the camera data local before resetting shift.'
+    camera.data.shift_x = 0.0
+    camera.data.shift_y = 0.0
+    return True, f'Reset lens shift on camera "{camera.name}" to (0, 0).'
 
 
 @fixer('rename_camera_object')
