@@ -74,12 +74,12 @@ if os.environ.get('SUB_RIG_PROFILE_RUN')=='1':
                 print('RIG_PROFILE_STAGE',name,round(elapsed,4),flush=True)
         setattr(module,name,call)
     for module_name,names in (
-        ('create_animation_rig',('_apply_shapes','clean_redundant_keys_on_id')),
-        ('finger_sliders',('build_finger_sliders',)),
-        ('component_matching',('match_animation',)),
-        ('eye_rig',('add_eye_look_control_bone',)),
+        ('source.rig.create_animation_rig',('_apply_shapes','clean_redundant_keys_on_id')),
+        ('source.rig.finger_sliders',('build_finger_sliders',)),
+        ('source.rig.components.component_matching',('match_animation',)),
+        ('source.rig.facial.eye_rig',('add_eye_look_control_bone',)),
     ):
-        module=importlib.import_module(MODULE+'.source.core.feature_registration.'+module_name)
+        module=importlib.import_module(MODULE+'.'+module_name)
         for name in names: timed(module,name)
     profile=cProfile.Profile();profile.enable();start=time.perf_counter()
     result=bpy.ops.sub.create_animation_rig(setup_ik=True,setup_eye_look=True,setup_finger_sliders=True,setup_custom_components=False)

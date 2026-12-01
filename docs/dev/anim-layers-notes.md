@@ -38,19 +38,6 @@ Companion visibility tracks are therefore always Replace, with influence snapped
 - **Strip offset preserved.** `set_layer_action` keeps AL's convention that strip start equals action start plus layer offset. Without it, exports shifted by one frame.
 - **Raw-animation export** (`export_raw_animation_for_object`) still reads the assigned action. It is out of scope for this change.
 
-## Pre-existing test failures (not caused by this change)
-
-These fail identically on the original commit `8813339`, with the same benchmark `.blend` present. They need native-IK support that isn't built here:
-
-- `test_ik_correction_channel_blender.py`
-- `test_ik_diag_blender.py`
-- `test_ik_match_fast_blender.py`
-- `test_ik_single_chain_fast_blender.py`
-- `test_native_ik_backend_blender.py`
-- `test_native_ik_residual_blender.py`
-- `test_native_ik_residual_matrix_blender.py`
-- `test_native_ik_search_blender.py`
-
 ## Companion data layers (group 4)
 
 - **Where the uid lives, and why that isn't enough.** The uid is stored on the AL layer item and in the track name (`SUB[uid] name`), because NLA tracks can't hold ID properties. AL's move up/down rebuilds `Anim_Layers` items and drops custom properties, so companions are re-matched by stored uid, then by layer name, then by order.

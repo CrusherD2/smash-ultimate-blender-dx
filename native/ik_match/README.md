@@ -12,8 +12,7 @@ The capture itself is normally not an evaluation: `Factory.capture` composes
 the placed bases with Blender's own `convert_local_to_pose`, which reproduces
 the IK-muted evaluation bit for bit, and declines (falling back to evaluating)
 for transformed objects, live constraints and unmodelled inheritance.
-`SUB_IK_CAPTURE_VERIFY=1` evaluates anyway and counts mismatches; see
-`tests/rig/test_native_ik_capture_blender.py`.
+`SUB_IK_CAPTURE_VERIFY=1` evaluates anyway and counts mismatches.
 
 The Windows x64 library is bundled at `native/bin/sub_ik_match_native.dll`.
 It is enabled by default where it is supported, on the corpus evidence in
@@ -82,22 +81,18 @@ cargo test --offline --locked --manifest-path native/ik_match/Cargo.toml --relea
 cargo build --offline --locked --manifest-path native/ik_match/Cargo.toml --release
 ```
 
-## Reproduce validation and benchmarks
+## Reproduce validation
 
 ```powershell
 $env:PYTHONIOENCODING='utf-8'
-python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/rig/test_native_ik_backend_blender.py
+python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/rig/test_native_default_blender.py
 $env:SUB_NATIVE_CASES='10000'
 python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/rig/test_native_ik_synthetic_blender.py
-$env:SUB_MATCH_RUNS='3'
-python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/benchmarks/benchmark_native_ik_match_blender.py
+python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/rig/test_native_ik_singular_blender.py
+python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/rig/test_component_native_blender.py
 ```
 
-The synthetic suite creates its own rig. The real-rig tests need the local
-Sceptile fixtures under `.tests/benchmarks/ik_apply/out/`; the benchmark accepts
-`SUB_BASELINE_BLEND`. Paired runs compare the saved pre-native source when
-available, otherwise the current source with the accelerator disabled. They
-record whole-rig pose and key fingerprints, compiler-input/DLL hashes and timing.
+The synthetic, singular, and component suites create their own rigs/cases.
 
 `SUB_NATIVE_IK=0` explicitly disables the native backend everywhere, and the
 **Use Native IK Accelerator** add-on preference offers the same off switch without
@@ -109,29 +104,11 @@ One thread is the default: measured whole-operation times were faster than with
 four threads because each live batch contains at most four very small solves.
 The larger detached CLI batches still benefit from four threads.
 
-The benchmark explicitly selects experimental mode and checks final results
-against Blender on the fixture. Set `SUB_NATIVE_BENCH_MODE=1` to measure verification
-overhead, or `SUB_NATIVE_BENCH_MODE=0` to compare the unchanged default path.
-The singular regression suite records native mismatches and asserts that the
-verified scheduler returns exact Blender matrices:
-
-```powershell
-python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/rig/test_native_ik_singular_blender.py
-```
-
-The unrestricted kernel diagnostic is separate:
-
-```powershell
-$env:SUB_NATIVE_FULL_SEARCH='1'
-python tests/run_blender_test.py --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' tests/rig/test_native_ik_probe_blender.py
-```
-
-It exports all candidate problems and records kernel timings under
-`.tests/benchmarks/native_ik/`. The CLI accepts
-`input.json output.json [threads] [runs]`, warming its pool before timed batches.
-Its timings exclude process startup, parsing, export and serialization; they
-must not be presented as complete matching or import times. `SUB_NATIVE_STRICT=0`
-is available only for diagnostic runs that record mismatches without failing.
+The standalone CLI accepts `input.json output.json [threads] [runs]`, warming
+its pool before timed batches. Its timings exclude process startup, parsing,
+export and serialization; they must not be presented as complete matching or
+import times. `SUB_NATIVE_STRICT=0` is available only for diagnostic runs that
+record mismatches without failing.
 
 ## Provenance and licenses
 

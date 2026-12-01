@@ -1,9 +1,7 @@
 """Compare any two IK match implementations under the project's acceptance gate.
 
-Generalised from tests/test_native_ik_residual_matrix_blender.py, which compared
-exactly two hard-coded backends. The residual and pose comparisons are unchanged;
-what is new is that the implementation under test is selected by name, and that
-the verdict carries a tolerance instead of demanding no frame ever fit worse.
+Measures per-frame FK-vs-IK limb residuals and pose deltas across named variants
+and rig scenarios with configurable relative/pose/absolute tolerances.
 """
 import importlib, json, os, statistics, time
 from pathlib import Path
@@ -92,7 +90,7 @@ def residuals(reference, solved, names):
 
 
 def configure(obj, scenario):
-    """Reproduce the rig configurations from test_ik_match_fast_blender.py."""
+    """Apply standard rig test scenarios (object_scale, parent_scale, stretch, etc.)."""
     scene = bpy.context.scene
     jobs = list(ik.chains(obj))
     if scenario == 'object_scale':

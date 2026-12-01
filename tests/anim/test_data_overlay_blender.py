@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 fixture = Path(__file__).resolve().parents[1] / 'core' / 'test_addon_registration_blender.py'
 exec(compile(fixture.read_text(encoding='utf-8').split('addon_utils.disable(MODULE')[0], str(fixture), 'exec'))
-sys.path.insert(0, str(fixture.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'helpers'))
 import anim_layers_fixture as F
 
 export = importlib.import_module(MODULE + '.source.anim.export_anim')

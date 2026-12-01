@@ -22,6 +22,9 @@ for variable, leaf in (('BLENDER_USER_SCRIPTS', 'scripts'), ('BLENDER_USER_CONFI
 assert Path(bpy.utils.user_resource('SCRIPTS')).is_relative_to(profile.name)
 
 ROOT = next(p for p in Path(__file__).resolve().parents if (p / '__init__.py').is_file())
+_helpers_dir = str(ROOT / 'tests' / 'helpers')
+if _helpers_dir not in sys.path:
+    sys.path.insert(0, _helpers_dir)
 MODULE = 'sub_registration_test'
 spec = importlib.util.spec_from_file_location(MODULE, ROOT / '__init__.py',
                                              submodule_search_locations=[str(ROOT)])

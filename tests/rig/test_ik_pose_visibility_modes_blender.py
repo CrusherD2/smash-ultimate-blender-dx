@@ -15,7 +15,9 @@ assert modern.hide and modern.bone.hide
 compat.set_pose_bone_hidden(modern, False)
 assert not modern.hide and modern.bone.hide
 
-assert hasattr(arm.pose.bones['FootR'], 'hide'), 'This regression targets Blender 5 PoseBone visibility'
+if not hasattr(arm.pose.bones['FootR'], 'hide'):
+    print('SKIP: Blender 5 PoseBone.hide regression requires Blender 5.0+')
+    raise SystemExit(0)
 # Simulate a saved rig affected by the previous incorrect Bone.hide implementation.
 data['sub_ik_pose_visibility_migrated'] = False
 for name in affected:

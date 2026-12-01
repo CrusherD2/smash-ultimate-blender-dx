@@ -875,7 +875,13 @@ def _move_curve(action, curve, path, taken):
     if bag is action:
         moved = action.fcurves.new(path, index=index, action_group=owner)
     else:
-        moved = bag.fcurves.new(path, index=index, group_name=owner)
+        try:
+            moved = bag.fcurves.new(path, index=index, group_name=owner)
+        except TypeError:
+            moved = bag.fcurves.new(path, index=index)
+            if owner:
+                group = bag.groups.get(owner) or bag.groups.new(owner)
+                moved.group = group
     points = curve.keyframe_points
     moved.keyframe_points.add(len(points))
     for field, width, kind in _KEY_FIELDS:

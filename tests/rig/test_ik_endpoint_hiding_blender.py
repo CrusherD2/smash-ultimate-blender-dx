@@ -65,7 +65,7 @@ for module_name, class_name in (
         ('create_ik_arms', 'SUB_OP_create_arm_ik_operator'),
         ('create_ik_legs', 'SUB_OP_create_foot_ik_operator'),
         ('create_ik_armsandlegs', 'SUB_OP_create_ik_bones_operator')):
-    module = importlib.import_module(MODULE + '.source.core.feature_registration.' + module_name)
+    module = importlib.import_module(MODULE + '.source.rig.ik.' + module_name)
     layout = Layout()
     getattr(module, class_name).draw(SimpleNamespace(layout=layout), bpy.context)
     assert [name for name, _ in layout.properties] == ['match_position', 'hide_affected_bones']
