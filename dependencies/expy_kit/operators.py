@@ -2869,42 +2869,10 @@ class BakeConstrainedActions(bpy.types.Operator):
                 first_baked = pairs[0][1] if pairs else None
 
                 if self.copy_visibility_fcurves:
-                    if hasattr(action_armature.data, 'sub_anim_properties') and hasattr(bake_armature.data, 'sub_anim_properties'):
-                        sync_vis_and_mat_tracks(action_armature.data, bake_armature.data)
-
-                    target_armature_name = bake_armature.name
-                    source_armature_name = action_armature.name
-
-                    for sap_action in bpy.data.actions:
-                        if "SAP Data" not in sap_action.name:
-                            continue
-                        source_prefix_with_space = f"{source_armature_name} "
-                        if not sap_action.name.startswith(source_prefix_with_space):
-                            continue
-                        suffix = sap_action.name[len(source_prefix_with_space):]
-                        sap_action.name = f"{target_armature_name} {suffix}"
-
-                    try:
-                        dup_pattern = re.compile(rf"^{re.escape(target_armature_name)}(?:\s+\.\d+)+\s+(?P<rest>.+)$")
-                    except Exception:
-                        dup_pattern = None
-                    if dup_pattern is not None:
-                        for sap_action in bpy.data.actions:
-                            if "SAP Data" not in sap_action.name:
-                                continue
-                            match = dup_pattern.match(sap_action.name)
-                            if not match:
-                                continue
-                            sap_action.name = f"{target_armature_name} {match.group('rest')}"
-
-                    for _old_action, baked_action in reversed(pairs):
-                        sap_data_action_name = f"{target_armature_name} {baked_action.name} SAP Data"
-                        sap_data_action = bpy.data.actions.get(sap_data_action_name)
-                        if sap_data_action:
-                            if not bake_armature.data.animation_data:
-                                bake_armature.data.animation_data_create()
-                            bake_armature.data.animation_data.action = sap_data_action
-                            break
+                    from ...source.anim.retargeting.sap_transfer import move_sap_actions
+                    moved = move_sap_actions(action_armature, bake_armature)
+                    if not moved:
+                        self.report({'WARNING'}, "No source SAP actions found to transfer")
 
                 clear_baked_pose_and_object_constraints(
                     bake_armature,

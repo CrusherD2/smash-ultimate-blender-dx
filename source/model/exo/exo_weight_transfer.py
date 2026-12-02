@@ -2,10 +2,12 @@ import bpy
 from bpy.types import Operator
 from bpy.props import BoolProperty, FloatProperty
 
+from .weight_snapshot import snapshot_weights
+
 class SUB_OP_transfer_exo_weights(Operator):
     bl_idname = "sub.transfer_exo_weights"
     bl_label = "Transfer Exo Weights"
-    bl_description = "Transfer weights from Exo helper bones to their controlling Smash bones. IMPORTANT: Select all meshes AND the armature before using."
+    bl_description = "Transfer weights from Exo helper bones to their controlling Smash bones. Automatically processes meshes parented to the active armature."
     bl_options = {'REGISTER', 'UNDO'}
     
     delete_original_groups: BoolProperty(
@@ -30,11 +32,11 @@ class SUB_OP_transfer_exo_weights(Operator):
     
     @classmethod
     def poll(cls, context):
-        # Ensure we have an armature with helper bone data and selected meshes
+        # Require the cleanup step on this armature, not a mesh selection.
         return (context.active_object and 
                 context.active_object.type == 'ARMATURE' and 
                 hasattr(context.active_object.data, "sub_helper_bone_data") and
-                any(obj.type == 'MESH' and obj.select_get() for obj in context.selected_objects))
+                context.active_object.data.get('sub_unexo_step', 0) >= 1)
     
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self)
@@ -48,6 +50,10 @@ class SUB_OP_transfer_exo_weights(Operator):
     
     def execute(self, context):
         armature = context.active_object
+        if not self.poll(context):
+            return {'CANCELLED'}
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
         helper_bone_data = armature.data.sub_helper_bone_data
         
         # Get exo bone mapping from helper bone data
@@ -59,20 +65,33 @@ class SUB_OP_transfer_exo_weights(Operator):
             if "H_Exo_" in constraint.target_bone_name:
                 exo_bone_mapping[constraint.target_bone_name] = constraint.source_bone_name
         
-        # Process selected meshes
+        # Process parented meshes without changing the selection.
         processed_meshes = 0
         transferred_groups = 0
         
-        for obj in context.selected_objects:
-            if obj.type != 'MESH' or not obj.parent or obj.parent.type != 'ARMATURE':
+        for obj in sorted(armature.children_recursive, key=lambda obj: obj.name):
+            if obj.type != 'MESH':
                 continue
+            parent = obj.parent
+            while parent and parent.type != 'ARMATURE':
+                parent = parent.parent
+            if parent != armature:
+                continue
+            if obj.data.users > 1 and any(name in obj.vertex_groups for name in exo_bone_mapping):
+                obj.data = obj.data.copy()
                 
             processed_meshes += 1
             
+            source_weights = snapshot_weights(obj, (
+                name for name, target in exo_bone_mapping.items()
+                if target in armature.data.bones and "H_Exo_" not in target))
+
             # Get vertex groups
             for exo_bone_name, controlling_bone_name in exo_bone_mapping.items():
                 # Skip if exo bone has no vertex group
-                if exo_bone_name not in obj.vertex_groups:
+                if (exo_bone_name not in obj.vertex_groups or
+                        controlling_bone_name not in armature.data.bones or
+                        "H_Exo_" in controlling_bone_name):
                     continue
                     
                 # Create controlling bone group if it doesn't exist
@@ -84,34 +103,17 @@ class SUB_OP_transfer_exo_weights(Operator):
                 
                 # Get exo bone vertex group
                 exo_group = obj.vertex_groups[exo_bone_name]
-                exo_group_index = exo_group.index
-                
-                # Transfer weights
-                for v in obj.data.vertices:
-                    # Find weight in exo group
-                    exo_weight = 0
-                    for g in v.groups:
-                        if g.group == exo_group_index:
-                            exo_weight = g.weight
-                            break
-                    
-                    if exo_weight > 0:
-                        if self.mix_mode:
-                            # Mix weights - first get existing weight if any
-                            try:
-                                existing_weight = controlling_group.weight(v.index)
-                            except:
-                                existing_weight = 0
-                                
-                            # Calculate mixed weight
-                            mixed_weight = existing_weight * (1 - self.mix_factor) + exo_weight * self.mix_factor
-                            
-                            # Set mixed weight
-                            controlling_group.add([v.index], mixed_weight, 'REPLACE')
-                        else:
-                            # Direct replacement mode
-                            controlling_group.add([v.index], exo_weight, 'REPLACE')
-                
+                for vertex_index, exo_weight in source_weights[exo_bone_name]:
+                    if self.mix_mode:
+                        try:
+                            existing_weight = controlling_group.weight(vertex_index)
+                        except RuntimeError:
+                            existing_weight = 0
+                        mixed_weight = existing_weight * (1 - self.mix_factor) + exo_weight * self.mix_factor
+                        controlling_group.add([vertex_index], mixed_weight, 'REPLACE')
+                    else:
+                        controlling_group.add([vertex_index], exo_weight, 'REPLACE')
+
                 transferred_groups += 1
                 
                 # Delete exo bone group if requested
@@ -120,12 +122,13 @@ class SUB_OP_transfer_exo_weights(Operator):
         
         # Report results
         if processed_meshes == 0:
-            self.report({'WARNING'}, "No valid meshes selected with vertex groups")
+            self.report({'WARNING'}, "No meshes parented to the active armature")
             return {'CANCELLED'}
         elif transferred_groups == 0:
             self.report({'WARNING'}, "No Exo bone weights found to transfer")
             return {'CANCELLED'}
         else:
+            armature.data['sub_unexo_step'] = 2
             self.report({'INFO'}, f"Transferred weights from {transferred_groups} Exo bone groups across {processed_meshes} meshes")
             return {'FINISHED'}
 

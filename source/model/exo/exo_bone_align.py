@@ -22,7 +22,7 @@ def unregister_filtered_bones():
 class SUB_OP_align_exo_bones(Operator):
     bl_idname = "sub.align_exo_bones"
     bl_label = "Align Exo Bones"
-    bl_description = "Align Smash bones to their corresponding Exo bones. IMPORTANT: You must be in EDIT MODE to use this function."
+    bl_description = "Align Smash bones to their corresponding Exo bones. Enters Edit Mode automatically after the weight-transfer step."
     bl_options = {'REGISTER', 'UNDO'}
     
     finger_chains_as_units: BoolProperty(
@@ -45,11 +45,10 @@ class SUB_OP_align_exo_bones(Operator):
     
     @classmethod
     def poll(cls, context):
-        # Ensure we're in edit mode with an armature that has helper bone data
-        return (context.mode == 'EDIT_ARMATURE' and 
-                context.active_object and 
+        return (context.active_object and
                 context.active_object.type == 'ARMATURE' and 
-                hasattr(context.active_object.data, "sub_helper_bone_data"))
+                hasattr(context.active_object.data, "sub_helper_bone_data") and
+                context.active_object.data.get("sub_unexo_step", 0) >= 2)
     
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self)
@@ -64,6 +63,8 @@ class SUB_OP_align_exo_bones(Operator):
         armature = context.active_object
         helper_bone_data = armature.data.sub_helper_bone_data
         
+        if not self.poll(context):
+            return {'CANCELLED'}
         # Must be in edit mode
         if context.mode != 'EDIT_ARMATURE':
             bpy.ops.object.mode_set(mode='EDIT')
@@ -78,6 +79,11 @@ class SUB_OP_align_exo_bones(Operator):
                 exo_bone_mapping[constraint.target_bone_name] = constraint.source_bone_name
         
         
+        children_by_parent = {}
+        for bone in armature.data.edit_bones:
+            if bone.parent:
+                children_by_parent.setdefault(bone.parent.name, []).append(bone)
+
         # Store original bone rolls if maintaining roll
         original_rolls = {}
         if self.maintain_roll:
@@ -209,7 +215,7 @@ class SUB_OP_align_exo_bones(Operator):
                 else:
                     # For finger bones in exo mapping (pos=1,2,3), use the proper alignment logic
                     # Find the children of the Exo bone
-                    exo_children = [b for b in armature.data.edit_bones if b.parent == exo_bone]
+                    exo_children = children_by_parent.get(exo_bone.name, ())
                     
                     if exo_children:
                         # Has children - Set the head to match the Exo bone's head
@@ -289,7 +295,7 @@ class SUB_OP_align_exo_bones(Operator):
                     
                     # Make sure we mark any children that might be from the Exo bone
                     # to avoid them being handled in the default case
-                    exo_children = [b for b in armature.data.edit_bones if b.parent == exo_bone]
+                    exo_children = children_by_parent.get(exo_bone.name, ())
                     for child in exo_children:
                         processed_bones.add(child.name)
                 
@@ -318,7 +324,7 @@ class SUB_OP_align_exo_bones(Operator):
                     processed_bones.add(smash_bone_name)
                     
                     # Make all children of the Head bone follow it with the same offset
-                    head_children = [bone for bone in armature.data.edit_bones if bone.parent and bone.parent.name == smash_bone_name]
+                    head_children = children_by_parent.get(smash_bone_name, ())
                     for child_bone in head_children:
                         child_bone.head += offset
                         child_bone.tail += offset
@@ -326,13 +332,11 @@ class SUB_OP_align_exo_bones(Operator):
                         
                         # Also move grandchildren (recursive approach for the entire head hierarchy)
                         def move_child_bones(parent_bone, offset_vector):
-                            for bone in armature.data.edit_bones:
-                                if bone.parent and bone.parent.name == parent_bone.name:
-                                    bone.head += offset_vector
-                                    bone.tail += offset_vector
-                                    processed_bones.add(bone.name)
-                                    # Recursive call to move this bone's children
-                                    move_child_bones(bone, offset_vector)
+                            for bone in children_by_parent.get(parent_bone.name, ()):
+                                bone.head += offset_vector
+                                bone.tail += offset_vector
+                                processed_bones.add(bone.name)
+                                move_child_bones(bone, offset_vector)
                         
                         # Apply to all descendants
                         move_child_bones(child_bone, offset)
@@ -346,10 +350,17 @@ class SUB_OP_align_exo_bones(Operator):
                     smash_bone.tail += offset
                     processed_bones.add(smash_bone_name)
                 
+                elif smash_bone_name == "ClavicleC":
+                    # The center clavicle keeps its axis instead of aiming at either shoulder.
+                    offset = exo_bone.head - smash_bone.head
+                    smash_bone.head += offset
+                    smash_bone.tail += offset
+                    processed_bones.add(smash_bone_name)
+
                 # Regular processing for all other bones
                 else:
                     # Find the children of the Exo bone
-                    exo_children = [b for b in armature.data.edit_bones if b.parent == exo_bone]
+                    exo_children = children_by_parent.get(exo_bone.name, ())
                     
                     if exo_children:
                         # Has children - Set the head to match the Exo bone's head
@@ -401,6 +412,7 @@ class SUB_OP_align_exo_bones(Operator):
             self.report({'WARNING'}, "No bones were aligned. Make sure you have Exo bones set up with constraints.")
             return {'CANCELLED'}
         else:
+            armature.data['sub_unexo_step'] = 3
             self.report({'INFO'}, f"Successfully aligned {aligned_bones} bones")
             return {'FINISHED'}
 
@@ -425,7 +437,7 @@ class SUB_OP_add_single_exo_constraint(Operator):
     @classmethod
     def poll(cls, context):
         # Ensure we have an armature with helper bone data
-        return (context.active_object and 
+        return (context.active_object and
                 context.active_object.type == 'ARMATURE' and 
                 hasattr(context.active_object.data, "sub_helper_bone_data"))
     

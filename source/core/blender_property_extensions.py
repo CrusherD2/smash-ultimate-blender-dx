@@ -442,6 +442,10 @@ class SubSceneProperties(PropertyGroup):
         subtype="DIR_PATH",
         default=""
     )
+    last_model_export_dir: StringProperty(
+        subtype="DIR_PATH",
+        default=""
+    )
     last_anim_export_dir: StringProperty(
         subtype="DIR_PATH",
         default=""
@@ -637,6 +641,11 @@ class SubSceneProperties(PropertyGroup):
         description="Armature whose matching bone rolls will be changed",
         type=Object,
         poll=poll_armature_object,
+    )
+    armature_roll_selected_only: BoolProperty(
+        name="Just selected bones",
+        description="Only set roll values for selected bones on the active armature",
+        default=False,
     )
     roll_copy_selected_only: BoolProperty(
         name="Selected Target Bones Only",

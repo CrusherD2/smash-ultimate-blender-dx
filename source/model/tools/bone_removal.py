@@ -41,13 +41,28 @@ class SUB_OT_remove_selected_bones(Operator):
     def poll(cls, context):
         return (context.active_object 
                 and context.active_object.type == 'ARMATURE'
-                and context.active_object.mode == 'EDIT')
+                and context.active_object.mode in {'EDIT', 'POSE'})
 
     def execute(self, context):
-        selected_bones = [bone for bone in context.object.data.edit_bones if bone.select]
-        for selected_bone in selected_bones:
-            target = self.find_parent_not_in_collection(selected_bone, selected_bones)
-            self.remove_bone(selected_bone, target)
+        armature = context.active_object
+        if armature.mode == 'POSE':
+            names = {bone.name for bone in context.selected_pose_bones or []}
+            if not names:
+                self.report({'WARNING'}, "No bones selected")
+                return {'CANCELLED'}
+            bpy.ops.object.mode_set(mode='EDIT')
+        else:
+            names = {bone.name for bone in armature.data.edit_bones if bone.select}
+        selected_bones = [bone for bone in armature.data.edit_bones if bone.name in names]
+        transfers = [(bone.name, self.find_parent_not_in_collection(bone, selected_bones))
+                     for bone in selected_bones]
+        meshes = _meshes_for_armature(armature)
+        for name, target in transfers:
+            bone = armature.data.edit_bones[name]
+            if target is not None:
+                for mesh in meshes:
+                    self.transfer_weights(bone, target, mesh)
+            armature.data.edit_bones.remove(bone)
         return {'FINISHED'}
 
 
