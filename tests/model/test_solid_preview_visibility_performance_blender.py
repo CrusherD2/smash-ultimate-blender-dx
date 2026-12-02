@@ -138,3 +138,26 @@ with patch.object(eye, '_solid_texture_viewport_open', return_value=True):
     preview.sync(scene)
     assert all(abs(a - b) < 1e-6 for a, b in zip(preview._inputs[cold_material.as_pointer()][1][0], (.2, .4, .6, 1)))
 print('SOLID HIDDEN EXPRESSION WARMUP AND PLAYBACK EDITS PASSED')
+
+# Shared expression materials reuse their warmed image as visible meshes switch.
+with patch.object(eye, '_solid_texture_viewport_open', return_value=True):
+    obj.hide_viewport = False
+    other.hide_viewport = False
+    obj.hide_set(False)
+    other.hide_set(False)
+    other.data.materials[0] = mat
+    other.modifiers['Source rig'].object = obj.modifiers['Source rig'].object
+    bpy.context.view_layer.update()
+    preview._load(None)
+    preview.sync(scene)
+    with (patch.object(preview, '_playing', return_value=True),
+          patch.object(preview, 'update_material', wraps=preview.update_material) as updated,
+          patch.object(preview, '_publish', wraps=preview._publish) as published):
+        for frame in range(10):
+            obj.hide_viewport = frame % 2 == 0
+            other.hide_viewport = frame % 2 != 0
+            bpy.context.view_layer.update()
+            preview.sync(scene, frame_changed=True)
+        assert not any(call.args[0] == mat for call in updated.call_args_list), updated.call_args_list
+        assert published.call_count == 0, published.call_count
+print('SOLID SHARED MATERIAL VISIBILITY REUSE PASSED')

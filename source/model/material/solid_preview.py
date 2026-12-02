@@ -583,8 +583,8 @@ def sync(scene, *, frame_changed=False):
                 if token not in activated:
                     continue
                 prepared = _prepared.get(token)
-                # A shared material can need different UVs as its visible meshes change.
-                if prepared and prepared[1] == tuple(obj.data.as_pointer() for obj in meshes):
+                # VIS switches reuse the warmed image; changed inputs still rebuild it.
+                if prepared:
                     node = material.node_tree.nodes.get(prepared[0])
                     if node is not None and node.image is not None:
                         _activate(material, node, meshes)

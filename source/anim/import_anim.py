@@ -2720,7 +2720,8 @@ class SUB_OP_select_animation_folder(Operator):
     overlay: BoolProperty(options={'HIDDEN'})
 
     def invoke(self, context, _event):
-        self.directory = animation_browser(context, self.overlay).animation_import_folder_path
+        self.directory = (animation_browser(context, self.overlay).animation_import_folder_path
+                          or animation_browser(context, False).animation_import_folder_path)
         context.window_manager.fileselect_add(self)
         return {'RUNNING_MODAL'}
 
