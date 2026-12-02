@@ -1461,9 +1461,23 @@ def _export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: b
             bone_name_to_scale_values[bone_name] = [Scale(1.0, 1.0, 1.0) for _ in range(nframes)]
             operator.report({'INFO'}, f"Added missing bone '{bone_name}' to animation export data")
 
+        from ..rig.ik import ik_channels
+        stored_ik_paths = set()
+        for pose_bone in arma.pose.bones:
+            owner = ik_channels.store_owner(arma, pose_bone)
+            if owner is not None:
+                stored_ik_paths.update(
+                    owner.path_from_id() + '["' + bpy.utils.escape_identifier(prop) + '"]'
+                    for _attr, _size, prop in ik_channels.stored_channels(pose_bone))
+            if ik_channels.POLE_ANGLE_PROP in pose_bone:
+                stored_ik_paths.add(pose_bone.path_from_id() + '["' + ik_channels.POLE_ANGLE_PROP + '"]')
+
         object_level_transform_reported = False
         for fcurve in get_all_action_fcurves(arma.animation_data.action):
             yield
+            # Stored IK channels already contribute through the visual FK bake.
+            if fcurve.data_path in stored_ik_paths:
+                continue
             regex = r'pose\.bones\[\"(.*)\"\]\.(.*)'
             matches = re.match(regex, fcurve.data_path)
             if matches is None: # A fcurve in the action that isn't a bone transform, such as the user keyframing the Armature Object itself.

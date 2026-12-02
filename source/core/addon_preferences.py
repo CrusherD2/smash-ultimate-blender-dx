@@ -1,5 +1,8 @@
 import bpy
 import os
+import json
+from pathlib import Path
+import tempfile
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatVectorProperty, IntProperty, StringProperty
 from bpy.types import AddonPreferences, PropertyGroup
 
@@ -377,13 +380,67 @@ def auto_switch_control_tool(context=None):
     return False if prefs is None else prefs.auto_switch_control_tool
 
 
+def _toolbar_settings_path():
+    return Path(bpy.utils.user_resource('CONFIG')) / 'smash_ultimate_toolbar.json'
+
+
+def _save_toolbar_settings():
+    prefs = get_addon_preferences()
+    if prefs is None:
+        return
+    fields = SUB_PG_toolbar_button.__annotations__
+    entries = [{name: list(entry.color) if name == 'color' else getattr(entry, name)
+                for name in fields} for entry in prefs.toolbar_buttons]
+    path = _toolbar_settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                     prefix=path.name, suffix='.tmp', delete=False) as output:
+        json.dump(entries, output, indent=2)
+        output.flush()
+        os.fsync(output.fileno())
+    os.replace(output.name, path)
+
+
+def _restore_toolbar_settings():
+    prefs = get_addon_preferences()
+    if prefs is None or prefs.toolbar_buttons:
+        return
+    try:
+        entries = json.loads(_toolbar_settings_path().read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as error:
+        print(f'[Smash Toolbar] Could not restore settings: {error}')
+        return
+    fields = SUB_PG_toolbar_button.__annotations__
+    bools = {'show_icon', 'is_group', 'expanded'}
+    if not isinstance(entries, list) or any(
+        not isinstance(entry, dict) or any(
+            name not in fields or (
+                not isinstance(value, bool) if name in bools else
+                not (isinstance(value, list) and len(value) == 3 and
+                     all(type(axis) in (int, float) and 0 <= axis <= 1 for axis in value))
+                if name == 'color' else not isinstance(value, str))
+            for name, value in entry.items()) for entry in entries):
+        print('[Smash Toolbar] Invalid saved settings; file left unchanged')
+        return
+    for values in entries:
+        entry = prefs.toolbar_buttons.add()
+        for name, value in values.items():
+            setattr(entry, name, value)
+
+
 def register():
     for cls in CLASSES:
         if not cls.is_registered:
             bpy.utils.register_class(cls)
+    bpy.app.timers.register(_restore_toolbar_settings, first_interval=0.0)
 
 
 def unregister():
+    if bpy.app.timers.is_registered(_restore_toolbar_settings):
+        bpy.app.timers.unregister(_restore_toolbar_settings)
+    _save_toolbar_settings()
     for cls in reversed(CLASSES):
         if cls.is_registered:
             bpy.utils.unregister_class(cls)
