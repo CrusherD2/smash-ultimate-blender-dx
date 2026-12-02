@@ -26,17 +26,34 @@ for mode in ('POSE', 'EDIT'):
     mod.object = rig
     obj.vertex_groups.new(name='Child').add([0], 0.3, 'REPLACE')
     obj.vertex_groups.new(name='Grandchild').add([0], 0.2, 'REPLACE')
+    # Also add an unrelated mesh sharing mesh data to verify shared mesh isolation.
+    shared_copy = obj.copy()
+    shared_copy.name = 'Shared Unrelated'
+    shared_copy.modifiers.clear()
+    bpy.context.collection.objects.link(shared_copy)
+    assert shared_copy.data == obj.data
     bpy.ops.object.mode_set(mode=mode)
     if mode == 'POSE':
         for bone in rig.pose.bones:
             compat.set_pose_bone_select(bone, bone.name in {'Child', 'Grandchild'})
     assert bpy.ops.sub.remove_selected_bones.poll()
     assert bpy.ops.sub.remove_selected_bones() == {'FINISHED'}
-    assert rig.mode == 'EDIT'
-    assert set(rig.data.edit_bones.keys()) == {'Root', 'Keep'}
+    assert rig.mode == mode
+    bone_names = set(rig.data.edit_bones.keys()) if mode == 'EDIT' else set(rig.data.bones.keys())
+    assert bone_names == {'Root', 'Keep'}, (mode, bone_names)
     assert abs(obj.vertex_groups['Root'].weight(0) - 0.5) < 1e-6
     assert 'Child' not in obj.vertex_groups and 'Grandchild' not in obj.vertex_groups
+    assert shared_copy.data != obj.data
+    assert abs(shared_copy.vertex_groups['Child'].weight(0) - 0.3) < 1e-6
+    # Empty selection returns CANCELLED in both Pose and Edit modes.
+    if mode == 'POSE':
+        for bone in rig.pose.bones:
+            compat.set_pose_bone_select(bone, False)
+    else:
+        for bone in rig.data.edit_bones:
+            bone.select = bone.select_head = bone.select_tail = False
+    assert bpy.ops.sub.remove_selected_bones() == {'CANCELLED'}
     bpy.ops.object.mode_set(mode='OBJECT')
     rig.select_set(False)
-print('SELECTED BONE REMOVAL PASSED: Pose/Edit selection, surviving bones, parent weight transfer')
+print('SELECTED BONE REMOVAL PASSED: Pose/Edit selection, mode restore, shared mesh isolation, empty guard')
 addon_utils.disable(MODULE, default_set=False)

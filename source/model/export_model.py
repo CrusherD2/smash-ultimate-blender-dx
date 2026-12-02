@@ -388,9 +388,13 @@ class SUB_OP_model_exporter(Operator):
 
     # Initially set the filename field to be nothing
     def invoke(self, context, _event):
-        from ..core.addon_preferences import model_export_folder
+        from ..core.addon_preferences import configured_model_export_folder, model_export_folder
         ssp = context.scene.sub_scene_properties
-        configured = ssp.last_model_export_dir or model_export_folder(ssp.model_export_arma, context)
+        configured = (
+            configured_model_export_folder(ssp.model_export_arma, context)
+            or ssp.last_model_export_dir
+            or model_export_folder(ssp.model_export_arma, context)
+        )
         if configured:
             self.directory = os.path.join(configured, '')
         if context.scene.sub_scene_properties.vanilla_nusktb == '':

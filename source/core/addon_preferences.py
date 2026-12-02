@@ -299,7 +299,8 @@ def _auto_enable_smash_viewport_now():
 
 def get_addon_preferences(context=None):
     context = context or bpy.context
-    addon = context.preferences.addons.get(ADDON_MODULE_NAME)
+    preferences = getattr(context, "preferences", None) or bpy.context.preferences
+    addon = preferences.addons.get(ADDON_MODULE_NAME)
     return addon.preferences if addon is not None else None
 
 
@@ -309,7 +310,8 @@ def model_source_folder(obj):
     return obj.get('sub_smash_model_folder', '') or obj.data.get('sub_smash_model_folder', '')
 
 
-def model_export_folder(obj, context=None):
+def configured_model_export_folder(obj, context=None):
+    """Return an explicitly configured per-model export folder, or '' if none matches."""
     prefs = get_addon_preferences(context)
     if prefs is None:
         return ''
@@ -320,6 +322,16 @@ def model_export_folder(obj, context=None):
         for item in prefs.model_export_paths:
             if item.model_folder and item.export_folder and normalized(item.model_folder) == normalized(source):
                 return bpy.path.abspath(item.export_folder)
+    return ''
+
+
+def model_export_folder(obj, context=None):
+    per_model = configured_model_export_folder(obj, context)
+    if per_model:
+        return per_model
+    prefs = get_addon_preferences(context)
+    if prefs is None:
+        return ''
     return bpy.path.abspath(prefs.default_model_export_folder) if prefs.default_model_export_folder else ''
 
 

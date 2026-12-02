@@ -2,7 +2,7 @@ import bpy
 from bpy.types import Operator
 from bpy.props import BoolProperty, EnumProperty, FloatProperty
 
-from .weight_snapshot import snapshot_weights
+from .weight_snapshot import armature_meshes, snapshot_weights
 
 class SUB_OP_cleanup_unused_exo_bones(Operator):
     bl_idname = "sub.cleanup_unused_exo_bones"
@@ -100,7 +100,7 @@ class SUB_OP_cleanup_unused_exo_bones(Operator):
         # If there are no unused bones, report and exit
         if not unused_exo_bones:
             self.report({'INFO'}, "No unused exo bones found to clean up")
-            armature.data['sub_unexo_step'] = 1
+            armature.data['sub_unexo_step'] = max(armature.data.get('sub_unexo_step', 0), 1)
             return {'FINISHED'}
         
         # Track which bones to delete and process weights
@@ -141,11 +141,8 @@ class SUB_OP_cleanup_unused_exo_bones(Operator):
         
         transfer_targets = {name: find_target_bone_for_transfer(name) for name in unused_exo_bones}
 
-        # Bone deletion affects modifier-bound meshes even outside the parent hierarchy.
-        meshes = sorted((obj for obj in bpy.data.objects
-                         if obj.type == 'MESH' and (obj.parent == armature or any(
-                             modifier.type == 'ARMATURE' and modifier.object == armature
-                             for modifier in obj.modifiers))), key=lambda obj: obj.name)
+        # Include recursively parented meshes and unparented modifier-bound meshes consistently across all un-Exo steps.
+        meshes = armature_meshes(armature)
         if meshes:
             for obj in meshes:
                 if obj.vertex_groups:
@@ -228,20 +225,19 @@ class SUB_OP_cleanup_unused_exo_bones(Operator):
         else:
             self.report({'INFO'}, f"Processed {len(unused_exo_bones)} unused exo bones")
         
-        armature.data['sub_unexo_step'] = 1
+        armature.data['sub_unexo_step'] = max(armature.data.get('sub_unexo_step', 0), 1)
         return {'FINISHED'}
 
 class SUB_OP_remove_remaining_exo_bones(Operator):
     bl_idname = "sub.remove_remaining_exo_bones"
     bl_label = "Remove remaining Exo bones"
-    bl_description = "Delete all remaining H_Exo_ bones after alignment; vertex groups are kept"
+    bl_description = "Delete all remaining H_Exo_ bones and their helper-bone constraints; vertex groups are kept"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
         armature = context.active_object
-        return (armature and armature.type == 'ARMATURE' and
-                armature.data.get("sub_unexo_step", 0) >= 3)
+        return bool(armature and armature.type == 'ARMATURE')
 
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self)
@@ -261,11 +257,38 @@ class SUB_OP_remove_remaining_exo_bones(Operator):
         if context.mode != 'EDIT_ARMATURE':
             bpy.ops.object.mode_set(mode='EDIT')
         names = sorted(bone.name for bone in armature.data.edit_bones if "H_Exo_" in bone.name)
+        removed = set(names)
         for name in names:
             armature.data.edit_bones.remove(armature.data.edit_bones[name])
         bpy.ops.object.mode_set(mode='OBJECT')
-        armature.data["sub_unexo_step"] = 4
-        self.report({'INFO'}, f"Removed {len(names)} remaining Exo bones")
+        removed_constraints = 0
+        shbd = getattr(armature.data, "sub_helper_bone_data", None)
+        if shbd is not None and removed:
+            for idx in range(len(shbd.orient_constraints) - 1, -1, -1):
+                c = shbd.orient_constraints[idx]
+                if any(
+                    getattr(c, attr, "") in removed
+                    for attr in ("parent_bone_name1", "parent_bone_name2", "source_bone_name", "target_bone_name")
+                ):
+                    shbd.orient_constraints.remove(idx)
+                    removed_constraints += 1
+            if shbd.active_orient_constraint_index >= len(shbd.orient_constraints):
+                shbd.active_orient_constraint_index = max(0, len(shbd.orient_constraints) - 1)
+            for idx in range(len(shbd.aim_constraints) - 1, -1, -1):
+                c = shbd.aim_constraints[idx]
+                if any(
+                    getattr(c, attr, "") in removed
+                    for attr in ("aim_bone_name1", "aim_bone_name2", "target_bone_name1", "target_bone_name2")
+                ):
+                    shbd.aim_constraints.remove(idx)
+                    removed_constraints += 1
+            if shbd.active_aim_constraint_index >= len(shbd.aim_constraints):
+                shbd.active_aim_constraint_index = max(0, len(shbd.aim_constraints) - 1)
+        armature.data["sub_unexo_step"] = max(armature.data.get("sub_unexo_step", 0), 4)
+        if removed_constraints:
+            self.report({'INFO'}, f"Removed {len(names)} remaining Exo bones and {removed_constraints} Exo helper constraints")
+        else:
+            self.report({'INFO'}, f"Removed {len(names)} remaining Exo bones")
         return {'FINISHED'}
 
 

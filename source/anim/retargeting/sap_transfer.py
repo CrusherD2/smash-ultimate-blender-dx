@@ -8,7 +8,10 @@ from ...core.blender_compat import assign_action, slot_id_type
 
 
 def move_sap_actions(source: bpy.types.Object, target: bpy.types.Object) -> int:
-    if source == target:
+    if (source is None or target is None or source == target
+            or source.type != 'ARMATURE' or target.type != 'ARMATURE'
+            or not hasattr(source.data, 'sub_anim_properties')
+            or not hasattr(target.data, 'sub_anim_properties')):
         return 0
     prefix = source.name + " "
     actions = sorted((action for action in bpy.data.actions

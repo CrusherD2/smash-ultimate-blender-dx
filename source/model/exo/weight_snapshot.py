@@ -3,6 +3,27 @@ from collections.abc import Iterable
 import bpy
 
 
+def armature_meshes(armature: bpy.types.Object) -> list[bpy.types.Object]:
+    """Return all mesh objects bound to this armature (parented recursively or via Armature modifier)."""
+    if armature is None:
+        return []
+    found: dict[str, bpy.types.Object] = {}
+    for obj in armature.children_recursive:
+        if obj.type != 'MESH':
+            continue
+        parent = obj.parent
+        while parent and parent.type != 'ARMATURE':
+            parent = parent.parent
+        if parent == armature:
+            found[obj.name] = obj
+    for obj in bpy.data.objects:
+        if obj.type != 'MESH' or obj.name in found:
+            continue
+        if any(mod.type == 'ARMATURE' and mod.object == armature for mod in obj.modifiers):
+            found[obj.name] = obj
+    return [found[name] for name in sorted(found)]
+
+
 def snapshot_weights(obj: bpy.types.Object, names: Iterable[str]) -> dict[str, list[tuple[int, float]]]:
     requested = set(names)
     weights = {}

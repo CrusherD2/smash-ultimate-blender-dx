@@ -2,12 +2,12 @@ import bpy
 from bpy.types import Operator
 from bpy.props import BoolProperty, FloatProperty
 
-from .weight_snapshot import snapshot_weights
+from .weight_snapshot import armature_meshes, snapshot_weights
 
 class SUB_OP_transfer_exo_weights(Operator):
     bl_idname = "sub.transfer_exo_weights"
     bl_label = "Transfer Exo Weights"
-    bl_description = "Transfer weights from Exo helper bones to their controlling Smash bones. Automatically processes meshes parented to the active armature."
+    bl_description = "Transfer weights from Exo helper bones to their controlling Smash bones. Automatically processes meshes bound to the active armature."
     bl_options = {'REGISTER', 'UNDO'}
     
     delete_original_groups: BoolProperty(
@@ -32,11 +32,9 @@ class SUB_OP_transfer_exo_weights(Operator):
     
     @classmethod
     def poll(cls, context):
-        # Require the cleanup step on this armature, not a mesh selection.
         return (context.active_object and 
                 context.active_object.type == 'ARMATURE' and 
-                hasattr(context.active_object.data, "sub_helper_bone_data") and
-                context.active_object.data.get('sub_unexo_step', 0) >= 1)
+                hasattr(context.active_object.data, "sub_helper_bone_data"))
     
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self)
@@ -65,18 +63,11 @@ class SUB_OP_transfer_exo_weights(Operator):
             if "H_Exo_" in constraint.target_bone_name:
                 exo_bone_mapping[constraint.target_bone_name] = constraint.source_bone_name
         
-        # Process parented meshes without changing the selection.
+        # Process all rig-bound meshes (parented or modifier-bound) without changing selection.
         processed_meshes = 0
         transferred_groups = 0
         
-        for obj in sorted(armature.children_recursive, key=lambda obj: obj.name):
-            if obj.type != 'MESH':
-                continue
-            parent = obj.parent
-            while parent and parent.type != 'ARMATURE':
-                parent = parent.parent
-            if parent != armature:
-                continue
+        for obj in armature_meshes(armature):
             if obj.data.users > 1 and any(name in obj.vertex_groups for name in exo_bone_mapping):
                 obj.data = obj.data.copy()
                 
@@ -122,13 +113,13 @@ class SUB_OP_transfer_exo_weights(Operator):
         
         # Report results
         if processed_meshes == 0:
-            self.report({'WARNING'}, "No meshes parented to the active armature")
+            self.report({'WARNING'}, "No meshes bound to the active armature")
             return {'CANCELLED'}
         elif transferred_groups == 0:
             self.report({'WARNING'}, "No Exo bone weights found to transfer")
             return {'CANCELLED'}
         else:
-            armature.data['sub_unexo_step'] = 2
+            armature.data['sub_unexo_step'] = max(armature.data.get('sub_unexo_step', 0), 2)
             self.report({'INFO'}, f"Transferred weights from {transferred_groups} Exo bone groups across {processed_meshes} meshes")
             return {'FINISHED'}
 

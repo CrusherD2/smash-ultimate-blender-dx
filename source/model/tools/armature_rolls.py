@@ -79,17 +79,28 @@ def pending_bones(armature: bpy.types.Armature) -> list[str]:
     return sorted({name for name in names if isinstance(name, str) and name in bones})
 
 
-def editable_armature(context: bpy.types.Context) -> bool:
+def editable_armature(context: bpy.types.Context, cls=None) -> bool:
     obj = context.active_object
-    return bool(obj and obj.type == "ARMATURE" and obj.data.is_editable
-                and obj.data.users == 1 and context.mode in {"OBJECT", "POSE", "EDIT_ARMATURE"})
+    if not (obj and obj.type == "ARMATURE"):
+        return False
+    if context.mode not in {"OBJECT", "POSE", "EDIT_ARMATURE"}:
+        return False
+    if not obj.data.is_editable:
+        if cls is not None and hasattr(cls, "poll_message_set"):
+            cls.poll_message_set("Active armature data is not editable (library-linked)")
+        return False
+    if obj.data.users != 1:
+        if cls is not None and hasattr(cls, "poll_message_set"):
+            cls.poll_message_set("Armature data is shared by multiple objects; make it single-user first")
+        return False
+    return True
 
 
 def apply_rolls(context: bpy.types.Context, fallback: bool) -> int:
     obj = context.active_object
     mode = obj.mode
     pending = set(pending_bones(obj.data))
-    selected_only = context.scene.sub_scene_properties.armature_roll_selected_only
+    selected_only = mode in {"EDIT", "POSE"} and context.scene.sub_scene_properties.armature_roll_selected_only
     bones = obj.data.edit_bones if mode == "EDIT" else obj.data.bones
     # Capture Pose Mode selection before switching to Edit Mode.
     selected = {bone.name for bone in bones if is_armature_bone_selected(obj, bone)} if selected_only else None
@@ -128,7 +139,7 @@ class SUB_OT_set_armature_rolls(Operator):
 
     @classmethod
     def poll(cls, context: bpy.types.Context) -> bool:
-        return editable_armature(context)
+        return editable_armature(context, cls)
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         try:
@@ -148,7 +159,7 @@ class SUB_OT_set_unmatched_rolls(Operator):
 
     @classmethod
     def poll(cls, context: bpy.types.Context) -> bool:
-        return editable_armature(context) and bool(pending_bones(context.active_object.data))
+        return editable_armature(context, cls) and bool(pending_bones(context.active_object.data))
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         try:
@@ -157,4 +168,23 @@ class SUB_OT_set_unmatched_rolls(Operator):
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
         self.report({"INFO"}, f"Set {count} listed bone rolls to -90 degrees")
+        return {"FINISHED"}
+
+
+class SUB_OT_clear_unmatched_rolls(Operator):
+    bl_idname = "sub.clear_unmatched_rolls"
+    bl_label = "Dismiss Unmatched Rolls List"
+    bl_description = "Hide the unmatched bone roll notice without changing their rolls"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        obj = context.active_object
+        return bool(obj and obj.type == "ARMATURE" and pending_bones(obj.data))
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        armature = context.active_object.data
+        if PENDING_KEY in armature:
+            del armature[PENDING_KEY]
+        armature.update_tag()
         return {"FINISHED"}

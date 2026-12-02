@@ -80,5 +80,7 @@ assert not target.data.sub_anim_properties.vis_track_entries[1].value
 assert mesh.hide_render
 assert abs(material.node_tree.nodes['CustomVector31_X'].outputs[0].default_value - 0.8) < 1e-5
 assert transfer.move_sap_actions(source, target) == 0
+assert transfer.move_sap_actions(None, target) == 0
+assert transfer.move_sap_actions(source, mesh) == 0
 print('SAP TRANSFER PASSED: rename, collisions, indices, nested properties, action slot, visibility and material drivers')
 addon_utils.disable(MODULE, default_set=False)

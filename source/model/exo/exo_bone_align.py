@@ -47,8 +47,7 @@ class SUB_OP_align_exo_bones(Operator):
     def poll(cls, context):
         return (context.active_object and
                 context.active_object.type == 'ARMATURE' and 
-                hasattr(context.active_object.data, "sub_helper_bone_data") and
-                context.active_object.data.get("sub_unexo_step", 0) >= 2)
+                hasattr(context.active_object.data, "sub_helper_bone_data"))
     
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self)
@@ -412,7 +411,7 @@ class SUB_OP_align_exo_bones(Operator):
             self.report({'WARNING'}, "No bones were aligned. Make sure you have Exo bones set up with constraints.")
             return {'CANCELLED'}
         else:
-            armature.data['sub_unexo_step'] = 3
+            armature.data['sub_unexo_step'] = max(armature.data.get('sub_unexo_step', 0), 3)
             self.report({'INFO'}, f"Successfully aligned {aligned_bones} bones")
             return {'FINISHED'}
 
