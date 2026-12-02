@@ -319,7 +319,7 @@ class SUB_PT_swing_bone_chains(Panel, SwingPropertyPanel):
         elif active_bone is None:
             layout.box().label(text='This chain has no bones. Use Edit Start/End.', icon='INFO')
         elif tab == 'COLLISIONS':
-            self.draw_collisions_tab(layout, active_bone)
+            self.draw_collisions_tab(layout, active_bone, active_chain)
         else:
             self.draw_bone_tab(layout, active_bone)
 
@@ -362,7 +362,7 @@ class SUB_PT_swing_bone_chains(Panel, SwingPropertyPanel):
             col.prop(chain, 'unk_8')
 
     @staticmethod
-    def draw_collisions_tab(layout: UILayout, bone):
+    def draw_collisions_tab(layout: UILayout, bone, chain):
         row = layout.row()
         row.template_list(
             'SUB_UL_swing_bone_collisions', '',
@@ -375,7 +375,9 @@ class SUB_PT_swing_bone_chains(Panel, SwingPropertyPanel):
         side.operator(SUB_OP_swing_bone_collision_remove.bl_idname, text='', icon='REMOVE')
         r = layout.row(align=True)
         r.operator('sub.swing_bone_copy_collisions', text='Copy Collisions')
-        r.operator('sub.swing_bone_paste_collisions', text='Paste Collisions')
+        paste = r.column(align=True)
+        paste.operator('sub.swing_bone_paste_collisions', text='Paste Collisions')
+        paste.prop(chain, 'paste_collisions_to_chain', text='Whole Chain')
 
     @staticmethod
     def draw_presets_tab(layout: UILayout, context):
@@ -622,9 +624,13 @@ class SUB_PT_swing_collision_shapes(Panel, SwingPropertyPanel):
             elif field.endswith('bone_name'):
                 # Connections only join swing bones, like the old dialog.
                 owner, collection = (ssd, 'armature_swing_bones') if kind == 'CONNECTION' else (context.object.data, 'bones')
-                col.prop_search(draft, field, owner, collection, icon='BONE_DATA')
+                row = col.row(align=True)
+                row.prop_search(draft, field, owner, collection, icon='BONE_DATA')
+                row.operator('sub.swing_draft_pick_active_bone', text='', icon='EYEDROPPER').field = field
             else:
                 col.prop(draft, field)
+        if kind == 'CONNECTION':
+            col.prop(draft, 'recursive')
 
         ci = ssd.active_swing_bone_chain_index
         if kind != 'CONNECTION' and 0 <= ci < len(ssd.swing_bone_chains):
@@ -751,3 +757,70 @@ class SUB_UL_swing_data_planes(UIList):
 class SUB_UL_swing_data_connections(UIList):
     def draw_item(self, _context, layout, _data, item, icon, active_data, _active_propname, index):
         draw_shape_item(layout, 'CONNECTION', item)
+
+
+class SUB_PT_swing_auto_swing(Panel, SwingPropertyPanel):
+    bl_label = "Auto Swing"
+    bl_parent_id = "SUB_PT_swing_data_master"
+
+    def draw(self, context):
+        from .swing_types import SWING_TYPES
+        layout = self.layout
+        ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
+        if not len(ssd.swing_bone_chains):
+            layout.box().label(text='Add swing chains first.', icon='INFO')
+            return
+        row = layout.row()
+        row.template_list('SUB_UL_swing_groups', '', ssd, 'swing_groups', ssd, 'active_swing_group_index',
+                          rows=3, maxrows=6)
+        col = row.column(align=True)
+        col.operator('sub.swing_group_add', text='', icon='ADD')
+        col.operator('sub.swing_group_remove', text='', icon='REMOVE')
+        col.separator()
+        col.operator('sub.swing_group_detect', text='', icon='VIEWZOOM')
+
+        index = ssd.active_swing_group_index
+        group = ssd.swing_groups[index] if 0 <= index < len(ssd.swing_groups) else None
+        if group is None:
+            box = layout.box()
+            box.label(text='Group chains by what they are (skirt, hair...).', icon='INFO')
+            box.operator('sub.swing_group_detect', icon='VIEWZOOM')
+        else:
+            box = layout.box()
+            box.prop(group, 'swing_type')
+            box.label(text=SWING_TYPES[group.swing_type].description)
+            row = box.row()
+            row.template_list('SUB_UL_swing_group_chains', '', group, 'chains', group, 'active_chain_index',
+                              rows=3, maxrows=8)
+            col = row.column(align=True)
+            col.operator('sub.swing_group_chain_add', text='', icon='ADD').source = 'ACTIVE'
+            col.operator('sub.swing_group_chain_remove', text='', icon='REMOVE')
+            col.separator()
+            col.operator('sub.swing_group_chain_add', text='', icon='RESTRICT_SELECT_OFF').source = 'SELECTED'
+            settings = box.row()
+            settings.enabled = group.swing_type != 'CUSTOM'
+            settings.prop(group, 'use_vanilla_physics')
+            settings.prop(group, 'connect_chains')
+        row = layout.row(align=True)
+        row.scale_y = 1.4
+        row.operator('sub.swing_auto_swing', text='Auto Swing', icon='AUTO').scope = 'ALL'
+        sub = row.row(align=True)
+        sub.enabled = group is not None
+        sub.operator('sub.swing_auto_swing', text='Selected Group').scope = 'ACTIVE'
+
+
+class SUB_UL_swing_groups(UIList):
+    def draw_item(self, _context, layout, _data, item, icon, active_data, _active_propname, index):
+        from .swing_types import SWING_TYPES
+        kind = SWING_TYPES.get(item.swing_type)
+        row = layout.row(align=True)
+        row.prop(item, 'enabled', text='')
+        row.prop(item, 'name', text='', emboss=False, icon=kind.icon if kind else 'GROUP')
+        row.label(text=str(len(item.chains)))
+
+
+class SUB_UL_swing_group_chains(UIList):
+    def draw_item(self, _context, layout, data, item, icon, active_data, _active_propname, index):
+        ssd = data.id_data.sub_swing_data
+        found = ssd.swing_bone_chains.find(item.name) != -1
+        layout.label(text=item.name, icon='LINKED' if found else 'ERROR')
