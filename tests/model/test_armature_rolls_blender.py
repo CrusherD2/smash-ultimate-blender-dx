@@ -79,6 +79,22 @@ for mode in ('EDIT', 'POSE'):
     assert abs(rig.data.edit_bones['ArmR'].roll - 0.25) < 1e-6
     assert abs(rig.data.edit_bones['ArmL'].roll - radians(180)) < 1e-6
 print('SELECTED-ONLY ROLLS PASSED: Edit/Pose, fallback, unselected and empty selection')
+# In OBJECT mode, armature_roll_selected_only must not filter by hidden stale bone selection,
+# and clear_unmatched_rolls must dismiss pending_bones without altering rolls.
+bpy.ops.object.mode_set(mode='EDIT')
+for bone in rig.data.edit_bones:
+    bone.roll = 0.25
+    bone.select = bone.select_head = bone.select_tail = False
+bpy.ops.object.mode_set(mode='OBJECT')
+assert bpy.context.scene.sub_scene_properties.armature_roll_selected_only is True
+assert bpy.ops.sub.set_armature_rolls() == {'FINISHED'}
+assert rolls.pending_bones(rig.data) == ['CollectionOnly', 'FingerL51', 'Unknown']
+assert bpy.ops.sub.clear_unmatched_rolls.poll()
+assert bpy.ops.sub.clear_unmatched_rolls() == {'FINISHED'}
+assert not rolls.pending_bones(rig.data)
+bpy.ops.object.mode_set(mode='EDIT')
+assert abs(rig.data.edit_bones['ArmR'].roll - radians(0)) < 1e-6
+assert abs(rig.data.edit_bones['Unknown'].roll - 0.25) < 1e-6
 bpy.ops.object.mode_set(mode='OBJECT')
 linked = bpy.data.objects.new('Linked rig', rig.data)
 bpy.context.collection.objects.link(linked)

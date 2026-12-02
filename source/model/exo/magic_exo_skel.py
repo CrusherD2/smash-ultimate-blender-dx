@@ -341,15 +341,17 @@ def draw_unexo_steps(layout, context):
     box.label(text="This process is primarily meant for movesets, not skins")
     box.label(text="Use the active armature; meshes are found automatically")
     armature = context.active_object
-    step = armature.data.get("sub_unexo_step", 0) if armature and armature.type == 'ARMATURE' else 0
-    for required, operator, label in (
-            (0, "sub.cleanup_unused_exo_bones", "1. Cleanup Unused Exo Bones"),
-            (1, "sub.transfer_exo_weights", "2. Transfer Exo Weights"),
-            (2, "sub.align_exo_bones", "3. Align Smash Bones to Exo Bones"),
-            (3, "sub.remove_remaining_exo_bones", "4. Remove remaining Exo bones")):
+    has_armature = bool(armature and armature.type == 'ARMATURE')
+    step = armature.data.get("sub_unexo_step", 0) if has_armature else 0
+    for step_num, operator, label in (
+            (1, "sub.cleanup_unused_exo_bones", "1. Cleanup Unused Exo Bones"),
+            (2, "sub.transfer_exo_weights", "2. Transfer Exo Weights"),
+            (3, "sub.align_exo_bones", "3. Align Smash Bones to Exo Bones"),
+            (4, "sub.remove_remaining_exo_bones", "4. Remove remaining Exo bones")):
         row = box.row(align=True)
-        row.enabled = step >= required
-        row.operator(operator, text=label)
+        row.enabled = has_armature
+        icon = 'CHECKMARK' if step >= step_num else 'NONE'
+        row.operator(operator, text=label, icon=icon)
 
 
 def draw_exo_skel(layout, context):

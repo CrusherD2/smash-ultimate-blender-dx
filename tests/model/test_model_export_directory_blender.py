@@ -44,4 +44,9 @@ with patch.object(prefs, 'model_export_folder', return_value='/configured/'), \
         else:
             raise AssertionError('Expected export failure')
     assert ssp.last_model_export_dir == '/chosen/model/'
-print('MODEL EXPORT DIRECTORY PASSED: initial default, remembered folder, cancelled and failed exports')
+    # Explicit per-model configured path must take priority over scene-global last_model_export_dir.
+    with patch.object(prefs, 'configured_model_export_folder', return_value='/per_model_override/'):
+        per_model_op = operator()
+        export.SUB_OP_model_exporter.invoke(per_model_op, context, None)
+        assert Path(per_model_op.directory) == Path('/per_model_override/')
+print('MODEL EXPORT DIRECTORY PASSED: initial default, remembered folder, per-model override, cancelled and failed exports')

@@ -441,15 +441,22 @@ class SUB_PT_model_tools(Panel):
 
         row = layout.row(align=True)
         row.operator("sub.set_armature_rolls")
-        row.prop(ssp, "armature_roll_selected_only")
+        sel_col = row.row(align=True)
+        sel_col.enabled = context.mode in {'EDIT_ARMATURE', 'POSE'}
+        sel_col.prop(ssp, "armature_roll_selected_only")
         if active and active.type == 'ARMATURE':
             unmatched = pending_bones(active.data)
             if unmatched:
                 box = layout.box()
-                box.label(text="Roll not set automatically:", icon="INFO")
-                for name in unmatched:
+                box.label(text=f"Roll not set automatically ({len(unmatched)}):", icon="INFO")
+                max_preview = 8
+                for name in unmatched[:max_preview]:
                     box.label(text=name)
-                box.operator("sub.set_unmatched_rolls")
+                if len(unmatched) > max_preview:
+                    box.label(text=f"... and {len(unmatched) - max_preview} more")
+                actions = box.row(align=True)
+                actions.operator("sub.set_unmatched_rolls")
+                actions.operator("sub.clear_unmatched_rolls", text="", icon="X")
 
         col = layout.column(align=True)
         col.separator()
