@@ -350,8 +350,15 @@ def _redraw_cursor_region(context):
     import contextlib
     import io
     try:
+        window = context.window
+        override = {'window': window, 'area': area, 'region': region}
+        if window is not None:
+            if getattr(window, 'scene', None) is not None:
+                override['scene'] = window.scene
+            if getattr(window, 'view_layer', None) is not None:
+                override['view_layer'] = window.view_layer
         # redraw_timer prints its timing for every call; keep the console clean.
-        with contextlib.redirect_stdout(io.StringIO()),                 context.temp_override(window=context.window, area=area, region=region):
+        with contextlib.redirect_stdout(io.StringIO()), context.temp_override(**override):
             if previous and previous != _Root.region_pointer:
                 # Wipe the badge left behind in the region the cursor moved away from.
                 for other in area.regions:
