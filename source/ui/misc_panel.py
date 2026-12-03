@@ -537,6 +537,7 @@ class SUB_PT_misc_utilities(Panel):
         header.label(text="Eye Look", icon="HIDE_OFF")
         if ssp.eye_look_expanded:
             eye_box.operator("sub.setup_eye_cv31", icon="DRIVER")
+            eye_box.operator("sub.eye_material_custom_vector_31_modal", icon="MOUSE_MOVE")
 
             arma = context.object if (context.object and context.object.type == 'ARMATURE') else None
             if arma is not None:

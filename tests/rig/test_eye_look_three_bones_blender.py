@@ -346,4 +346,58 @@ legacy = eye.compute_eyes_cv31(arma, ssp)
 assert abs(legacy['EyeL'][0] - 0.1) < 1e-6 and abs(legacy['EyeR'][0] - (-0.1)) < 1e-6, legacy
 assert abs(legacy['EyeL'][1] - 0.05) < 1e-6 and abs(legacy['EyeR'][1] - 0.05) < 1e-6, legacy
 
+# 11. Restored Eye Material CustomVector31 Modal Operator: registration, properties, modal math, and keyframing.
+cv31_modal = importlib.import_module(MODULE + '.source.rig.facial.eye_material_custom_vector_31_modal')
+assert hasattr(bpy.ops.sub, 'eye_material_custom_vector_31_modal')
+assert ssp.cv31_modal_last_mode == 'LEFT'
+assert ssp.cv31_modal_use_auto_keyframe is True
+assert ssp.cv31_modal_reset_on_mode_switch is False
+
+sap = arma.data.sub_anim_properties
+cv_l = sap.mat_tracks['EyeL'].properties[eye.CV31]
+cv_r = sap.mat_tracks['EyeR'].properties[eye.CV31]
+cv_l.custom_vector = (1.0, 1.0, 0.0, 0.0)
+cv_r.custom_vector = (1.0, 1.0, 0.0, 0.0)
+scene.frame_set(12)
+bpy.context.view_layer.update()
+
+fake_op = SimpleNamespace(
+    cv31_l=cv_l,
+    cv31_r=cv_r,
+    _initial_cv31_l=list(cv_l.custom_vector),
+    _initial_cv31_r=list(cv_r.custom_vector),
+    temp_cv31_l=list(cv_l.custom_vector),
+    temp_cv31_r=list(cv_r.custom_vector),
+    temp_mouse=Vector((100.0, 100.0, 0.0)),
+    target_eye='BOTH',
+)
+fake_ctx = SimpleNamespace(scene=scene, object=arma, area=None)
+assert cv31_modal.SUB_OP_eye_material_custom_vector_31_modal.modal(
+    fake_op, fake_ctx, SimpleNamespace(type='MOUSEMOVE', value='NOTHING', mouse_x=50, mouse_y=80)
+) == {'RUNNING_MODAL'}
+# offset_x = (100 - 50) * 0.002 = 0.1; offset_y = (100 - 80) * 0.002 = 0.04
+assert abs(cv_l.custom_vector[2] - (-0.1)) < 1e-6 and abs(cv_l.custom_vector[3] - (-0.04)) < 1e-6
+assert abs(cv_r.custom_vector[2] - 0.1) < 1e-6 and abs(cv_r.custom_vector[3] - (-0.04)) < 1e-6
+assert cv31_modal.SUB_OP_eye_material_custom_vector_31_modal.modal(
+    fake_op, fake_ctx, SimpleNamespace(type='LEFTMOUSE', value='PRESS', mouse_x=50, mouse_y=80)
+) == {'FINISHED'}
+assert ssp.cv31_modal_last_mode == 'BOTH'
+sap_curves = list(compat.get_all_action_fcurves(arma.data.animation_data.action, id_type='ARMATURE'))
+assert any(
+    abs(kp.co[0] - 12.0) < 1e-3 and abs(kp.co[1] - (-0.1)) < 1e-5
+    for fc in sap_curves if fc.array_index == 2 for kp in fc.keyframe_points
+), 'EyeL CV31 Z keyframe missing on frame 12'
+assert any(
+    abs(kp.co[0] - 12.0) < 1e-3 and abs(kp.co[1] - 0.1) < 1e-5
+    for fc in sap_curves if fc.array_index == 2 for kp in fc.keyframe_points
+), 'EyeR CV31 Z keyframe missing on frame 12'
+
+# ESC cancels and restores initial CV31 values.
+fake_op._initial_cv31_l = [1.0, 1.0, 0.0, 0.0]
+fake_op._initial_cv31_r = [1.0, 1.0, 0.0, 0.0]
+assert cv31_modal.SUB_OP_eye_material_custom_vector_31_modal.modal(
+    fake_op, fake_ctx, SimpleNamespace(type='ESC', value='PRESS', mouse_x=50, mouse_y=80)
+) == {'CANCELLED'}
+assert abs(cv_l.custom_vector[2]) < 1e-6 and abs(cv_r.custom_vector[2]) < 1e-6
+
 print('THREE-BONE EYE LOOK RIG PASSED')
