@@ -26,6 +26,8 @@ POSE_PREFIX = 'BL_SUB_IK_POSE_'
 OFFSET_PREFIX = 'BL_SUB_IK_OFS_'
 POSE_ROTATION = 'SUB IK Pose Rotation'
 POSE_SCALE = 'SUB IK Pose Scale'
+POLE_ROTATION = 'SUB IK Pole Rotation'
+POLE_SCALE = 'SUB IK Pole Scale'
 FITTED_KEY = 'sub_ik_pole_fitted'
 _MIN_UP = 0.35
 OUTPUT = 'SUB IK Blend'
@@ -1011,7 +1013,7 @@ def wire(obj):
     for kind, names, target, pole in chains(obj):
         path = limb_path(obj, names)
         used = features(obj, kind, pole)
-        via_pull = used['stretch'] or used['scale']
+        via_pull = used['stretch'] or used['scale'] or used['pull']
         for name in path:
             solver = obj.pose.bones.get(PREFIX + name)
             if solver:
@@ -1049,6 +1051,26 @@ def wire(obj):
                 scale.target_space = scale.owner_space = 'POSE'
             else:
                 _remove_constraint(posed, POSE_SCALE)
+            if kind == 'ARMS' and name == bend and pole in obj.pose.bones:
+                pole_rot = posed.constraints.get(POLE_ROTATION) or posed.constraints.new('COPY_ROTATION')
+                pole_rot.name = POLE_ROTATION
+                pole_rot.target, pole_rot.subtarget = obj, pole
+                pole_rot.target_space, pole_rot.owner_space = 'LOCAL', 'POSE'
+                pole_rot.mix_mode = 'BEFORE'
+                pole_rot.influence = 1.0
+                rot_idx = list(posed.constraints).index(rotation)
+                pole_rot_idx = list(posed.constraints).index(pole_rot)
+                if pole_rot_idx < rot_idx:
+                    posed.constraints.move(pole_rot_idx, rot_idx)
+                pole_scale = posed.constraints.get(POLE_SCALE) or posed.constraints.new('COPY_SCALE')
+                pole_scale.name = POLE_SCALE
+                pole_scale.target, pole_scale.subtarget = obj, pole
+                pole_scale.target_space = pole_scale.owner_space = 'LOCAL'
+                pole_scale.use_offset = True
+                pole_scale.influence = 1.0
+            else:
+                _remove_constraint(posed, POLE_ROTATION)
+                _remove_constraint(posed, POLE_SCALE)
             if pull is not None and via_pull:
                 _drop_legacy_pull(pull)
                 base = pull.constraints.get(PULL_BASE) or pull.constraints.new('COPY_TRANSFORMS')
@@ -1073,7 +1095,11 @@ def wire(obj):
                 blend.subtarget = posed.name
             _ensure_constraint_influence_driver(obj, source, blend, _limb_switch_prop(kind))
             blend.mute = False
-        obj.pose.bones[pole].lock_rotation = (False, False, False)
+        pole_pb = obj.pose.bones[pole]
+        pole_pb.lock_rotation = (False, False, False)
+        if kind == 'ARMS':
+            pole_pb.lock_location = (False, False, False)
+            pole_pb.lock_scale = (False, False, False)
         if solve:
             solve.pole_subtarget = pole
     wire_arm_pulls(obj)
@@ -1107,7 +1133,7 @@ def features(obj, kind, pole):
     scale = _feature(obj, 'sub_ik_progressive_scale_' + k)
     pull = False
     prop = PULL_PROPERTIES.get(kind)
-    if prop and chain and pole in obj.data.bones:
+    if prop and (kind == 'ARMS' or chain) and pole in obj.data.bones:
         bone = obj.data.bones[pole]
         pull = (float(getattr(bone, prop, 0.0)) > 0.0
                 or _animated(obj.data, bone.path_from_id() + '.' + prop))
@@ -1734,15 +1760,18 @@ def _stretch_chain_driver(obj, constraint, kind, endpoint, weight_term=None):
         driver.expression = 'stretch * chain' if len(props) == 2 else '0'
 
 
-def _arm_pull_driver(obj, constraint, pole, position=None, kind='ARMS'):
+def _arm_pull_driver(obj, constraint, pole, position=None, kind='ARMS', require_stretch=True):
     driver = constraint.driver_add('influence').driver
     driver.type = 'SCRIPTED'
     for variable in list(driver.variables):
         driver.variables.remove(variable)
     k = kind.lower()
-    inputs = [('pull', obj.data.bones[pole].path_from_id() + '.' + PULL_PROPERTIES[kind]),
-              ('stretch', 'sub_ik_stretch_' + k),
-              ('chain', 'sub_ik_stretch_chain_' + k)]
+    inputs = [('pull', obj.data.bones[pole].path_from_id() + '.' + PULL_PROPERTIES[kind])]
+    if require_stretch:
+        inputs.extend((
+            ('stretch', 'sub_ik_stretch_' + k),
+            ('chain', 'sub_ik_stretch_chain_' + k),
+        ))
     if position is not None:
         inputs.append(('follow', FOLLOW_PROPERTY + k))
     for variable_name, data_path in inputs:
@@ -1751,7 +1780,8 @@ def _arm_pull_driver(obj, constraint, pole, position=None, kind='ARMS'):
         variable.targets[0].id_type = 'ARMATURE'
         variable.targets[0].id = obj.data
         variable.targets[0].data_path = data_path
-    driver.expression = 'pull * stretch * chain' + (' * ' + position if position else '')
+    base = 'pull * stretch * chain' if require_stretch else 'pull'
+    driver.expression = base + (' * ' + position if position else '')
 
 
 def _wire_pull_aims(obj, path, bend_index, pole, kind='ARMS'):
@@ -1774,7 +1804,7 @@ def _wire_pull_aims(obj, path, bend_index, pole, kind='ARMS'):
         con.track_axis = 'TRACK_Y'
         pull.constraints.move(list(pull.constraints).index(con), len(pull.constraints) - 1)
         # Scales with the pull, so a zero pull leaves the matched pose untouched.
-        _arm_pull_driver(obj, con, pole, kind=kind)
+        _arm_pull_driver(obj, con, pole, kind=kind, require_stretch=(kind != 'ARMS'))
         con.mute = False
 
 
@@ -1818,12 +1848,12 @@ def wire_arm_pulls(obj):
             # The stretch moved the bend by its follow share of (Hand - End); undo exactly that.
             share = 1.0 if position else bend_fraction
             terms = (
-                ('Pole', pole, weight, None),
-                ('Bend', PREFIX + middle, -weight, None),
-                ('Hand', endpoint_target(obj, names, target), -weight * share, position),
-                ('End', PREFIX + path[-1], weight * share, position),
+                ('Pole', pole, weight, None, kind != 'ARMS'),
+                ('Bend', PREFIX + middle, -weight, None, kind != 'ARMS'),
+                ('Hand', endpoint_target(obj, names, target), -weight * share, position, True),
+                ('End', PREFIX + path[-1], weight * share, position, True),
             )
-            for suffix, subtarget, factor, scale in terms:
+            for suffix, subtarget, factor, scale, require_stretch in terms:
                 label = pull_label + suffix
                 if abs(factor) < 1e-8:
                     old = pull.constraints.get(label)
@@ -1843,7 +1873,7 @@ def wire_arm_pulls(obj):
                     setattr(con, 'from_max_' + axis, 1.0)
                     setattr(con, 'to_min_' + axis, 0.0)
                     setattr(con, 'to_max_' + axis, factor)
-                _arm_pull_driver(obj, con, pole, scale, kind=kind)
+                _arm_pull_driver(obj, con, pole, scale, kind=kind, require_stretch=require_stretch)
                 con.mute = False
 
 
