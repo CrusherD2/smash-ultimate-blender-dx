@@ -341,6 +341,10 @@ def _inputs_unchanged(material, arma, scene):
     return transform == inputs[3]
 
 
+def _uv_key(meshes):
+    return frozenset(_mesh_uv_signature(obj.data, False) for obj in meshes)
+
+
 def _activate(material, node, meshes):
     nodes = material.node_tree.nodes
     if PREVIOUS not in material:
@@ -348,7 +352,7 @@ def _activate(material, node, meshes):
     if nodes.active != node:
         node.select = True
         nodes.active = node
-    _prepared[material.as_pointer()] = (node.name, tuple(obj.data.as_pointer() for obj in meshes))
+    _prepared[material.as_pointer()] = (node.name, _uv_key(meshes))
     for obj in meshes:
         mesh = obj.data
         base = mesh.uv_layers.get('map1')
@@ -583,8 +587,9 @@ def sync(scene, *, frame_changed=False):
                 if token not in activated:
                     continue
                 prepared = _prepared.get(token)
-                # VIS switches reuse the warmed image; changed inputs still rebuild it.
-                if prepared:
+                # VIS switches reuse the warmed image; layered images bake each visible mesh's
+                # uvSet, so they are only reusable when those UVs match.
+                if prepared and prepared[1] == _uv_key(meshes):
                     node = material.node_tree.nodes.get(prepared[0])
                     if node is not None and node.image is not None:
                         _activate(material, node, meshes)

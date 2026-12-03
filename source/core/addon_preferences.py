@@ -393,12 +393,26 @@ def _save_toolbar_settings():
                 for name in fields} for entry in prefs.toolbar_buttons]
     path = _toolbar_settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
-                                     prefix=path.name, suffix='.tmp', delete=False) as output:
-        json.dump(entries, output, indent=2)
-        output.flush()
-        os.fsync(output.fileno())
-    os.replace(output.name, path)
+    output = tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                         prefix=path.name, suffix='.tmp', delete=False)
+    try:
+        with output:
+            json.dump(entries, output, indent=2)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(output.name, path)
+    except BaseException:
+        Path(output.name).unlink(missing_ok=True)
+        raise
+
+
+def _valid_toolbar_value(name, value):
+    if name in {'show_icon', 'is_group', 'expanded'}:
+        return isinstance(value, bool)
+    if name == 'color':
+        return (isinstance(value, list) and len(value) == 3
+                and all(type(axis) in (int, float) and 0 <= axis <= 1 for axis in value))
+    return isinstance(value, str)
 
 
 def _restore_toolbar_settings():
@@ -413,15 +427,12 @@ def _restore_toolbar_settings():
         print(f'[Smash Toolbar] Could not restore settings: {error}')
         return
     fields = SUB_PG_toolbar_button.__annotations__
-    bools = {'show_icon', 'is_group', 'expanded'}
-    if not isinstance(entries, list) or any(
-        not isinstance(entry, dict) or any(
-            name not in fields or (
-                not isinstance(value, bool) if name in bools else
-                not (isinstance(value, list) and len(value) == 3 and
-                     all(type(axis) in (int, float) and 0 <= axis <= 1 for axis in value))
-                if name == 'color' else not isinstance(value, str))
-            for name, value in entry.items()) for entry in entries):
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        print('[Smash Toolbar] Invalid saved settings; file left unchanged')
+        return
+    # Fields renamed or removed in a later version are skipped instead of discarding every button.
+    entries = [{name: value for name, value in entry.items() if name in fields} for entry in entries]
+    if not all(_valid_toolbar_value(name, value) for entry in entries for name, value in entry.items()):
         print('[Smash Toolbar] Invalid saved settings; file left unchanged')
         return
     for values in entries:
@@ -440,7 +451,11 @@ def register():
 def unregister():
     if bpy.app.timers.is_registered(_restore_toolbar_settings):
         bpy.app.timers.unregister(_restore_toolbar_settings)
-    _save_toolbar_settings()
+    # A failed save (read-only or full config folder) must not stop the add-on from unregistering.
+    try:
+        _save_toolbar_settings()
+    except OSError as error:
+        print(f'[Smash Toolbar] Could not save settings: {error}')
     for cls in reversed(CLASSES):
         if cls.is_registered:
             bpy.utils.unregister_class(cls)

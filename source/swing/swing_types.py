@@ -160,10 +160,22 @@ def type_items():
     return [(key, kind.label, kind.description, kind.icon, number) for number, (key, kind) in enumerate(SWING_TYPES.items())]
 
 
+def _name_words(name):
+    """Lower-case words of a bone or chain name, whole and split at capitals:
+    "S_HeadBand1" -> "s headband s head band", so both "headband" and "head" are word starts."""
+    spaced = re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', name)
+    return ' '.join(re.sub(r'[^a-z]+', ' ', text.lower()).strip() for text in (name, spaced))
+
+
 def detect_type(chain_name, start_bone_name, parent_name):
-    text = f'{chain_name} {start_bone_name}'.lower()
+    # Keywords match at the start of a word, so "hat" finds "S_Hat1" but not "Chat", "lock" not "Block".
+    text = f' {_name_words(chain_name)} {_name_words(start_bone_name)}'
     for key in DETECT_ORDER:
-        if re.search(SWING_TYPES[key].pattern, text):
+        if re.search(rf' (?:{SWING_TYPES[key].pattern})', text):
+            return key
+    # Run-together names like "backhair" still match inside a word; 3-letter keywords would misfire there.
+    for key in DETECT_ORDER:
+        if any(len(word) > 3 and word in text for word in SWING_TYPES[key].pattern.split('|')):
             return key
     parent = (parent_name or '').lower()
     for words, key in PARENT_HINTS:

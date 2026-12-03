@@ -136,8 +136,14 @@ group.enabled = False
 try:
     auto.auto_swing(bpy.context, arm, frames=[1])
     raise AssertionError('no included group should be an error')
-except ValueError:
+except auto.NothingToSwing:
     pass
+# Nothing changed, so the operator cancels without an undo step; groups it just detected keep one.
+from types import SimpleNamespace
+reports = []
+operator = SimpleNamespace(scope='ALL', margin=0.05, passes=1, report=lambda kind, text: reports.append(text))
+assert auto.SUB_OT_swing_auto_swing.execute(operator, bpy.context) == {'CANCELLED'}
+assert reports == ['No swing chains are in an included Auto Swing group'], reports
 group.enabled = True
 print('SWING_AUTO_SWING_OK')
 
@@ -403,3 +409,14 @@ bpy.context.view_layer.update()
 rerun_clean = auto.auto_swing(bpy.context, arm, frames=list(range(1, 25)), only_group=ssd.swing_groups.find(skirt_group.name))
 assert rerun_clean.amount == 0, rerun_clean
 print('SWING_INWARD_CLAMP_AND_LIFT_OK')
+
+# Type keywords match at the start of a word, with a fallback for run-together names.
+assert types.detect_type('S_Hat1', 'S_Hat1', 'Head') == 'HAT'
+assert types.detect_type('S_HatL', 'S_HatL', '') == 'HAT'
+assert types.detect_type('S_Chatter', 'S_Chatter1', '') == 'CUSTOM'
+assert types.detect_type('S_Block', 'S_Block1', 'Head') == 'HAIR', 'falls back to the parent hint'
+assert types.detect_type('S_HeadBand', 'S_HeadBand1', 'Head') == 'SCARF'
+assert types.detect_type('s_backhair', 's_backhair1', '') == 'HAIR'
+assert types.detect_type('S_ShirtTail', 'S_ShirtTail1', '') == 'SHIRTTAIL'
+assert types.detect_type('S_SkirtF', 'S_SkirtF1', '') == 'SKIRT'
+print('SWING_TYPE_DETECTION_WORDS_OK')
