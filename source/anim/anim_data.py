@@ -1400,18 +1400,25 @@ def _style_visibility_soon():
             if obj_action is not None:
                 style_eye_control_action(obj_action)
             pose = getattr(obj, 'pose', None)
-            eye_bone = pose.bones.get('BL_EyeLook') if pose is not None else None
-            if eye_bone is not None:
-                try:
-                    # Only write when needed — assigning the same palette every
-                    # call still dirties the depsgraph and restarts viewport samples.
-                    if getattr(eye_bone.color, "palette", None) != "THEME03":
-                        eye_bone.color.palette = "THEME03"
-                    bone = getattr(eye_bone, "bone", None)
-                    if bone is not None and getattr(bone.color, "palette", None) != "THEME03":
-                        bone.color.palette = "THEME03"
-                except Exception:
-                    pass
+            if pose is not None:
+                for eye_name, palette in (
+                    ('BL_EyeLook', 'THEME03'),
+                    ('BL_EyeLookL', 'THEME04'),
+                    ('BL_EyeLookR', 'THEME01'),
+                ):
+                    eye_bone = pose.bones.get(eye_name)
+                    if eye_bone is None:
+                        continue
+                    try:
+                        # Only write when needed — assigning the same palette every
+                        # call still dirties the depsgraph and restarts viewport samples.
+                        if getattr(eye_bone.color, "palette", None) != palette:
+                            eye_bone.color.palette = palette
+                        bone = getattr(eye_bone, "bone", None)
+                        if bone is not None and getattr(bone.color, "palette", None) != palette:
+                            bone.color.palette = palette
+                    except Exception:
+                        pass
     except Exception:
         pass
     return None
