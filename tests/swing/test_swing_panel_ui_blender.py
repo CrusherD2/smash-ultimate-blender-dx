@@ -94,3 +94,31 @@ log = draw(obj)
 assert ('prop', 'sub_swing_preset') in log and ('prop', 'sub_swing_chain_preset') in log, log
 
 print('SWING_PANEL_UI_OK')
+
+# The New Connection form shows Recursive Creation and an eyedropper for each bone field.
+Recorder.prop_search = lambda self, _owner, name, *_args, **_kwargs: self.log.append(('prop', name))
+form_log = []
+ssd.shape_draft.adding = 'CONNECTION'
+ui.SUB_PT_swing_collision_shapes.draw_add_form(Recorder(form_log), SimpleNamespace(object=obj), ssd)
+assert ('prop', 'recursive') in form_log, form_log
+assert form_log.count(('operator', 'sub.swing_draft_pick_active_bone')) == 2, form_log
+ssd.shape_draft.adding = 'NONE'
+print('SWING_CONNECTION_FORM_UI_OK')
+
+# Every bone setting shown in the panel explains itself on hover.
+swing_bone_rna = chain.swing_bones[0].bl_rna.properties
+for name in sorted(bone_props):
+    assert swing_bone_rna[name].description, f'{name} has no tooltip'
+print('SWING_BONE_TOOLTIPS_OK')
+
+
+# The Auto Swing panel lists groups, the selected group's type and chains, and one button that runs every group.
+group = ssd.swing_groups.add()
+group.chains.add().name = chain.name
+group.swing_type = 'HAIR'
+auto_log = []
+ui.SUB_PT_swing_auto_swing.draw(SimpleNamespace(layout=Recorder(auto_log)), SimpleNamespace(object=obj))
+assert ('list', 'swing_groups') in auto_log and ('list', 'chains') in auto_log, auto_log
+assert ('prop', 'swing_type') in auto_log and ('prop', 'use_vanilla_physics') in auto_log
+assert ('operator', 'sub.swing_auto_swing') in auto_log and ('set', 'scope', 'ALL') in auto_log
+print('SWING_AUTO_SWING_PANEL_OK')

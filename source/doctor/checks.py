@@ -80,6 +80,9 @@ def check_ik_bones(scene):
     armature = scene.armature
     if armature is None:
         return
+    from ..rig.rig_export import needs_bake
+    if scene.scopes == (SCOPE_ANIM,) and needs_bake(armature):
+        return
     from ..rig.create_animation_rig import _ik_limb_kind
     names = {
         bone.name for bone in armature.data.bones
@@ -960,7 +963,13 @@ def check_bone_scale_compensation(scene):
     if scene.armature is None:
         return results
 
+    from ..rig.rig_export import export_bone_names
+    export_names = (set(export_bone_names(scene.armature))
+                    if scene.scopes == (SCOPE_ANIM,) else None)
     for bone in scene.armature.data.bones:
+        # Rig mechanisms are evaluated by the bake, not written as animation tracks.
+        if export_names is not None and bone.name not in export_names:
+            continue
         inherit_scale = getattr(bone, 'inherit_scale', 'FULL')
         if inherit_scale != 'FULL':
             results.append(DoctorResult(

@@ -1084,6 +1084,8 @@ class SUB_OT_swing_shape_add_confirm(Operator):
         kwargs = {op_field: _plain(getattr(draft, draft_field)) for draft_field, op_field in DRAFT_OP_FIELDS[kind]}
         if kind != 'CONNECTION':
             kwargs.update(attach_to_bone=draft.attach_to_bone, attach_to_chain=draft.attach_to_chain)
+        else:
+            kwargs['recursive'] = draft.recursive
         add = getattr(bpy.ops.sub, f'swing_data_{kind.lower()}_add')
         try:
             result = add('EXEC_DEFAULT', **kwargs)
@@ -1094,6 +1096,32 @@ class SUB_OT_swing_shape_add_confirm(Operator):
             self.report({'WARNING'}, 'Choose the bone(s) for this shape first')
             return {'CANCELLED'}
         draft.adding = 'NONE'
+        return {'FINISHED'}
+
+
+class SUB_OT_swing_draft_pick_active_bone(Operator):
+    bl_idname = 'sub.swing_draft_pick_active_bone'
+    bl_label = 'Use Active Bone'
+    bl_description = 'Fill this field with the active (last selected) bone'
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
+
+    field: EnumProperty(items=(
+        ('bone_name', 'Bone', ''), ('start_bone_name', 'Start Bone', ''), ('end_bone_name', 'End Bone', '')))
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.object
+        return obj is not None and obj.type == 'ARMATURE' and obj.data.bones.active is not None
+
+    def execute(self, context):
+        arm_data = context.object.data
+        ssd = arm_data.sub_swing_data
+        name = arm_data.bones.active.name
+        if ssd.shape_draft.adding == 'CONNECTION' and not any(
+                swing_bone.name == name for chain in ssd.swing_bone_chains for swing_bone in chain.swing_bones):
+            self.report({'WARNING'}, f'{name} is not a swing bone; connections join swing bones')
+            return {'CANCELLED'}
+        setattr(ssd.shape_draft, self.field, name)
         return {'FINISHED'}
 
 
@@ -1827,6 +1855,8 @@ class SUB_OP_swing_data_connection_add(Operator):
     end_bone_name: StringProperty(name='End Bone Name Hash40')
     radius: FloatProperty(name='Radius', min=0.0)
     length: FloatProperty(name='Length', min=0.0)
+    recursive: BoolProperty(name='Recursive Creation', default=False,
+        description='When both bones are in swing chains, also connect the following bones of each chain pairwise')
 
     @classmethod
     def poll(cls, context):
@@ -1845,6 +1875,7 @@ class SUB_OP_swing_data_connection_add(Operator):
         layout.prop_search(self, 'end_bone_name', sub_swing_data, 'armature_swing_bones', text='End Bone', icon='BONE_DATA')
         layout.prop(self, 'radius')
         layout.prop(self, 'length')
+        layout.prop(self, 'recursive')
 
     def execute(self, context):
         arma_obj: Object = context.object
@@ -1861,12 +1892,35 @@ class SUB_OP_swing_data_connection_add(Operator):
         if start_bone is None or end_bone is None:
             self.report({'WARNING'}, 'Start or End bone not found in armature')
             return {'CANCELLED'}
-        
+        pairs = connection_pairs(sub_swing_data, self.start_bone_name, self.end_bone_name, self.recursive)
+        existing = {(c.start_bone_name, c.end_bone_name) for c in sub_swing_data.connections}
+        created = 0
+        first_rest = connection_rest_length(arma_data, self.start_bone_name, self.end_bone_name)
+        for pair_index, (start_name, end_name) in enumerate(pairs):
+            if pair_index and (start_name, end_name) in existing:
+                continue
+            start_bone, end_bone = arma_data.bones.get(start_name), arma_data.bones.get(end_name)
+            if start_bone is None or end_bone is None:
+                break
+            length = self.length
+            if pair_index and first_rest:
+                # Lower pairs sit further apart; keep the same slack relative to their rest distance.
+                length *= connection_rest_length(arma_data, start_name, end_name) / first_rest
+            self._add_connection(context, arma_obj, start_bone, end_bone, length)
+            created += 1
+        if self.recursive and len(pairs) == 1:
+            self.report({'INFO'}, 'Recursive Creation: the bones are not in two swing chains with bones below them')
+        elif created > 1:
+            self.report({'INFO'}, f'Created {created} connections')
+        return {'FINISHED'}
+
+    def _add_connection(self, context, arma_obj, start_bone, end_bone, length):
+        sub_swing_data: SUB_PG_sub_swing_data = arma_obj.data.sub_swing_data
         new_connection: SUB_PG_swing_connection = sub_swing_data.connections.add()
-        new_connection.start_bone_name = self.start_bone_name
-        new_connection.end_bone_name = self.end_bone_name
+        new_connection.start_bone_name = start_bone.name
+        new_connection.end_bone_name = end_bone.name
         new_connection.radius = self.radius
-        new_connection.length = self.length
+        new_connection.length = length
         new_connection.blender_object = create_meshes.make_connection_obj(
             connection_name= f'{new_connection.start_bone_name} -> {new_connection.end_bone_name}',
             radius= new_connection.radius,
@@ -1895,7 +1949,30 @@ class SUB_OP_swing_data_connection_add(Operator):
         add_hash_to_param_labels(new_connection.start_bone_name.lower(), new_connection.start_bone_name.lower())
         add_hash_to_param_labels(new_connection.end_bone_name.lower(), new_connection.end_bone_name.lower())
 
-        return {'FINISHED'}
+
+def connection_pairs(sub_swing_data, start_name, end_name, recursive):
+    """(start, end) bone names to connect; recursive pairs bones further down two chains in step."""
+    pairs = [(start_name, end_name)]
+    if not recursive:
+        return pairs
+
+    def locate(name):
+        for chain in sub_swing_data.swing_bone_chains:
+            names = [swing_bone.name for swing_bone in chain.swing_bones]
+            if name in names:
+                return names, names.index(name)
+        return None, -1
+
+    start_chain, start_index = locate(start_name)
+    end_chain, end_index = locate(end_name)
+    if start_chain is None or end_chain is None or start_chain is end_chain:
+        return pairs
+    step = 1
+    while start_index + step < len(start_chain) and end_index + step < len(end_chain):
+        pairs.append((start_chain[start_index + step], end_chain[end_index + step]))
+        step += 1
+    return pairs
+
 
 class SUB_OP_swing_data_connection_remove(Operator):
     bl_description = 'Delete the selected connection collision from the swing data'
