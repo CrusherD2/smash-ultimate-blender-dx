@@ -351,6 +351,7 @@ classes = [
     source.updater.prompt.SUB_OP_update_skip_version,
     source.updater.prompt.SUB_OP_update_clear_skipped,
     source.updater.prompt.SUB_OP_whats_new,
+    source.rig.facial.eye_material_custom_vector_31_modal.SUB_OP_eye_material_custom_vector_31_modal,
     source.rig.facial.eye_rig.SUB_OT_setup_eye_cv31,
     source.rig.facial.eye_rig.SUB_OT_measure_pupil_centre,
     source.rig.facial.eye_rig.SUB_OT_add_eye_look_control,
