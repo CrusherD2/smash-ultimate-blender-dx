@@ -38,3 +38,22 @@ assert not errors, errors
 prefs_module._restore_toolbar_settings()
 assert snapshot() == []
 print('TOOLBAR DISABLE / ENABLE PERSISTENCE PASSED')
+
+# Fields from another add-on version are skipped instead of discarding every saved button.
+import json
+from unittest.mock import patch
+prefs_module._toolbar_settings_path().write_text(json.dumps(
+    [{'label': 'Kept', 'idname': 'sub.set_fps_preset', 'removed_field': 1}]), encoding='utf-8')
+prefs_module.get_addon_preferences().toolbar_buttons.clear()
+prefs_module._restore_toolbar_settings()
+assert [item.label for item in prefs_module.get_addon_preferences().toolbar_buttons] == ['Kept']
+# A save that fails must not leave the add-on half-registered or a temp file behind.
+folder = prefs_module._toolbar_settings_path().parent
+with patch.object(prefs_module.os, 'replace', side_effect=PermissionError('read-only')):
+    addon_utils.disable(MODULE, default_set=True, handle_error=on_error)
+assert not errors, errors
+assert not any(path.suffix == '.tmp' for path in folder.iterdir()), list(folder.iterdir())
+assert not hasattr(bpy.types, 'SUB_PG_toolbar_button')
+addon_utils.enable(MODULE, default_set=True, handle_error=on_error)
+assert not errors, errors
+print('TOOLBAR SETTINGS ROBUSTNESS PASSED')

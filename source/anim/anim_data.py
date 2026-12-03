@@ -1373,8 +1373,6 @@ def dummy_update(self, context):
     '''
     This is needed to force blender to update the driver values when updating via a modal.
     '''
-    if _is_playing_animation():
-        return
     if not bpy.app.timers.is_registered(_style_visibility_soon):
         bpy.app.timers.register(_style_visibility_soon, first_interval=0.05)
 
@@ -1385,8 +1383,9 @@ def _is_playing_animation():
 
 
 def _style_visibility_soon():
+    # Styling during playback costs frames; wait for it to stop instead of dropping the edit.
     if _is_playing_animation():
-        return None
+        return 0.25
     try:
         apply_dopesheet_key_colors()
         for obj in bpy.data.objects:

@@ -15,12 +15,14 @@ for screens, expected in (([], False), ([None], False),
     with patch.object(anim_data, 'bpy', SimpleNamespace(context=context)):
         assert anim_data._is_playing_animation() is expected
 
+# Edits made during playback are styled once it stops, not dropped.
 with patch.object(anim_data, '_is_playing_animation', return_value=True), \
+        patch.object(bpy.app.timers, 'is_registered', return_value=False), \
         patch.object(bpy.app.timers, 'register') as register, \
         patch.object(anim_data, 'apply_dopesheet_key_colors') as style:
     anim_data.dummy_update(None, bpy.context)
-    assert anim_data._style_visibility_soon() is None
-    register.assert_not_called()
+    register.assert_called_once_with(anim_data._style_visibility_soon, first_interval=0.05)
+    assert anim_data._style_visibility_soon() == 0.25
     style.assert_not_called()
 
 with patch.object(anim_data, '_is_playing_animation', return_value=False), \

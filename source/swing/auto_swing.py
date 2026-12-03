@@ -57,6 +57,10 @@ _MAX_CONNECTION_SLACK = 1.45
 _ROOT_BONE_NAMES = frozenset(('trans', 'rot', 'object', 'object2', 'throw', 'legc'))
 
 
+class NothingToSwing(ValueError):
+    """Raised before Auto Swing changes anything."""
+
+
 @dataclass
 class Skin:
     names: tuple  # skeleton bone names, matching the solver order
@@ -278,8 +282,6 @@ def find_clipping(context, arm_obj, skin, frames, progress=None, swing_bones=Non
     rest_tree = _body_tree(skin, skin.points)
     if rest_tree is None or not len(skin.cloth):
         return Clipping()
-    # Layered clothing can already sit slightly inside another mesh at rest; only count deeper clipping.
-    rest_depth = _depths(rest_tree, skin.points[skin.cloth])[0]
     result = Clipping()
     parents = {name: definition[i]['parent_index'] for i, name in enumerate(names)}
     index_of = {name: i for i, name in enumerate(names)}
@@ -294,6 +296,12 @@ def find_clipping(context, arm_obj, skin, frames, progress=None, swing_bones=Non
             return False
         owners = {int(bone): driven(int(bone)) for bone in np.unique(skin.cloth_bone)}
         counted = np.array([owners[int(bone)] for bone in skin.cloth_bone], dtype=bool)
+    # Depth queries are the slow part, so only the counted cloth vertices are tested.
+    tested = np.flatnonzero(counted)
+    if not len(tested):
+        return result
+    # Layered clothing can already sit slightly inside another mesh at rest; only count deeper clipping.
+    rest_depth = _depths(rest_tree, skin.points[skin.cloth[tested]])[0]
     conn_info = []
     for conn in arm_obj.data.sub_swing_data.connections:
         a, b = arm_obj.data.bones.get(conn.start_bone_name), arm_obj.data.bones.get(conn.end_bone_name)
@@ -318,9 +326,13 @@ def find_clipping(context, arm_obj, skin, frames, progress=None, swing_bones=Non
                 matrices = session.pose(animated, 1.0, False)
                 points = poser.pose(matrices)
                 tree = _body_tree(skin, points)
-                depth, face = _depths(tree, points[skin.cloth])
-                depth -= rest_depth
-                clipped = np.flatnonzero((depth > _CLIP_DEPTH) & (face >= 0) & counted)
+                tested_depth, tested_face = _depths(tree, points[skin.cloth[tested]])
+                tested_depth -= rest_depth
+                # Indices stay positions in skin.cloth, which the stages below look vertices up by.
+                depth = np.zeros(len(skin.cloth))
+                face = np.full(len(skin.cloth), -1, dtype=np.int64)
+                depth[tested], face[tested] = tested_depth, tested_face
+                clipped = tested[(tested_depth > _CLIP_DEPTH) & (tested_face >= 0)]
                 pairs = set()
                 for i in clipped.tolist():
                     name = names[int(skin.cloth_bone[i])]
@@ -781,12 +793,12 @@ def auto_swing(context, arm_obj, margin=0.05, passes=4, frames=None, progress=No
     ssd = arm_data.sub_swing_data
     groups = chain_groups(ssd, only_group)
     if not groups:
-        raise ValueError('No swing chains are in an included Auto Swing group')
+        raise NothingToSwing('No swing chains are in an included Auto Swing group')
     swing_names = swing_bone_names(arm_data)
     names, _ = live_physics._skeleton(arm_obj)
     skin = build_skin(arm_obj, mesh_objects(context.scene, arm_obj), names, swing_names)
     if skin is None or not len(skin.cloth):
-        raise ValueError('No visible mesh is weighted to the swing bones')
+        raise NothingToSwing('No visible mesh is weighted to the swing bones')
     if frames is None:
         start, end = live_physics._playback_range(context.scene)
         frames = list(range(start, end + 1))
@@ -1573,8 +1585,7 @@ class SUB_OT_swing_auto_swing(Operator):
         if not (swing_native.library_path() and swing_native.library_path().is_file()):
             self.report({'ERROR'}, 'The live swing library is missing, so the animation cannot be simulated')
             return {'CANCELLED'}
-        if not ssd.swing_groups:
-            detect_groups(arm_obj.data)
+        detected = not ssd.swing_groups and detect_groups(arm_obj.data) > 0
         only_group = None
         if self.scope == 'ACTIVE':
             if _active_group(ssd) is None:
@@ -1589,7 +1600,8 @@ class SUB_OT_swing_auto_swing(Operator):
                                 progress=window_manager.progress_update, only_group=only_group)
         except (ValueError, RuntimeError, swing_native.SwingPhysicsError) as error:
             self.report({'ERROR'}, str(error))
-            return {'CANCELLED'}
+            # CANCELLED skips the undo push, so keep it for failures that changed nothing.
+            return {'CANCELLED'} if isinstance(error, NothingToSwing) and not detected else {'FINISHED'}
         finally:
             window_manager.progress_end()
         message = (f'Clipping frames: {report.clipping_before} -> {report.clipping_frames} of {report.tested_frames}, '
