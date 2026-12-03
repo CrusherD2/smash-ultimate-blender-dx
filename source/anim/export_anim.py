@@ -1475,6 +1475,10 @@ def _export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: b
         object_level_transform_reported = False
         for fcurve in get_all_action_fcurves(arma.animation_data.action):
             yield
+            # Skip empty fcurves (no keyframes, sampled points, or modifiers) so
+            # bones without keyframes are never exported.
+            if not (len(fcurve.keyframe_points) or len(fcurve.sampled_points) or len(fcurve.modifiers)):
+                continue
             # Stored IK channels already contribute through the visual FK bake.
             if fcurve.data_path in stored_ik_paths:
                 continue
@@ -1544,6 +1548,8 @@ def _export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: b
                         bone_name_to_scale_values[bone_name][index].y = fcurve.evaluate(frame)
                     elif fcurve.array_index == 2:
                         bone_name_to_scale_values[bone_name][index].z = fcurve.evaluate(frame)
+            else:
+                continue
             animated_pose_bone = arma.pose.bones.get(bone_name)
             if animated_pose_bone is not None:
                 animated_pose_bones.add(animated_pose_bone)
