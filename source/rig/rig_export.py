@@ -410,9 +410,14 @@ def temporary_rig_bake(
             # Unkeyed bones (including rig controls and stored _IK channels) must
             # evaluate from rest pose (matching plain F-curve export), not whatever
             # a prior action or viewport pose left behind. Restored in finally.
+            # Eye option sliders are settings, not animation: an unkeyed Invert X/Y
+            # toggle must keep its value or the exported look flips.
+            settings = {eye_rig.EYE_OPT_INVERT_X, eye_rig.EYE_OPT_INVERT_Y,
+                        eye_rig.EYE_OPT_PUPIL, eye_rig.EYE_OPT_MEASURE}
             ident = Matrix.Identity(4)
             for pb in obj.pose.bones:
-                pb.matrix_basis = ident
+                if pb.name not in settings:
+                    pb.matrix_basis = ident
             saved_ik_props = _snapshot_and_reset_stored_ik_props(obj)
             sap_channels = _sap_channels(obj.data) if data_stack else {}
             sap_samples = {key: [] for key in sap_channels}

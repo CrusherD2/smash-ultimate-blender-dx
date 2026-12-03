@@ -1,7 +1,9 @@
 """Bake evaluated visual transforms, with isolated Blender processes per batch.
 
 No Blender RNA or dependency graph is accessed by Python worker threads.
-Every clip starts from rest and writes complete transforms, including rest keys.
+Every clip starts from rest and writes complete transforms, including rest keys,
+unless ``skip_unkeyed`` asks for sparse clips (bones the source never keys and
+that stay at rest get no curves).
 """
 from __future__ import annotations
 
@@ -1205,7 +1207,8 @@ def _live_samples(context, source, dest, actions, names, bases, slots):
 
 def bake_visual_actions(context, source, dest, actions, fake_user_new=True,
                         clear_users_old=True, bone_names=None, interp_name='LINEAR',
-                        parallel=True, log_label='Bake Visual', use_retarget_clean=True):
+                        parallel=True, log_label='Bake Visual', use_retarget_clean=True,
+                        skip_unkeyed=False):
     """Both UI bake modes share this transactional, complete visual bake."""
     del use_retarget_clean, bone_names
     actions = list(dict.fromkeys(actions))
@@ -1223,15 +1226,19 @@ def bake_visual_actions(context, source, dest, actions, fake_user_new=True,
     frame, subframe = context.scene.frame_current, context.scene.frame_subframe
     bases = [list(map(list, obj.matrix_basis)) for obj in (source, dest)]
     write_specs = _build_bone_write_specs(dest, names)
-    dest_source_map = _build_dest_source_bone_map(source, dest)
-    action_keyed_meta = []
-    for act in actions:
-        src_bones, src_obj_keyed = _action_keyed_channels(act)
-        dest_keyed = {
-            dest_name for dest_name, drivers in dest_source_map.items()
-            if drivers & src_bones
-        }
-        action_keyed_meta.append((dest_keyed, src_obj_keyed))
+    if skip_unkeyed:
+        dest_source_map = _build_dest_source_bone_map(source, dest)
+        action_keyed_meta = []
+        for act in actions:
+            src_bones, src_obj_keyed = _action_keyed_channels(act)
+            dest_keyed = {
+                dest_name for dest_name, drivers in dest_source_map.items()
+                if drivers & src_bones
+            }
+            action_keyed_meta.append((dest_keyed, src_obj_keyed))
+    else:
+        # Complete clips: every bone is written, rest keys included.
+        action_keyed_meta = [(None, False)] * len(actions)
     original_names = [action.name for action in actions]
     original_fake = [action.use_fake_user for action in actions]
     slots = [getattr(source.animation_data, 'action_slot_handle', None)
@@ -1328,10 +1335,11 @@ def bake_visual_actions(context, source, dest, actions, fake_user_new=True,
 
 
 def bake_visible_actions(context, source_armature, dest_armature, actions_to_bake,
-                         fake_user_new=True, clear_users_old=True, keep_ik_bones=True):
+                         fake_user_new=True, clear_users_old=True, keep_ik_bones=True,
+                         skip_unkeyed=False):
     pairs = bake_visual_actions(context, source_armature, dest_armature, actions_to_bake,
                                 fake_user_new=fake_user_new, clear_users_old=clear_users_old,
-                                log_label='Bake Visible')
+                                log_label='Bake Visible', skip_unkeyed=skip_unkeyed)
     return len(pairs)
 
 

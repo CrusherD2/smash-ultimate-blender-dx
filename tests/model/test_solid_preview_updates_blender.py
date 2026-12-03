@@ -113,9 +113,12 @@ try:
     bpy.ops.object.mode_set(mode='OBJECT')
     obj.parent=rig
     scene.sub_scene_properties.eye_look_live_preview=True
-    compute=eye.compute_cv31
+    compute=eye.compute_eyes_cv31
     signature=preview._uv_signature
-    eye.compute_cv31=lambda arma,bone,ssp:(bone.location.x,bone.location.x,0,1)
+    def fake_eyes(arma,ssp):
+        x=arma.pose.bones[eye.EYE_CTRL_BONE].location.x
+        return {'EyeL':(x,0,1),'EyeR':(x,0,1)}
+    eye.compute_eyes_cv31=fake_eyes
     try:
         for _ in range(3):
             bpy.context.view_layer.update()
@@ -127,7 +130,7 @@ try:
         preview.sync(scene)
         assert np.max(np.abs(live_first-preview._pixels(mat.node_tree.nodes[preview.NODE].image)))>.2
     finally:
-        eye.compute_cv31=compute
+        eye.compute_eyes_cv31=compute
         preview._uv_signature=signature
     # Shading-mode changes restore and re-engage cached previews without a
     # texture rebuild, even when no material/animation input has changed.

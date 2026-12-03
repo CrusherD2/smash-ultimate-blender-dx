@@ -2538,6 +2538,16 @@ def _eye_autokey_reset_post(_dummy=None):
     _seed_eye_autokey_snapshots()
 
 
+def _eye_center_selected_in_pose(obj):
+    if getattr(obj, 'mode', None) != 'POSE':
+        return False
+    bone = obj.data.bones.get(EYE_CTRL_BONE)
+    if bone is None:
+        return False
+    from ...core.blender_compat import is_pose_bone_selected
+    return bool(is_pose_bone_selected(obj.pose.bones[EYE_CTRL_BONE]))
+
+
 @bpy.app.handlers.persistent
 def _eye_autokey_depsgraph_post(scene, _depsgraph=None):
     global _eye_autokey_syncing
@@ -2566,6 +2576,10 @@ def _eye_autokey_depsgraph_post(scene, _depsgraph=None):
         loc_changed = any(v is not None for v in curr_loc) and curr_loc != prev_loc
         scale_changed = any(v is not None for v in curr_scale) and curr_scale != prev_scale
         if not (loc_changed or scale_changed):
+            continue
+        # Only edits made while posing BL_EyeLook propagate; key changes from tools
+        # run with it unselected or outside Pose Mode leave the L/R controls alone.
+        if not _eye_center_selected_in_pose(obj):
             continue
         _eye_autokey_syncing = True
         try:
@@ -2867,6 +2881,7 @@ def add_eye_look_control_bone(
             side.normalize()
         eyes = eye_meshes(arma)
         half_sep = None
+        left_sign = 1.0
         if eyes:
             from ...model.export_model import trim_name
             zs = []
@@ -2886,14 +2901,19 @@ def add_eye_look_control_bone(
             if zs:
                 base.z = sum(zs) / len(zs)
             if lat_l and lat_r:
-                sep = abs((sum(lat_l) / len(lat_l)) - (sum(lat_r) / len(lat_r))) * 0.5
+                diff = (sum(lat_l) / len(lat_l)) - (sum(lat_r) / len(lat_r))
+                sep = abs(diff) * 0.5
                 if sep > size * 0.05:
                     half_sep = sep
+                    left_sign = 1.0 if diff >= 0.0 else -1.0
             elif lat_l or lat_r:
                 vals = lat_l or lat_r
-                sep = abs(sum(vals) / len(vals))
+                mean = sum(vals) / len(vals)
+                sep = abs(mean)
                 if sep > size * 0.05:
                     half_sep = sep
+                    # Put each control on its own eye's side, whichever way the model faces.
+                    left_sign = (1.0 if mean >= 0.0 else -1.0) * (1.0 if lat_l else -1.0)
         half_sep = max(half_sep if half_sep is not None else size * 0.45, size * 0.25)
 
         offset = forward * (distance * size)
@@ -2907,7 +2927,7 @@ def add_eye_look_control_bone(
             ctrl.use_connect = False
 
         child_size = size * 0.65
-        for child_name, sign in ((EYE_CTRL_L, 1.0), (EYE_CTRL_R, -1.0)):
+        for child_name, sign in ((EYE_CTRL_L, left_sign), (EYE_CTRL_R, -left_sign)):
             child = ebs.new(child_name)
             child.head = ctrl.head + side * (sign * half_sep)
             child.tail = child.head + forward * child_size
