@@ -2740,6 +2740,12 @@ class BakeConstrainedActions(bpy.types.Operator):
         default=True,
     )
 
+    skip_unkeyed_bones: BoolProperty(
+        name="Skip Unkeyed Bones",
+        description="Only key bones the source animation keys, or that the bind actually moves away from rest; other bones get no curves (sparse clips). Off writes every bone, including rest keys",
+        default=False,
+    )
+
     def draw(self, context):
         layout = self.layout
         column = layout.column()
@@ -2864,6 +2870,7 @@ class BakeConstrainedActions(bpy.types.Operator):
                     parallel=True,
                     log_label="Bake Constrained",
                     use_retarget_clean=True,
+                    skip_unkeyed=self.skip_unkeyed_bones,
                 )
                 baked_total += len(pairs)
                 first_baked = pairs[0][1] if pairs else None

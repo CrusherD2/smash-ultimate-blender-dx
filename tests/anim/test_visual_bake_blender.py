@@ -231,7 +231,8 @@ def check_unkeyed_bones_skipped_in_retarget_bake():
     source.pose.bones['child'].keyframe_insert('location', frame=1)
 
     pairs = baker.bake_visual_actions(
-        bpy.context, source, dest, [dense, sparse, rest_keyed], parallel=False
+        bpy.context, source, dest, [dense, sparse, rest_keyed], parallel=False,
+        skip_unkeyed=True,
     )
     from _ultimate_bake_worker.source.anim.fcurve_compat import get_all_action_fcurves
 
@@ -262,6 +263,11 @@ def check_unkeyed_bones_skipped_in_retarget_bake():
     bpy.context.scene.frame_set(3)
     bpy.context.view_layer.update()
     assert abs(dest.pose.bones['child'].location.x) < 1e-5
+    # Off by default: every bone is written, rest keys included, as before PR #5.
+    sparse_again = clip(source, 'SparseDefault', sparse=True)
+    full = baker.bake_visual_actions(bpy.context, source, dest, [sparse_again], parallel=False)
+    full_bones, _ = keyed_bones(full[0][1])
+    assert full_bones == {pb.name for pb in dest.pose.bones}, full_bones
     print('PASS retarget bake skips unmapped/unkeyed bones and resets pose on action switch')
 
 

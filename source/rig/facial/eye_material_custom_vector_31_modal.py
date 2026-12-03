@@ -23,9 +23,17 @@ class SUB_OP_eye_material_custom_vector_31_modal(Operator):
 
     @classmethod
     def poll(cls, context):
-        if context.object is None:
+        obj = context.object
+        if obj is None or obj.type != 'ARMATURE':
             return False
-        return context.object.type == 'ARMATURE'
+        from .eye_rig import has_eye_look_controls
+        if has_eye_look_controls(obj):
+            # Live preview shows the bones, and Bake overwrites CustomVector31,
+            # so edits made here would be invisible and then lost.
+            cls.poll_message_set("Eye Look control bones drive CustomVector31 here; "
+                                 "move BL_EyeLook / BL_EyeLookL / BL_EyeLookR instead")
+            return False
+        return True
 
     def execute(self, context):
         return {'FINISHED'}
