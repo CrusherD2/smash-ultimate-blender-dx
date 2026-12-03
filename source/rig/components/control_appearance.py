@@ -39,7 +39,7 @@ def controls(obj):
     result = {}
     for kind, names, target, pole in ik_channels.chains(obj):
         result[target] = (kind, target, 'box', 'builtin.transform')
-        result[pole] = (kind, target, 'diamond', 'builtin.move')
+        result[pole] = (kind, target, 'diamond', 'builtin.transform' if kind == 'ARMS' else 'builtin.move')
         feet = ik_channels.foot_controls(names, obj)
         toe = ik_channels.toe_articulation(obj, names)
         for name in (list(feet[:2]) if feet else []) + ([toe[0]] if toe else []):
