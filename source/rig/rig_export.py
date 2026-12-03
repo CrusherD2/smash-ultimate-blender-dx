@@ -135,11 +135,9 @@ def temporary_rig_bake(
             for fc in list(get_all_action_fcurves(action, id_type='OBJECT')):
                 if fc.data_path in transform_paths:
                     remove_fcurve(action, fc, id_type='OBJECT')
-            eye = (
-                obj.pose.bones.get(eye_rig.EYE_CTRL_BONE) if include_material else None
-            )
+            has_eye = eye_rig.has_eye_look_controls(obj) if include_material else False
             tracks = []
-            if eye and hasattr(obj.data, 'sub_anim_properties'):
+            if has_eye and hasattr(obj.data, 'sub_anim_properties'):
                 for ti, track in enumerate(obj.data.sub_anim_properties.mat_tracks):
                     if track.name not in eye_rig.EYE_TRACKS:
                         continue
@@ -181,14 +179,13 @@ def temporary_rig_bake(
                     if value is not None:
                         samples.append((frame, value))
                 if tracks:
-                    left, right, vertical, pupil = eye_rig.compute_cv31(
-                        obj, eye, context.scene.sub_scene_properties
+                    eyes = eye_rig.compute_eyes_cv31(
+                        obj, context.scene.sub_scene_properties
                     )
                     for ti, pi, name in tracks:
+                        u, vertical, pupil = eyes[name]
                         path = f'sub_anim_properties.mat_tracks[{ti}].properties[{pi}].custom_vector'
-                        material_writer.stash_channel(
-                            path, 2, frame, left if name == 'EyeL' else right, name
-                        )
+                        material_writer.stash_channel(path, 2, frame, u, name)
                         material_writer.stash_channel(path, 3, frame, vertical, name)
                         if pupil is not None:
                             for axis in (0, 1):
