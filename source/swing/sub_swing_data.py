@@ -11,6 +11,7 @@ from math import(
 # 3rd Party Imports
 # Local Project Imports
 from ..model.tools import create_meshes
+from .swing_types import SWING_TYPES, type_items
 
 def _deduplicate_name(name: str, other_names: set[str]) -> str:
     if name not in other_names:
@@ -127,24 +128,39 @@ def swing_bone_update(self, context):
         )
 
 class SUB_PG_swing_bone(PropertyGroup):
-    air_resistance: FloatProperty(name='Air Resistance', default=1.0)
-    water_resistance: FloatProperty(name='Water Resistance', default=1.0)
+    air_resistance: FloatProperty(name='Air Resistance', default=1.0,
+        description='How stiff the bone is in the air. Higher values keep it steadier while the character moves or falls')
+    water_resistance: FloatProperty(name='Water Resistance', default=1.0,
+        description='Like Air Resistance, but in water')
     #min_angle_z: FloatProperty(name='Min Angle Z')
     #max_angle_z: FloatProperty(name='Max Angle Z')
-    angle_z: FloatVectorProperty(name='Angle Z Min/Max', size=2, unit='ROTATION', default=(radians(-180),radians(180)))
+    angle_z: FloatVectorProperty(name='Angle Z Min/Max', size=2, unit='ROTATION', default=(radians(-180),radians(180)),
+        description='Minimum and maximum swing on the Z axis. Rotate the bone in Pose Mode and set these where the mesh '
+                    'starts clipping, e.g. a cape that clips past 45° gets a maximum of 45°')
     #min_angle_y: FloatProperty(name='Min Angle Y')
     #max_angle_y: FloatProperty(name='Max Angle Y')
-    angle_y: FloatVectorProperty(name='Angle X Min/Max', size=2, unit='ROTATION', default=(radians(-180),radians(180))) # Smash and blender have different primary bone axis (X & Y)
+    angle_y: FloatVectorProperty(name='Angle X Min/Max', size=2, unit='ROTATION', default=(radians(-180),radians(180)),
+        description='Minimum and maximum swing on the X axis. Rotate the bone in Pose Mode and set these where the mesh '
+                    'starts clipping') # Smash and blender have different primary bone axis (X & Y)
     #collision_size_tip: FloatProperty(name='Collision Size Tip')
     #collision_size_root: FloatProperty(name='Collision Size Root')
-    collision_size: FloatVectorProperty(name='Collision Size Head/Tail', size=2, unit='LENGTH', min=0.0, default=(1.0, 1.0), update=swing_bone_update)
-    friction_rate: FloatProperty(name='Friction Rate', default=1.0)
-    goal_strength: FloatProperty(name='Goal Strength', default=1.0)
-    inertial_mass: FloatProperty(name='Mass', default=1.0)
-    local_gravity: FloatProperty(name='Local Gravity', default=1.0)
-    fall_speed_scale: FloatProperty(name='Fall Speed Scale', default=1.0)
-    ground_hit: BoolProperty(name='Ground Hit', default=True)
-    wind_affect: FloatProperty(name='Wind Affect', default=1.0)
+    collision_size: FloatVectorProperty(name='Collision Size Head/Tail', size=2, unit='LENGTH', min=0.0, default=(1.0, 1.0), update=swing_bone_update,
+        description='Radius of the bone at its head and tail when it hits collision shapes; roughly match the mesh. '
+                    'If it touches its own collision shapes in the rest pose, the bone may twitch')
+    friction_rate: FloatProperty(name='Friction Rate', default=1.0,
+        description='How slippery the bone is when it collides. Usually 1')
+    goal_strength: FloatProperty(name='Goal Strength', default=1.0,
+        description='How hard the bone pulls back to its default pose. High for stiff parts like antennas, low for capes')
+    inertial_mass: FloatProperty(name='Mass', default=1.0,
+        description='Weight of the bone. Higher values give heavier movement')
+    local_gravity: FloatProperty(name='Local Gravity', default=1.0,
+        description='How floaty the bone is. 1 is normal, lower is floatier, above 1 falls faster')
+    fall_speed_scale: FloatProperty(name='Fall Speed Scale', default=1.0,
+        description='Fall speed multiplier. Usually 1')
+    ground_hit: BoolProperty(name='Ground Hit', default=True,
+        description='Let the bone collide with the floor')
+    wind_affect: FloatProperty(name='Wind Affect', default=1.0,
+        description='Wind multiplier on stages with wind. 0 ignores wind, 1 is normal, above 1 is stronger')
     collisions: CollectionProperty(type=SUB_PG_swing_bone_collision)
     # Properties Below are for UI Only
     name: StringProperty(name='Swing Bone Name') # The swing.prc doesn't track individual bone names
@@ -168,6 +184,8 @@ class SUB_PG_swing_bone_chain(PropertyGroup):
     unk_8: IntProperty(name='0x0f7316a113', default=0)
     swing_bones: CollectionProperty(type=SUB_PG_swing_bone)
     # Properties below are for UI Only
+    paste_collisions_to_chain: BoolProperty(name='Whole Chain', default=False,
+        description='Replace collisions on every bone in this chain when pasting')
     active_swing_bone_index: IntProperty(name='Active Bone Index', default=0, options={'HIDDEN'},)
     # Ok so it turns out bones cant be used for pointer props when made thru python
     # Testing Pointer Properties Instead
@@ -346,6 +364,24 @@ def _follow_active_bone_update(self, _context):
     self.followed_bone_name = ''
 
 
+def connection_rest_length(arm_data, start_name, end_name):
+    """Distance between two swing bones' tips at rest; connections shorter than this pull the chains together."""
+    def tip(bone):
+        return bone.children[0].head_local if bone.children else bone.tail_local
+    start, end = arm_data.bones.get(start_name), arm_data.bones.get(end_name)
+    if start is None or end is None:
+        return None
+    return (tip(start) - tip(end)).length
+
+
+def _draft_connection_bone_update(self, context):
+    if self.adding != 'CONNECTION' or context.object is None or context.object.type != 'ARMATURE':
+        return
+    length = connection_rest_length(context.object.data, self.start_bone_name, self.end_bone_name)
+    if length:
+        self.length = round(length, 3)
+
+
 class SUB_PG_swing_shape_draft(PropertyGroup):
     adding: EnumProperty(
         name='Adding Shape',
@@ -354,8 +390,8 @@ class SUB_PG_swing_shape_draft(PropertyGroup):
     )
     name: StringProperty(name='Name')
     bone_name: StringProperty(name='Bone')
-    start_bone_name: StringProperty(name='Start Bone')
-    end_bone_name: StringProperty(name='End Bone')
+    start_bone_name: StringProperty(name='Start Bone', update=_draft_connection_bone_update)
+    end_bone_name: StringProperty(name='End Bone', update=_draft_connection_bone_update)
     offset: FloatVectorProperty(name='Offset', size=3, subtype='XYZ_LENGTH')
     start_offset: FloatVectorProperty(name='Start Offset', size=3, subtype='XYZ')
     end_offset: FloatVectorProperty(name='End Offset', size=3, subtype='XYZ')
@@ -368,9 +404,60 @@ class SUB_PG_swing_shape_draft(PropertyGroup):
     ny: FloatProperty(name='Y', default=1.0)
     nz: FloatProperty(name='Z', default=1.0)
     distance: FloatProperty(name='Distance', default=1.0)
-    length: FloatProperty(name='Length', min=0.0, default=1.0)
+    length: FloatProperty(name='Length', min=0.0, default=1.0,
+        description='Furthest the two bone tips may spread apart; filled with their rest distance when both bones are set')
     attach_to_bone: BoolProperty(name='Collide With Active Swing Bone', default=True)
     attach_to_chain: BoolProperty(name='Collide With Whole Chain', default=False)
+    recursive: BoolProperty(name='Recursive Creation', default=False,
+        description='When both bones are in swing chains, also connect the following bones of each chain pairwise')
+
+
+class SUB_PG_swing_group_chain(PropertyGroup):
+    # name: the swing bone chain's name
+    pass
+
+
+_UNTUNED_VALUES = ('air_resistance', 'water_resistance', 'friction_rate', 'goal_strength', 'inertial_mass',
+                   'local_gravity', 'fall_speed_scale', 'wind_affect')
+
+
+def chains_untuned(ssd, chain_names):
+    """True when every bone still has the values a new chain starts with (nothing tuned yet)."""
+    full = radians(180) - 1e-4
+    for name in chain_names:
+        chain = ssd.swing_bone_chains.get(name)
+        if chain is None:
+            continue
+        for bone in chain.swing_bones:
+            if any(abs(getattr(bone, prop) - 1.0) > 1e-6 for prop in _UNTUNED_VALUES):
+                return False
+            if any(abs(limit) < full for limit in (*bone.angle_z, *bone.angle_y)):
+                return False
+    return True
+
+
+def _swing_group_type_update(self, context):
+    kind = SWING_TYPES[self.swing_type]
+    self.connect_chains = kind.connect
+    # Vanilla values beat new-chain defaults, but overwriting values someone already tuned made results worse.
+    self.use_vanilla_physics = (self.swing_type != 'CUSTOM'
+                                and chains_untuned(self.id_data.sub_swing_data, [item.name for item in self.chains]))
+
+
+class SUB_PG_swing_group(PropertyGroup):
+    swing_type: EnumProperty(
+        name='Type', items=type_items(), default='CUSTOM', update=_swing_group_type_update,
+        description='What these chains are; Auto Swing uses the matching vanilla physics and collisions')
+    chains: CollectionProperty(type=SUB_PG_swing_group_chain)
+    active_chain_index: IntProperty(name='Active Chain', default=0, options={'HIDDEN'})
+    use_vanilla_physics: BoolProperty(
+        name='Vanilla Physics', default=False,
+        description='Set mass, goal strength, gravity, resistance, limits and sizes from vanilla chains of this type. '
+                    'On by default only for chains that still have new-chain values; turn off to keep your own')
+    connect_chains: BoolProperty(
+        name='Connect Neighbors', default=False,
+        description='Connect side-by-side chains of this group at every bone, like vanilla skirts and capes')
+    enabled: BoolProperty(name='Include', default=True, description='Include this group when running Auto Swing')
 
 
 class SUB_PG_sub_swing_data(PropertyGroup):
@@ -425,6 +512,8 @@ class SUB_PG_sub_swing_data(PropertyGroup):
     # Hack since prop_search doesn't allow filtering. Still doesn't work for the UI, but for operators it will
     armature_swing_bones: CollectionProperty(type=SUB_PG_armature_swing_bone)
     armature_swing_bone_children: CollectionProperty(type=SUB_PG_armature_swing_bone_children)
+    swing_groups: CollectionProperty(type=SUB_PG_swing_group)
+    active_swing_group_index: IntProperty(name='Active Swing Group', default=0, options={'HIDDEN'})
 
 # Bone.sub_swing_blender_bone_data
 # This is so the user can click on a swing bone in the scene and get info from it.
@@ -647,7 +736,7 @@ class SUB_OT_swing_bone_paste_collisions(bpy.types.Operator):
         return active_bone is not None
 
     def execute(self, context):
-        ssd, _, active_bone = _active_chain_and_bone(context)
+        ssd, active_chain, active_bone = _active_chain_and_bone(context)
         if active_bone is None:
             return {'CANCELLED'}
         collision_data = context.scene["swing_bone_collision_clipboard"]
@@ -679,12 +768,14 @@ class SUB_OT_swing_bone_paste_collisions(bpy.types.Operator):
                 seen.add(key)
                 resolved.append(key)
 
-        active_bone.collisions.clear()
-        for ctype, cindex in resolved:
-            new_collision = active_bone.collisions.add()
-            new_collision.collision_type = ctype
-            new_collision.collision_index = cindex
-        active_bone.active_collision_index = 0
+        targets = active_chain.swing_bones if active_chain.paste_collisions_to_chain else (active_bone,)
+        for bone in targets:
+            bone.collisions.clear()
+            for ctype, cindex in resolved:
+                new_collision = bone.collisions.add()
+                new_collision.collision_type = ctype
+                new_collision.collision_index = cindex
+            bone.active_collision_index = 0
 
         if skipped:
             self.report({'WARNING'}, f"Pasted {len(resolved)} collision(s); skipped {skipped} missing on this armature")
