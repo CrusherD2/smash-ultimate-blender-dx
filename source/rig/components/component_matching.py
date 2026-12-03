@@ -502,17 +502,17 @@ def _match_slice_seconds():
 
 
 def match_animation(context, obj, start, end, include_fingers=False, match_ik=True, fingers_only=False,
-                    _creation_limbs=None):
+                    _creation_limbs=None, only_bones=None):
     result=None
     for event in match_animation_steps(context,obj,start,end,include_fingers,match_ik,fingers_only,
-                                       _creation_limbs=_creation_limbs):
+                                       _creation_limbs=_creation_limbs,only_bones=only_bones):
         if event[0]=='done':
             result=event[1]
     return result
 
 
 def match_animation_steps(context, obj, start, end, include_fingers=False, match_ik=True, fingers_only=False,
-                          _creation_limbs=None):
+                          _creation_limbs=None, only_bones=None):
     from .component_workflow import definitions
     from ..ik import ik_channels, ik_match_fast
     from ...anim.layers import anim_layers_compat
@@ -520,9 +520,13 @@ def match_animation_steps(context, obj, start, end, include_fingers=False, match
     from ...anim.fcurve_bulk import PoseKeyWriter
     from ...anim.fcurve_compat import get_all_action_fcurves
     components = [] if fingers_only else definitions(obj)
+    if only_bones is not None:
+        components = [c for c in components if any(b.bone in only_bones for b in c.bones)]
     if include_fingers:
         from .. import finger_sliders as fingers
         pairs=list(fingers._iter_finger_slider_constraints(obj))
+        if only_bones is not None:
+            pairs=[(pb,con) for pb,con in pairs if pb.name in only_bones]
         names={pb.name for pb,con in pairs}
         control_names={con.subtarget for pb,con in pairs
                        if con.type == 'TRANSFORM' and con.target == obj}
@@ -538,6 +542,9 @@ def match_animation_steps(context, obj, start, end, include_fingers=False, match
                        if r.get('component_id') in {c.uid for c in components if c.kind == 'IK'})
         creation_ik = CreationIKMatch(obj, targets)
     if not components and not (creation_ik and creation_ik.jobs):
+        if only_bones is not None:
+            yield ('done', (0, 0))
+            return
         raise ValueError('Build custom components first')
     if anim_layers_compat.viewport_driving_action(obj)[0] is None:
         raise ValueError('Select the original animation action first')

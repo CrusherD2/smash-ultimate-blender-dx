@@ -11,7 +11,8 @@ REVISION_KEY = 'sub_ik_rig_revision'
 # 2: one IK per limb matched 1:1 from FK; no correction bones or pole orbit.
 # 3: the solver follows FK joints moved by location keys, so controls sit on the visible hand/foot.
 # 4: solver keys live on the hand/foot and pole controls, so deleting control keys deletes them too.
-CURRENT_REVISION = 4
+# 5: reverse-foot target and toe basis keys also live on FootRollIK and ToeIK controls.
+CURRENT_REVISION = 5
 BACKUP_KEY = 'sub_ik_update_backup'
 BACKUP_SUFFIX = ' [before IK update]'
 SWITCH_PATHS = ('sub_use_ik', 'sub_use_ik_arms', 'sub_use_ik_legs')
@@ -22,7 +23,11 @@ def needs_update(obj):
     if obj.type != 'ARMATURE' or obj.library or obj.override_library or 'sub_pin_owner' in obj:
         return False
     revision = obj.data.get(REVISION_KEY, 0)
-    return (not isinstance(revision, int) or revision < CURRENT_REVISION) and bool(list(ik.chains(obj)))
+    if not isinstance(revision, int) or revision < 4:
+        return bool(list(ik.chains(obj)))
+    if revision < CURRENT_REVISION:
+        return ik.has_unstored_foot_bones(obj)
+    return False
 
 
 def has_nla_strips(obj):
@@ -332,7 +337,7 @@ def _update_in_place_plain(context, obj, remove_nla=False):
                 # The backup copy keeps its own tracks, so the strips and their actions survive there.
                 for track in list(obj.animation_data.nla_tracks):
                     obj.animation_data.nla_tracks.remove(track)
-            if obj.data.get(REVISION_KEY) == 3:
+            if obj.data.get(REVISION_KEY) in (3, 4):
                 # Same rig, only its solver keys move onto the controls; nothing is re-solved.
                 ik.ensure(obj, context)
                 rig.pause_ik_fk_mute_sync(paused)

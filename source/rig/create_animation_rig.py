@@ -663,6 +663,10 @@ def _ensure_trans_aim_bone(context, armature_obj):
 def _classify_bone(base_name):
     if base_name == 'BL_EyeLook':
         return ('box', 'THEME03', 0.18, True)
+    if base_name == 'BL_EyeLookL':
+        return ('circle', _LEFT_COLOR, 0.06, True)
+    if base_name == 'BL_EyeLookR':
+        return ('circle', _RIGHT_COLOR, 0.06, True)
     if base_name == _TRANS_AIM_BONE:
         return ('trans_orient', _RIGHT_COLOR, 0.55, False)
     if base_name.startswith('BL_') or _should_hide_bone(base_name):
@@ -832,16 +836,30 @@ def repair_foot_control_shapes(context, armature_obj):
 
 
 def apply_eye_look_shape(context, armature_obj):
-    """Give BL_EyeLook the same wireframe box style as the rest of the rig."""
-    pose_bone = armature_obj.pose.bones.get('BL_EyeLook')
+    """Give BL_EyeLook (box) and child BL_EyeLookL/R (circles) animation-rig widgets."""
+    from .facial.eye_rig import EYE_CTRL_BONE, EYE_CTRL_L, EYE_CTRL_R
+    pose_bone = armature_obj.pose.bones.get(EYE_CTRL_BONE)
     if pose_bone is None:
         return False
     char_scale = _estimate_character_scale(armature_obj)
+    child_l = armature_obj.pose.bones.get(EYE_CTRL_L)
+    child_r = armature_obj.pose.bones.get(EYE_CTRL_R)
+    box_h = char_scale * 0.14 if (child_l or child_r) else char_scale * 0.18
+    sep = 0.0
+    if child_l is not None:
+        sep = max(sep, (child_l.bone.head_local - pose_bone.bone.head_local).length)
+    if child_r is not None:
+        sep = max(sep, (child_r.bone.head_local - pose_bone.bone.head_local).length)
+    box_scale = (
+        (max(char_scale * 0.18, sep * 2.0 + char_scale * 0.14), box_h, box_h)
+        if sep > 1e-5
+        else char_scale * 0.18
+    )
     widget = _widget_object(context, 'box')
     _assign_shape(
         pose_bone,
         widget,
-        char_scale * 0.18,
+        box_scale,
         'THEME03',
         True,
         armature_obj,
@@ -854,6 +872,28 @@ def apply_eye_look_shape(context, armature_obj):
     _set_collection_visible(armature_obj.data, 'Eye Look', True)
     if collection is not None:
         assign_bone_to_collection(collection, armature_obj.data.bones[pose_bone.name])
+
+    circle = _widget_object(context, 'circle')
+    eye_radius = max(char_scale * 0.03, min(char_scale * 0.06, sep * 0.42 if sep > 1e-5 else char_scale * 0.06))
+    for child, color in ((child_l, _LEFT_COLOR), (child_r, _RIGHT_COLOR)):
+        if child is None:
+            continue
+        _assign_shape(
+            child,
+            circle,
+            eye_radius,
+            color,
+            True,
+            armature_obj,
+        )
+        if hasattr(child, 'custom_shape_translation'):
+            child.custom_shape_translation = (0.0, pose_bone.bone.length * 0.5, 0.0)
+        child.lock_location = (False, False, False)
+        child.lock_rotation = (True, True, True)
+        child.lock_rotation_w = True
+        child.bone.hide = False
+        if collection is not None:
+            assign_bone_to_collection(collection, armature_obj.data.bones[child.name])
     return True
 
 
@@ -3309,9 +3349,9 @@ class SUB_OP_bake_and_remove_rig(Operator):
         if armature_obj is None:
             return {'CANCELLED'}
         from .finger_sliders import has_finger_sliders
-        from .facial.eye_rig import EYE_CTRL_BONE
+        from .facial.eye_rig import has_eye_look_controls
         self.bake_fingers = has_finger_sliders(armature_obj)
-        self.bake_eyes = armature_obj.pose.bones.get(EYE_CTRL_BONE) is not None
+        self.bake_eyes = has_eye_look_controls(armature_obj)
         self.bake_ik = armature_has_ik(armature_obj)
         from .components.component_workflow import has_components
         self.bake_custom_components = has_components(armature_obj)
@@ -3563,7 +3603,7 @@ def _tool_id_for_pose_bone(pose_bone):
     Auto-switching every widget bone to Rotate stole Select Box and broke
     click-drag multi-select in Pose Mode.
     """
-    from .facial.eye_rig import EYE_CTRL_BONE, EYE_OPT_INVERT_X, EYE_OPT_INVERT_Y
+    from .facial.eye_rig import EYE_CTRL_BONES, EYE_OPT_INVERT_X, EYE_OPT_INVERT_Y
     from .finger_sliders import is_finger_pad_bone, is_finger_slider_bone, is_thumb_slider_bone
     name = canonical_bone_name(pose_bone.name)
     if pose_bone.bone.get('sub_component_control'):
@@ -3574,7 +3614,7 @@ def _tool_id_for_pose_bone(pose_bone):
         return "builtin.move"
     if _IK_BONE.match(name):
         return "builtin.transform"
-    if name == EYE_CTRL_BONE:
+    if name in EYE_CTRL_BONES:
         return "builtin.move"
     # Normal Smash bones keep whatever tool the user has (usually Select Box)
     return None

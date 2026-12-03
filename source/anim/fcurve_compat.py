@@ -242,6 +242,7 @@ _VIS_VALUE_PATH = re.compile(
 _MAT_PATH = re.compile(r'^sub_anim_properties\.mat_tracks\[\d+\]')
 _IK_FK_PATH = re.compile(r'^sub_use_ik_(arms|legs)$')
 _EYE_CTRL_BONE = 'BL_EyeLook'
+_EYE_CTRL_BONES = ('BL_EyeLook', 'BL_EyeLookL', 'BL_EyeLookR')
 _EYE_OPT_PREFIX = 'BL_Eye_'
 
 VISIBILITY_GROUP = 'Visibility'
@@ -298,7 +299,7 @@ def _canonical_fcurve_bone_name(name):
 
 def is_eye_control_bone_name(name):
     base = _canonical_fcurve_bone_name(name)
-    return base == _EYE_CTRL_BONE or base.startswith(_EYE_OPT_PREFIX)
+    return base in _EYE_CTRL_BONES or base.startswith(_EYE_OPT_PREFIX)
 
 
 def is_eye_control_fcurve(fcurve):
