@@ -49,7 +49,17 @@ def match_imported_animation(context,obj):
         return
     # Material-only imports must not key unrelated rig controls.
     from ..anim.fcurve_compat import get_all_action_fcurves
-    if not any(fc.data_path.startswith('pose.bones[') for fc in get_all_action_fcurves(action,id_type='OBJECT')):
+    imported_bones = set()
+    for fc in get_all_action_fcurves(action, id_type='OBJECT'):
+        path = fc.data_path or ''
+        if not path.startswith('pose.bones["'):
+            continue
+        if not (len(fc.keyframe_points) or len(fc.sampled_points)):
+            continue
+        end = path.find('"]', 12)
+        if end > 12:
+            imported_bones.add(path[12:end].replace('\\"', '"').replace('\\\\', '\\'))
+    if not imported_bones:
         return
     has_components=component_workflow.has_components(obj)
     has_fingers=finger_sliders.has_finger_sliders(obj)
@@ -57,20 +67,29 @@ def match_imported_animation(context,obj):
     try:
         rig._activate_armature(context,obj)
         if rig.armature_has_ik(obj):
-            # Old custom poses must not leak into the IK source sample.
-            muted=[(con,con.mute) for pb in obj.pose.bones for con in pb.constraints
-                   if con.name.startswith('SUB Component ') or con.name.startswith(finger_sliders.FINGER_CON_PREFIX)]
-            try:
-                for con,_ in muted:
-                    con.mute=True
-                with ik_floor_contact.suspended(context, obj):
-                    ik_channels.match(context, obj, entire=True, key=True, _batch=True)
-            finally:
-                for con,state in muted:
-                    con.mute=state
+            matched_targets = set()
+            for kind, chain_names, target, _pole in ik_channels.chains(obj, 'BOTH'):
+                limb_bones = set(ik_channels.limb_path(obj, chain_names))
+                if kind == 'LEGS':
+                    limb_bones.update(ik_channels.connected_toe_bones(obj, chain_names))
+                if limb_bones & imported_bones:
+                    matched_targets.add(target)
+            if matched_targets:
+                # Old custom poses must not leak into the IK source sample.
+                muted=[(con,con.mute) for pb in obj.pose.bones for con in pb.constraints
+                       if con.name.startswith('SUB Component ') or con.name.startswith(finger_sliders.FINGER_CON_PREFIX)]
+                try:
+                    for con,_ in muted:
+                        con.mute=True
+                    with ik_floor_contact.suspended(context, obj):
+                        ik_channels.match(context, obj, entire=True, key=True, _batch=True, _targets=matched_targets)
+                finally:
+                    for con,state in muted:
+                        con.mute=state
         if has_components or has_fingers:
             component_matching.match_animation(context,obj,context.scene.frame_start,
-                context.scene.frame_end,include_fingers=has_fingers,match_ik=False)
+                context.scene.frame_end,include_fingers=has_fingers,match_ik=False,
+                only_bones=imported_bones)
         action['sub_rig_import_matched']=True
     finally:
         if obj.mode!=mode and mode in {'OBJECT','POSE'}:

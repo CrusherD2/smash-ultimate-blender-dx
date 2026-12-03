@@ -9,6 +9,7 @@ from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import time
@@ -34,6 +35,11 @@ from ...core.blender_compat import (
 _PARALLEL_MIN_ACTIONS = 28
 _PARALLEL_MIN_TOTAL_FRAMES = 4200
 _CONST_CHANNEL_EPS = 1e-6
+_REST_CHANNEL_EPS = 1e-5
+_TRANSFORM_PROPS = frozenset((
+    'location', 'scale', 'rotation_euler', 'rotation_quaternion', 'rotation_axis_angle',
+))
+_BONE_PATH_RE = re.compile(r'^pose\.bones\["((?:[^"\\]|\\.)+)"\]\.(\w+)$')
 
 _INTERP_ENUM_CACHE: dict[str, int | None] = {}
 _ADDON_ROOT_PREFIX = (
@@ -99,6 +105,7 @@ def load_baked_action(armature, action):
     if armature is None or action is None or armature.type != 'ARMATURE':
         return False
     armature.animation_data_create()
+    _reset_pose(armature)
     assign_action(armature.animation_data, action)
     sap = bpy.data.actions.get(f"{armature.name} {action.name} SAP Data")
     if sap is not None:
@@ -876,7 +883,90 @@ def _build_bone_write_specs(dest, names):
     return specs
 
 
-def _write_action(dest, name, names, result, fake_user, interpolation, write_specs=None):
+def _action_keyed_channels(action) -> tuple[set[str], bool]:
+    """Return ``(keyed_bone_names, has_object_transform_keys)`` for ``action``."""
+    from ..fcurve_compat import get_all_action_fcurves
+
+    bones: set[str] = set()
+    obj_keyed = False
+    if action is None:
+        return bones, obj_keyed
+    for fc in get_all_action_fcurves(action, id_type='OBJECT'):
+        if not (len(fc.keyframe_points) or len(fc.sampled_points) or len(fc.modifiers)):
+            continue
+        path = fc.data_path or ''
+        if path in _TRANSFORM_PROPS:
+            obj_keyed = True
+            continue
+        match = _BONE_PATH_RE.match(path)
+        if match is not None and match.group(2) in _TRANSFORM_PROPS:
+            bones.add(match.group(1).replace('\\"', '"').replace('\\\\', '\\'))
+    return bones, obj_keyed
+
+
+def _build_dest_source_bone_map(source, dest) -> dict[str, set[str]]:
+    """Map each dest pose bone name -> source pose bone names directly driving it."""
+    if source == dest:
+        return {pb.name: {pb.name} for pb in dest.pose.bones}
+    mapping: dict[str, set[str]] = {}
+    src_bones = source.data.bones if source and getattr(source, 'data', None) else None
+    for pb in dest.pose.bones:
+        drivers: set[str] = set()
+        for con in pb.constraints:
+            if getattr(con, 'mute', False):
+                continue
+            subtargets = []
+            if getattr(con, 'target', None) == source:
+                sub = getattr(con, 'subtarget', '') or ''
+                if sub:
+                    subtargets.append(sub)
+            if getattr(con, 'pole_target', None) == source:
+                psub = getattr(con, 'pole_subtarget', '') or ''
+                if psub:
+                    subtargets.append(psub)
+            for ct in getattr(con, 'targets', ()):
+                if getattr(ct, 'target', None) == source:
+                    sub = getattr(ct, 'subtarget', '') or ''
+                    if sub:
+                        subtargets.append(sub)
+            for sub in subtargets:
+                drivers.add(sub)
+                # Expy Kit binds dest bones to `<bone>_RET` helpers parented to
+                # the real animated bone on `source`.
+                if sub.endswith('_RET') and src_bones is not None and sub in src_bones:
+                    parent = src_bones[sub].parent
+                    if parent is not None:
+                        drivers.add(parent.name)
+        if drivers:
+            mapping[pb.name] = drivers
+    return mapping
+
+
+def _channel_is_rest(mode: str, loc, rot, scale, tol: float = _REST_CHANNEL_EPS) -> bool:
+    loc_arr = np.asarray(loc, dtype=np.float64)
+    rot_arr = np.asarray(rot, dtype=np.float64)
+    scl_arr = np.asarray(scale, dtype=np.float64)
+    if loc_arr.size and float(np.max(np.abs(loc_arr))) > tol:
+        return False
+    if scl_arr.size and float(np.max(np.abs(scl_arr - 1.0))) > tol:
+        return False
+    if rot_arr.size:
+        if mode == 'QUATERNION':
+            if float(np.max(np.abs(np.abs(rot_arr[:, 0]) - 1.0))) > tol:
+                return False
+            if float(np.max(np.abs(rot_arr[:, 1:]))) > tol:
+                return False
+        elif mode == 'AXIS_ANGLE':
+            if float(np.max(np.abs(rot_arr[:, 0]))) > tol:
+                return False
+        else:
+            if float(np.max(np.abs(rot_arr))) > tol:
+                return False
+    return True
+
+
+def _write_action(dest, name, names, result, fake_user, interpolation, write_specs=None,
+                  keyed_bones=None, keep_object_transforms=False):
     frames, modes, channels = result
     action = bpy.data.actions.new(name)
     try:
@@ -885,9 +975,22 @@ def _write_action(dest, name, names, result, fake_user, interpolation, write_spe
         if write_specs is None:
             write_specs = _build_bone_write_specs(dest, names)
 
+        n_bones = len(names)
+        if keyed_bones is not None:
+            selected = []
+            for idx, (spec, mode, ch) in enumerate(zip(write_specs, modes, channels)):
+                if idx < n_bones:
+                    keep = (names[idx] in keyed_bones) or not _channel_is_rest(mode, *ch)
+                else:
+                    keep = keep_object_transforms or not _channel_is_rest(mode, *ch)
+                if keep:
+                    selected.append((spec, mode, ch))
+        else:
+            selected = list(zip(write_specs, modes, channels))
+
         if _write_channel is not _DEFAULT_WRITE_CHANNEL:
             # Preserve monkeypatch hook used by rollback tests.
-            for (group, loc_path, prefix, scl_path), mode, (loc, rot, scale) in zip(write_specs, modes, channels):
+            for (group, loc_path, prefix, scl_path), mode, (loc, rot, scale) in selected:
                 rot_path = prefix + ('rotation_quaternion' if mode == 'QUATERNION' else
                                      'rotation_axis_angle' if mode == 'AXIS_ANGLE' else 'rotation_euler')
                 for path, values in ((loc_path, loc), (rot_path, rot), (scl_path, scale)):
@@ -920,7 +1023,7 @@ def _write_action(dest, name, names, result, fake_user, interpolation, write_spe
             const_coords[2] = frames_f32[-1]
             const_interps = np.full(2, interp_val, dtype=np.int32) if interp_val is not None else None
 
-        for (group, loc_path, prefix, scl_path), mode, (loc, rot, scale) in zip(write_specs, modes, channels):
+        for (group, loc_path, prefix, scl_path), mode, (loc, rot, scale) in selected:
             rot_path = prefix + ('rotation_quaternion' if mode == 'QUATERNION' else
                                  'rotation_axis_angle' if mode == 'AXIS_ANGLE' else 'rotation_euler')
             loc_f32 = loc if (isinstance(loc, np.ndarray) and loc.dtype == np.float32) else np.asarray(loc, dtype=np.float32)
@@ -1120,6 +1223,15 @@ def bake_visual_actions(context, source, dest, actions, fake_user_new=True,
     frame, subframe = context.scene.frame_current, context.scene.frame_subframe
     bases = [list(map(list, obj.matrix_basis)) for obj in (source, dest)]
     write_specs = _build_bone_write_specs(dest, names)
+    dest_source_map = _build_dest_source_bone_map(source, dest)
+    action_keyed_meta = []
+    for act in actions:
+        src_bones, src_obj_keyed = _action_keyed_channels(act)
+        dest_keyed = {
+            dest_name for dest_name, drivers in dest_source_map.items()
+            if drivers & src_bones
+        }
+        action_keyed_meta.append((dest_keyed, src_obj_keyed))
     original_names = [action.name for action in actions]
     original_fake = [action.use_fake_user for action in actions]
     slots = [getattr(source.animation_data, 'action_slot_handle', None)
@@ -1146,8 +1258,13 @@ def bake_visual_actions(context, source, dest, actions, fake_user_new=True,
                 samples = _live_samples(context, source, dest, actions, names, bases, slots)
             try:
                 for index, result in samples:
-                    baked[index] = _write_action(dest, original_names[index], names, result,
-                                                 fake_user_new, interp_name, write_specs=write_specs)
+                    dest_keyed, src_obj_keyed = action_keyed_meta[index]
+                    baked[index] = _write_action(
+                        dest, original_names[index], names, result,
+                        fake_user_new, interp_name, write_specs=write_specs,
+                        keyed_bones=dest_keyed,
+                        keep_object_transforms=src_obj_keyed,
+                    )
                     progress(len(baked) / len(actions))
                     # Esc keeps every clip already baked and stops before the next.
                     if badge.cancel_requested:
