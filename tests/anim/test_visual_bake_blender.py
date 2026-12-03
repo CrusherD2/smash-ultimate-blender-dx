@@ -168,4 +168,45 @@ def check_same_armature_and_rollback():
 
 
 check_same_armature_and_rollback()
+
+
+def check_live_samples_no_temp_scene_override_leak():
+    """Yielding from _live_samples must not leave a temp scene override active.
+
+    Otherwise progress redraws (or any bpy.ops call with a window override)
+    crash Blender 5.2 in deg_update_eval_copy_datablock when the destination
+    armature is in POSE mode and extra objects exist in the scene.
+    """
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    source, dest = rig('Source'), rig('Destination')
+    # Add an unrelated object so _evaluation_scene allocates __ultimate_bake_eval.
+    extra = bpy.data.objects.new('Mesh', bpy.data.meshes.new('Mesh'))
+    bpy.context.collection.objects.link(extra)
+    c = dest.pose.bones['root'].constraints.new('COPY_TRANSFORMS')
+    c.target, c.subtarget = source, 'root'
+    actions = [clip(source, 'ClipA'), clip(source, 'ClipB')]
+
+    bpy.context.view_layer.objects.active = dest
+    dest.select_set(True)
+    bpy.ops.object.mode_set(mode='POSE')
+
+    orig_scene = bpy.context.scene
+    orig_vl = bpy.context.view_layer
+    names = [b.name for b in dest.pose.bones]
+    bases = [list(map(list, obj.matrix_basis)) for obj in (source, dest)]
+    slots = [None] * len(actions)
+
+    yielded = 0
+    for _index, _result in baker._live_samples(bpy.context, source, dest, actions, names, bases, slots):
+        yielded += 1
+        assert bpy.context.scene == orig_scene, 'temp eval scene leaked across yield'
+        assert bpy.context.view_layer == orig_vl, 'temp eval view_layer leaked across yield'
+        # Exact pattern that crashed Blender 5.2 when temp_override(scene=tmp) leaked.
+        with bpy.context.temp_override(window=bpy.context.window):
+            bpy.ops.pose.select_all(action='DESELECT')
+    assert yielded == len(actions)
+    print('PASS live_samples does not leak temp_override across yields (Blender 5.2 crash guard)')
+
+
+check_live_samples_no_temp_scene_override_leak()
 print('ALL VISUAL BAKE TESTS PASSED')
