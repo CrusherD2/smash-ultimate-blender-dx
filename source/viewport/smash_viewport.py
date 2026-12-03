@@ -2641,11 +2641,11 @@ def _collect_material_params(context, depsgraph=None):
     if scene is None:
         return []
     try:
-        from ..rig.facial.eye_rig import EYE_CTRL_BONE, EYE_TRACKS, compute_cv31
+        from ..rig.facial.eye_rig import EYE_TRACKS, compute_eyes_cv31, has_eye_look_controls
     except Exception:
-        EYE_CTRL_BONE = ""
         EYE_TRACKS = ()
-        compute_cv31 = None
+        compute_eyes_cv31 = None
+        has_eye_look_controls = None
     ssp = getattr(scene, "sub_scene_properties", None)
     live = bool(ssp is not None and getattr(ssp, "eye_look_live_preview", False))
     by_param = {}
@@ -2656,14 +2656,18 @@ def _collect_material_params(context, depsgraph=None):
         sap = getattr(data, "sub_anim_properties", None) if data else None
         if sap is None:
             continue
-        live_vals = None
-        pose = getattr(eval_obj, "pose", None) or getattr(obj, "pose", None)
-        pbone = pose.bones.get(EYE_CTRL_BONE) if (live and pose and EYE_CTRL_BONE) else None
-        if pbone is not None and compute_cv31 is not None and ssp is not None:
+        live_eyes = None
+        if (
+            live
+            and compute_eyes_cv31 is not None
+            and has_eye_look_controls is not None
+            and ssp is not None
+            and has_eye_look_controls(eval_obj)
+        ):
             try:
-                live_vals = compute_cv31(eval_obj, pbone, ssp)
+                live_eyes = compute_eyes_cv31(eval_obj, ssp)
             except Exception:
-                live_vals = None
+                live_eyes = None
         for track in getattr(sap, "mat_tracks", []) or []:
             label = track.name or ""
             if not label:
@@ -2678,12 +2682,11 @@ def _collect_material_params(context, depsgraph=None):
                     cv = prop.custom_vector
                     xyzw = (float(cv[0]), float(cv[1]), float(cv[2]), float(cv[3]))
                     if (
-                        live_vals is not None
+                        live_eyes is not None
                         and name == "CustomVector31"
                         and label in EYE_TRACKS
                     ):
-                        left_u, right_u, v, scale = live_vals
-                        u = left_u if label == "EyeL" else right_u
+                        u, v, scale = live_eyes[label]
                         sx, sy = xyzw[0], xyzw[1]
                         if scale is not None:
                             sx = sy = float(scale)

@@ -6,9 +6,10 @@ constraint per FK bone. Matching keys the solver with the FK rotations and puts
 the controls where FK puts them, so the solve starts already solved.
 
 The hidden bones are never keyed themselves: their channels are driven from
-hidden (``_IK ...``) properties on the hand/foot control, and the pole angle
-from one on the pole. Deleting or retiming a control's keys therefore takes
-the matching solver keys with it.
+hidden (``_IK ...``) properties on the hand/foot control (and on
+``FootRollIK`` / ``ToeIK`` for reverse-foot and articulated-toe helpers), and
+the pole angle from one on the pole. Deleting or retiming a control's keys
+therefore takes the matching solver keys with it.
 """
 import math
 import json
@@ -792,6 +793,36 @@ def _ensure_prop(owner, prop, values):
         owner[prop] = [float(value) for value in values]
 
 
+def _foot_store_pairs(obj, kind, names):
+    """(hidden_pose_bone, owner_pose_bone) pairs for reverse-foot and toe helpers."""
+    if kind != 'LEGS':
+        return ()
+    controls = foot_controls(names, obj)
+    if not controls:
+        return ()
+    roll_name, toe_name, output_name, _original_toe = controls
+    pairs = []
+    output_pb = obj.pose.bones.get(output_name)
+    roll_pb = obj.pose.bones.get(roll_name)
+    if output_pb is not None and roll_pb is not None:
+        pairs.append((output_pb, roll_pb))
+    articulation = toe_articulation(obj, names)
+    if articulation:
+        _bend_name, basis_name, _root_toe = articulation
+        basis_pb = obj.pose.bones.get(basis_name)
+        toe_pb = obj.pose.bones.get(toe_name)
+        if basis_pb is not None and toe_pb is not None:
+            pairs.append((basis_pb, toe_pb))
+    return tuple(pairs)
+
+
+def has_unstored_foot_bones(obj):
+    """True when reverse-foot or toe helper bones are not yet driven from their controls."""
+    return any(pb.bone.get(STORE_KEY) != owner.name
+               for kind, names, _target, _pole in chains(obj, 'LEGS')
+               for pb, owner in _foot_store_pairs(obj, kind, names))
+
+
 def install_store(obj, jobs):
     """Drive each hidden limb bone from properties on its control; move old keys there.
 
@@ -803,7 +834,7 @@ def install_store(obj, jobs):
     if obj.animation_data is None:
         obj.animation_data_create()
     moves = {}
-    for _kind, names, target, pole in jobs:
+    for kind, names, target, pole in jobs:
         owner = obj.pose.bones.get(target)
         if owner is None:
             continue
@@ -823,6 +854,13 @@ def install_store(obj, jobs):
                         moves[pb.path_from_id(attr)] = None
                     pb.location, pb.scale = (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)
                 pb.bone[STORE_KEY] = target
+        for pb, foot_owner in _foot_store_pairs(obj, kind, names):
+            foot_owner_path = foot_owner.path_from_id()
+            for attr, size, prop in stored_channels(pb):
+                _ensure_prop(foot_owner, prop, list(getattr(pb, attr))[:size])
+                moves[pb.path_from_id(attr)] = _prop_path(foot_owner, prop)
+                _drive(obj, foot_owner_path, prop, pb, attr, size)
+            pb.bone[STORE_KEY] = foot_owner.name
         end = obj.pose.bones.get(PREFIX + limb_path(obj, names)[-1])
         solve = end.constraints.get('SUB IK Solve') if end else None
         pole_pb = obj.pose.bones.get(pole)
@@ -1637,9 +1675,18 @@ def _linear_match_curves(obj, plans):
             fcurve_bulk.set_interpolation(curve, 'LINEAR')
 
 
+def _plan_store_owners(plan):
+    owners = [plan['target'], plan['pole']]
+    if plan['foot']:
+        owners.extend(plan['foot'][:2])
+    if plan['articulation']:
+        owners.append(plan['articulation'][0])
+    return owners
+
+
 def _stored_paths(obj, plans):
     return tuple(obj.pose.bones[name].path_from_id() + '["' + STORE_PROP_PREFIX
-                 for plan in plans for name in (plan['target'], plan['pole']) if name in obj.pose.bones)
+                 for plan in plans for name in _plan_store_owners(plan) if name in obj.pose.bones)
 
 
 class _StoredSink:
@@ -1930,23 +1977,27 @@ def clean_animation(obj, limbs='BOTH', tolerance=1e-4):
     if action is None:
         return 0
     names = set()
-    for _, group, target, pole in chains(obj, limbs):
+    store_owners = []
+    for kind, group, target, pole in chains(obj, limbs):
         names.update(limb_path(obj, group))
         names.update(prefix + n for n in limb_path(obj, group) for prefix in (PREFIX, POSE_PREFIX, OFFSET_PREFIX))
         names.update((target, pole))
-        controls = foot_controls(group, obj)
+        store_owners.extend((target, pole))
+        controls = foot_controls(group, obj) if kind == 'LEGS' else None
         if controls:
             names.update(controls[:3])
+            store_owners.extend(controls[:2])
             articulation = toe_articulation(obj, group)
             if articulation:
                 names.update(articulation[:2])
+                store_owners.append(articulation[0])
     paths = {obj.pose.bones[n].path_from_id() for n in names if n in obj.pose.bones}
     allowed = {path + '.' + channel for path in paths for channel in
                ('location', 'rotation_euler', 'rotation_quaternion', 'rotation_axis_angle', 'scale')}
     allowed.update(solve_bone(obj, group).constraints['SUB IK Solve'].path_from_id() + '.pole_angle'
                    for _, group, _, _ in chains(obj, limbs))
     stored = tuple(obj.pose.bones[name].path_from_id() + '["' + STORE_PROP_PREFIX
-                   for _, _, target, pole in chains(obj, limbs) for name in (target, pole))
+                   for name in dict.fromkeys(store_owners) if name in obj.pose.bones)
     removed = 0
     for fc in get_all_action_fcurves(action, id_type='OBJECT'):
         points = fc.keyframe_points

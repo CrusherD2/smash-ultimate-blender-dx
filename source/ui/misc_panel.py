@@ -537,6 +537,7 @@ class SUB_PT_misc_utilities(Panel):
         header.label(text="Eye Look", icon="HIDE_OFF")
         if ssp.eye_look_expanded:
             eye_box.operator("sub.setup_eye_cv31", icon="DRIVER")
+            eye_box.operator("sub.eye_material_custom_vector_31_modal", icon="MOUSE_MOVE")
 
             arma = context.object if (context.object and context.object.type == 'ARMATURE') else None
             if arma is not None:
@@ -582,9 +583,10 @@ class SUB_PT_misc_utilities(Panel):
                 pupil_box.label(text="Scale the control bone (S) to resize", icon="INFO")
                 pupil_box.label(text="the pupil. Smaller bone = smaller pupil.")
             hint = eye_box.box()
-            hint.label(text="Move the control in Pose Mode to preview,", icon="INFO")
-            hint.label(text="then Bake Eyes so the look exports")
-            hint.label(text="and the control bone is removed.")
+            hint.label(text="Move BL_EyeLook for both eyes, or", icon="INFO")
+            hint.label(text="BL_EyeLookL/R to offset each eye.")
+            hint.label(text="Bake Eyes so the look exports")
+            hint.label(text="and the control bones are removed.")
             hint.label(text="Live preview alone won't export -")
             hint.label(text="export reads keyframes, not drivers.")
             hint.label(text="Turn on Live Preview for Solid Texture")

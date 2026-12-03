@@ -4,6 +4,7 @@ Smash eyes are aimed by sliding UV layer 2 (CustomVector31 Z/W). Export reads
 keyframes on mat_tracks, not drivers, so Bake writes real keyframes.
 """
 
+from contextlib import contextmanager
 import array
 import re
 
@@ -27,6 +28,15 @@ EYE_MATERIAL_ANIM_ITEMS = (
      "Delete EyeL/EyeR CustomVector31 keyframes and add an empty eye bone with no animation"),
 )
 EYE_CTRL_BONE = 'BL_EyeLook'
+EYE_CTRL_L = 'BL_EyeLookL'
+EYE_CTRL_R = 'BL_EyeLookR'
+EYE_CTRL_BONES = (EYE_CTRL_BONE, EYE_CTRL_L, EYE_CTRL_R)
+EYE_SIDE_BONES = {'EyeL': EYE_CTRL_L, 'EyeR': EYE_CTRL_R}
+EYE_CTRL_COLORS = (
+    (EYE_CTRL_BONE, 'THEME03'),
+    (EYE_CTRL_L, 'THEME04'),
+    (EYE_CTRL_R, 'THEME01'),
+)
 EYE_OPT_INVERT_X = 'BL_Eye_InvertX'
 EYE_OPT_INVERT_Y = 'BL_Eye_InvertY'
 EYE_OPT_PUPIL = 'BL_Eye_Pupil'
@@ -64,10 +74,19 @@ _solid_preview_engaged = False
 _eye_preview_running = False
 
 
+def has_eye_look_controls(arma):
+    if arma is None or getattr(arma, 'type', None) != 'ARMATURE':
+        return False
+    pose = getattr(arma, 'pose', None)
+    if pose is None:
+        return False
+    return any(name in pose.bones for name in EYE_CTRL_BONES)
+
+
 def is_eye_control_bone(name):
     from ..create_animation_rig import canonical_bone_name
     base = canonical_bone_name(name)
-    return base == EYE_CTRL_BONE or base.startswith('BL_Eye_')
+    return base in EYE_CTRL_BONES or base.startswith('BL_Eye_')
 
 
 def is_eye_uv_helper_bone(name):
@@ -78,7 +97,7 @@ def is_eye_uv_helper_bone(name):
 def is_eye_look_widget_bone(name):
     from ..create_animation_rig import canonical_bone_name
     base = canonical_bone_name(name)
-    return base == EYE_CTRL_BONE or base in {
+    return base in EYE_CTRL_BONES or base in {
         EYE_OPT_INVERT_X, EYE_OPT_INVERT_Y, EYE_OPT_PUPIL, EYE_OPT_MEASURE,
     }
 
@@ -134,6 +153,15 @@ def control_offset_armature_space(pbone):
     return pbone.bone.matrix_local.to_3x3() @ pbone.location
 
 
+def _eye_offset_armature_space(ctrl_c, ctrl_side):
+    offset = Vector((0.0, 0.0, 0.0))
+    if ctrl_c is not None:
+        offset += control_offset_armature_space(ctrl_c)
+    if ctrl_side is not None:
+        offset += control_offset_armature_space(ctrl_side)
+    return offset
+
+
 def look_values_from_control(pbone, sensitivity, clamp, invert_x=False, invert_y=False,
                              sensitivity_y=None):
     offset = control_offset_armature_space(pbone)
@@ -148,7 +176,7 @@ def look_values_from_control(pbone, sensitivity, clamp, invert_x=False, invert_y
     return dx, -dx, dz
 
 
-def head_frame(arma):
+def _head_frame_with_delta(arma):
     pbone = None
     for candidate in ('Head', 'Face', 'Neck'):
         pbone = arma.pose.bones.get(candidate)
@@ -163,7 +191,32 @@ def head_frame(arma):
     up = (delta @ Vector((0.0, 0.0, 1.0))).normalized()
     right = forward.cross(up).normalized()
     up = right.cross(forward).normalized()
-    return pbone.matrix.translation.copy(), right, up, forward
+    return pbone.matrix.translation.copy(), right, up, forward, delta
+
+
+def head_frame(arma):
+    framed = _head_frame_with_delta(arma)
+    if framed is None:
+        return None
+    origin, right, up, forward, _delta = framed
+    return origin, right, up, forward
+
+
+def _eye_look_at_target(ctrl_c, ctrl_side, head_delta):
+    if ctrl_c is not None and ctrl_side is not None:
+        if ctrl_side.parent == ctrl_c:
+            # Measure the child's offset from where the parent places its rest head,
+            # so scaling BL_EyeLook for pupil size never shifts the eyes sideways.
+            rest_rel = ctrl_c.bone.matrix_local.inverted_safe() @ ctrl_side.bone.matrix_local
+            expected_rest = (ctrl_c.matrix @ rest_rel).translation
+            return ctrl_c.matrix.translation + (ctrl_side.matrix.translation - expected_rest)
+        rest_offset = ctrl_side.bone.head_local - ctrl_c.bone.head_local
+        return ctrl_side.matrix.translation - (head_delta @ rest_offset)
+    if ctrl_c is not None:
+        return ctrl_c.matrix.translation.copy()
+    if ctrl_side is not None:
+        return ctrl_side.matrix.translation.copy()
+    return None
 
 
 def look_at_values(arma, ctrl_pbone, gain, clamp, invert_x=False, invert_y=False,
@@ -236,7 +289,91 @@ def pupil_scale_from_control(pbone, min_cv=0.1, max_cv=10.0):
     return max(min_cv, min(max_cv, 1.0 / average))
 
 
+def _pupil_scale_from_controls(ctrl_c, ctrl_side, min_cv=0.1, max_cv=10.0):
+    avg_c = (ctrl_c.scale.x + ctrl_c.scale.y + ctrl_c.scale.z) / 3.0 if ctrl_c is not None else 1.0
+    avg_s = (ctrl_side.scale.x + ctrl_side.scale.y + ctrl_side.scale.z) / 3.0 if ctrl_side is not None else 1.0
+    average = max(1e-3, avg_c * avg_s)
+    return max(min_cv, min(max_cv, 1.0 / average))
+
+
+def _compute_single_eye_cv31(
+    arma, ctrl_c, ctrl_side, side_sign, ssp,
+    *, invert_x, invert_y, pupil_from_scale, framed=None, centre=None,
+):
+    clamp = ssp.eye_look_clamp
+    if ssp.eye_look_mode == 'LOOK_AT':
+        if framed is None:
+            du = dv = 0.0
+        else:
+            origin, right, up, _forward, head_delta = framed
+            target = _eye_look_at_target(ctrl_c, ctrl_side, head_delta)
+            direction = (target - origin) if target is not None else Vector((0.0, 0.0, 0.0))
+            if direction.length < 1e-6:
+                du = dv = 0.0
+            else:
+                direction.normalize()
+                gain = ssp.eye_look_gain
+                gain_y = ssp.eye_look_gain_y if ssp.eye_look_gain_y is not None else gain
+                du = max(-clamp, min(clamp, direction.dot(right) * gain))
+                dv = max(-clamp, min(clamp, direction.dot(up) * gain_y))
+    else:
+        offset = _eye_offset_armature_space(ctrl_c, ctrl_side)
+        sens = ssp.eye_look_sensitivity
+        sens_y = ssp.eye_look_sensitivity_y if ssp.eye_look_sensitivity_y is not None else sens
+        du = max(-clamp, min(clamp, offset.x * sens))
+        dv = max(-clamp, min(clamp, offset.z * sens_y))
+
+    if invert_x:
+        du = -du
+    if invert_y:
+        dv = -dv
+    u = du * side_sign
+    v = dv
+    scale = _pupil_scale_from_controls(ctrl_c, ctrl_side) if pupil_from_scale else None
+    if scale is not None and ssp.eye_look_scale_about_pupil and centre is not None:
+        u, v = compensate_scale_about_pupil(u, v, scale, centre)
+    return u, v, scale
+
+
+def compute_eyes_cv31(arma, ssp):
+    """Return {'EyeL': (u, v, scale), 'EyeR': (u, v, scale)} from the eye look rig."""
+    pose = getattr(arma, 'pose', None)
+    ctrl_c = pose.bones.get(EYE_CTRL_BONE) if pose is not None else None
+    ctrl_l = pose.bones.get(EYE_CTRL_L) if pose is not None else None
+    ctrl_r = pose.bones.get(EYE_CTRL_R) if pose is not None else None
+    invert_x = _resolve_eye_bool(arma, EYE_OPT_INVERT_X, ssp.eye_look_invert_x)
+    invert_y = _resolve_eye_bool(arma, EYE_OPT_INVERT_Y, ssp.eye_look_invert_y)
+    pupil_from_scale = bool(getattr(ssp, 'eye_look_pupil_from_scale', False))
+    framed = _head_frame_with_delta(arma) if ssp.eye_look_mode == 'LOOK_AT' else None
+    centre = (
+        resolve_pupil_centre(arma, ssp)
+        if pupil_from_scale and ssp.eye_look_scale_about_pupil
+        else None
+    )
+    eye_l = _compute_single_eye_cv31(
+        arma, ctrl_c, ctrl_l, 1.0, ssp,
+        invert_x=invert_x, invert_y=invert_y,
+        pupil_from_scale=pupil_from_scale, framed=framed, centre=centre,
+    )
+    eye_r = _compute_single_eye_cv31(
+        arma, ctrl_c, ctrl_r, -1.0, ssp,
+        invert_x=invert_x, invert_y=invert_y,
+        pupil_from_scale=pupil_from_scale, framed=framed, centre=centre,
+    )
+    return {'EyeL': eye_l, 'EyeR': eye_r}
+
+
 def compute_cv31(arma, pbone, ssp):
+    if pbone is not None and pbone.name == EYE_CTRL_BONE:
+        eyes = compute_eyes_cv31(arma, ssp)
+        left_u, left_v, left_s = eyes['EyeL']
+        right_u, right_v, right_s = eyes['EyeR']
+        v = left_v if abs(left_v - right_v) < 1e-9 else (left_v + right_v) * 0.5
+        if left_s is not None and right_s is not None:
+            scale = left_s if abs(left_s - right_s) < 1e-9 else (left_s + right_s) * 0.5
+        else:
+            scale = left_s if left_s is not None else right_s
+        return left_u, right_u, v, scale
     invert_x = _resolve_eye_bool(arma, EYE_OPT_INVERT_X, ssp.eye_look_invert_x)
     invert_y = _resolve_eye_bool(arma, EYE_OPT_INVERT_Y, ssp.eye_look_invert_y)
     pupil_from_scale = bool(getattr(ssp, 'eye_look_pupil_from_scale', False))
@@ -259,13 +396,13 @@ def compute_cv31(arma, pbone, ssp):
 
 
 def apply_look_to_tracks(arma, ssp):
-    pbone = arma.pose.bones.get(EYE_CTRL_BONE)
-    if pbone is None:
+    if not has_eye_look_controls(arma):
         return False
     sap = arma.data.sub_anim_properties
-    left_u, right_u, v, scale = compute_cv31(arma, pbone, ssp)
+    eyes = compute_eyes_cv31(arma, ssp)
     changed = False
-    for name, u in (('EyeL', left_u), ('EyeR', right_u)):
+    for name in EYE_TRACKS:
+        u, v, scale = eyes[name]
         track = sap.mat_tracks.get(name)
         prop = track.properties.get(CV31) if track else None
         if prop is None:
@@ -393,12 +530,15 @@ def _eye_look_key_frames(arma):
     if action is None:
         return set()
     from ...anim.fcurve_compat import get_all_action_fcurves
-    prefix = f'pose.bones["{EYE_CTRL_BONE}"]'
-    alt = f"pose.bones['{EYE_CTRL_BONE}']"
+    prefixes = tuple(
+        quote
+        for name in EYE_CTRL_BONES
+        for quote in (f'pose.bones["{name}"]', f"pose.bones['{name}']")
+    )
     frames = set()
     for fcurve in get_all_action_fcurves(action, id_type='OBJECT'):
         path = fcurve.data_path or ''
-        if not (path.startswith(prefix) or path.startswith(alt)):
+        if not path.startswith(prefixes):
             continue
         if 'location' not in path and 'scale' not in path:
             continue
@@ -713,8 +853,8 @@ def _write_fcurve_keys(fcurve, frames_and_values):
     fcurve.update()
 
 
-def _write_eye_look_location_keys(arma, locations, scales):
-    """Write BL_EyeLook loc/scale fcurves directly so Blender 5 slots cannot drop them."""
+def _write_eye_bone_keys(arma, bone_name, locations, scales):
+    """Write loc/scale fcurves on one eye control bone so Blender 5 slots cannot drop them."""
     from ...core.blender_compat import assign_action, ensure_action_slot
     from ...anim.fcurve_compat import style_eye_control_action
     if arma.animation_data is None:
@@ -731,29 +871,72 @@ def _write_eye_look_location_keys(arma, locations, scales):
         if slot is None:
             assign_action(arma.animation_data, action)
 
-    loc_path = f'pose.bones["{EYE_CTRL_BONE}"].location'
-    scale_path = f'pose.bones["{EYE_CTRL_BONE}"].scale'
-    for axis in range(3):
-        fcurve = _ensure_pose_fcurve(action, loc_path, axis, EYE_CTRL_BONE)
-        _write_fcurve_keys(fcurve, [(frame, loc[axis]) for frame, loc in locations])
+    loc_path = f'pose.bones["{bone_name}"].location'
+    scale_path = f'pose.bones["{bone_name}"].scale'
+    if locations:
+        for axis in range(3):
+            fcurve = _ensure_pose_fcurve(action, loc_path, axis, bone_name)
+            _write_fcurve_keys(fcurve, [(frame, loc[axis]) for frame, loc in locations])
     if scales:
         for axis in range(3):
-            fcurve = _ensure_pose_fcurve(action, scale_path, axis, EYE_CTRL_BONE)
+            fcurve = _ensure_pose_fcurve(action, scale_path, axis, bone_name)
             _write_fcurve_keys(fcurve, [(frame, value) for frame, value in scales])
     try:
         style_eye_control_action(action)
     except Exception:
         pass
-    return len(locations)
+    return len(locations) if locations else len(scales)
+
+
+def _write_eye_look_location_keys(arma, locations, scales):
+    return _write_eye_bone_keys(arma, EYE_CTRL_BONE, locations, scales)
+
+
+def _single_eye_look_from_stored(arma, ssp, u, v, scale, side_sign):
+    invert_x = _resolve_eye_bool(arma, EYE_OPT_INVERT_X, ssp.eye_look_invert_x)
+    invert_y = _resolve_eye_bool(arma, EYE_OPT_INVERT_Y, ssp.eye_look_invert_y)
+    look_u, look_v = u, v
+    if (
+        scale is not None
+        and bool(getattr(ssp, 'eye_look_pupil_from_scale', False))
+        and bool(getattr(ssp, 'eye_look_scale_about_pupil', True))
+        and abs(float(scale) - 1.0) > 1e-4
+    ):
+        centre = resolve_pupil_centre(arma, ssp)
+        if look_u is not None:
+            look_u = centre.x - scale * (centre.x - look_u)
+        if look_v is not None:
+            look_v = centre.y - scale * (centre.y - look_v)
+    dx = (look_u * side_sign) if look_u is not None else 0.0
+    dz = look_v if look_v is not None else 0.0
+    if invert_x:
+        dx = -dx
+    if invert_y:
+        dz = -dz
+    return dx, dz
+
+
+def _project_eye_looks(pbone, ssp, looks):
+    from ..components import component_native
+    import numpy as np
+    sensitivity = max(float(ssp.eye_look_sensitivity), 1e-6)
+    sensitivity_y = max(float(getattr(ssp, 'eye_look_sensitivity_y', sensitivity)), 1e-6)
+    transform = np.asarray(pbone.bone.matrix_local.to_3x3().inverted(), dtype=float)
+    transform = transform[:, (0, 2)] / np.asarray((sensitivity, sensitivity_y))
+    offsets = component_native.project(transform, [tuple(look) for _, look in looks])
+    return [(frame, Vector(offset)) for (frame, _), offset in zip(looks, offsets)]
 
 
 def match_eye_look_from_material(arma, *, overwrite=False, delete_material=False):
-    """Translate EyeL/EyeR CustomVector31 Z/W keys into BL_EyeLook location keys."""
+    """Translate EyeL/EyeR CustomVector31 Z/W keys onto BL_EyeLook (and L/R offsets)."""
     if arma is None or arma.type != 'ARMATURE':
         return 0
     pbone = arma.pose.bones.get(EYE_CTRL_BONE)
     if pbone is None:
         return 0
+    ctrl_l = arma.pose.bones.get(EYE_CTRL_L)
+    ctrl_r = arma.pose.bones.get(EYE_CTRL_R)
+    split_rig = ctrl_l is not None and ctrl_r is not None
     ssp = getattr(bpy.context.scene, 'sub_scene_properties', None)
     if ssp is None:
         return 0
@@ -771,36 +954,76 @@ def match_eye_look_from_material(arma, *, overwrite=False, delete_material=False
     if not frames:
         return 0
 
-    looks = []
-    scales = []
+    pupil_from_scale = bool(getattr(ssp, 'eye_look_pupil_from_scale', False))
+    looks_c, looks_l, looks_r = [], [], []
+    scales_c, scales_l, scales_r = [], [], []
     max_look = 0.0
+    max_off_l = 0.0
+    max_off_r = 0.0
+    max_scale_off_l = 0.0
+    max_scale_off_r = 0.0
+
+    def _eye_scale(side_name, frame):
+        sx = _eval_cv31_axis(curves, side_name, 0, frame, None)
+        sy = _eval_cv31_axis(curves, side_name, 1, frame, None)
+        if sx is None and sy is None:
+            return None
+        return ((1.0 if sx is None else sx) + (1.0 if sy is None else sy)) * 0.5
+
     for frame in sorted(frames):
         left_u = _eval_cv31_axis(curves, 'EyeL', 2, frame, None)
         right_u = _eval_cv31_axis(curves, 'EyeR', 2, frame, None)
         left_v = _eval_cv31_axis(curves, 'EyeL', 3, frame, None)
         right_v = _eval_cv31_axis(curves, 'EyeR', 3, frame, None)
-        if left_v is not None and right_v is not None:
-            v = (left_v + right_v) * 0.5
+        scale_l = _eye_scale('EyeL', frame)
+        scale_r = _eye_scale('EyeR', frame)
+        if split_rig:
+            if left_u is None and right_u is not None:
+                left_u = -right_u
+            elif right_u is None and left_u is not None:
+                right_u = -left_u
+            if left_v is None:
+                left_v = right_v
+            elif right_v is None:
+                right_v = left_v
+            if scale_l is None:
+                scale_l = scale_r
+            elif scale_r is None:
+                scale_r = scale_l
+            dx_l, dz_l = _single_eye_look_from_stored(arma, ssp, left_u, left_v, scale_l, 1.0)
+            dx_r, dz_r = _single_eye_look_from_stored(arma, ssp, right_u, right_v, scale_r, -1.0)
+            dx_c = (dx_l + dx_r) * 0.5
+            dz_c = (dz_l + dz_r) * 0.5
+            off_lx, off_lz = dx_l - dx_c, dz_l - dz_c
+            off_rx, off_rz = dx_r - dx_c, dz_r - dz_c
+            max_look = max(max_look, abs(dx_l), abs(dz_l), abs(dx_r), abs(dz_r))
+            max_off_l = max(max_off_l, abs(off_lx), abs(off_lz))
+            max_off_r = max(max_off_r, abs(off_rx), abs(off_rz))
+            looks_c.append((frame, Vector((dx_c, dz_c))))
+            looks_l.append((frame, Vector((off_lx, off_lz))))
+            looks_r.append((frame, Vector((off_rx, off_rz))))
+            if pupil_from_scale and (scale_l is not None or scale_r is not None):
+                bs_l = 1.0 / max(float(scale_l if scale_l is not None else 1.0), 1e-3)
+                bs_r = 1.0 / max(float(scale_r if scale_r is not None else 1.0), 1e-3)
+                bs_c = (bs_l * bs_r) ** 0.5
+                bs_off_l = bs_l / max(bs_c, 1e-6)
+                bs_off_r = bs_r / max(bs_c, 1e-6)
+                max_scale_off_l = max(max_scale_off_l, abs(bs_off_l - 1.0))
+                max_scale_off_r = max(max_scale_off_r, abs(bs_off_r - 1.0))
+                scales_c.append((frame, bs_c))
+                scales_l.append((frame, bs_off_l))
+                scales_r.append((frame, bs_off_r))
         else:
-            v = left_v if left_v is not None else right_v
-        scale_x = _eval_cv31_axis(curves, 'EyeL', 0, frame, None)
-        if scale_x is None:
-            scale_x = _eval_cv31_axis(curves, 'EyeR', 0, frame, None)
-        scale_y = _eval_cv31_axis(curves, 'EyeL', 1, frame, None)
-        if scale_y is None:
-            scale_y = _eval_cv31_axis(curves, 'EyeR', 1, frame, None)
-        if scale_x is None and scale_y is None:
-            scale = None
-        else:
-            sx = 1.0 if scale_x is None else scale_x
-            sy = 1.0 if scale_y is None else scale_y
-            scale = (sx + sy) * 0.5
-        dx, dz = _cv31_look_from_stored(arma, ssp, left_u, right_u, v, scale)
-        max_look = max(max_look, abs(dx), abs(dz))
-        looks.append((frame, Vector((dx, dz))))
-        if scale is not None and bool(getattr(ssp, 'eye_look_pupil_from_scale', False)):
-            bone_scale = 1.0 / max(float(scale), 1e-3)
-            scales.append((frame, bone_scale))
+            if left_v is not None and right_v is not None:
+                v = (left_v + right_v) * 0.5
+            else:
+                v = left_v if left_v is not None else right_v
+            scale = scale_l if scale_l is not None else scale_r
+            dx, dz = _cv31_look_from_stored(arma, ssp, left_u, right_u, v, scale)
+            max_look = max(max_look, abs(dx), abs(dz))
+            looks_c.append((frame, Vector((dx, dz))))
+            if scale is not None and pupil_from_scale:
+                scales_c.append((frame, 1.0 / max(float(scale), 1e-3)))
 
     if max_look < 1e-8:
         if not delete_material:
@@ -811,41 +1034,58 @@ def match_eye_look_from_material(arma, *, overwrite=False, delete_material=False
     ssp.eye_look_live_preview = False
     keyed = 0
     try:
-        if overwrite:
-            _clear_eye_look_keys(arma)
-        looks = _simplify_timed_keys(
-            looks,
-            _timed_point_deviation_vec,
-            0.004,
-            almost_same=lambda a, b: (a[1] - b[1]).length < 1e-6,
-        )
-        # Convert every sampled eye target in one native batch.
-        from ..components import component_native
-        import numpy as np
-        sensitivity = max(float(ssp.eye_look_sensitivity), 1e-6)
-        sensitivity_y = max(float(getattr(ssp, 'eye_look_sensitivity_y', sensitivity)), 1e-6)
-        transform = np.asarray(pbone.bone.matrix_local.to_3x3().inverted(), dtype=float)
-        transform = transform[:, (0, 2)] / np.asarray((sensitivity, sensitivity_y))
-        offsets = component_native.project(transform, [tuple(look) for _, look in looks])
-        locations = [(frame, Vector(offset)) for (frame, _), offset in zip(looks, offsets)]
-        if scales:
-            scales = _simplify_timed_keys(
-                scales,
-                _timed_point_deviation_scalar,
-                0.01,
-                almost_same=lambda a, b: abs(a[1] - b[1]) < 1e-5,
-            )
-        keyed = _write_eye_look_location_keys(arma, locations, scales)
-        current = bpy.context.scene.frame_current if bpy.context.scene else locations[0][0]
-        best = min(locations, key=lambda item: abs(item[0] - current))
-        pbone.location = best[1]
-        if scales:
-            scale_val = min(scales, key=lambda item: abs(item[0] - current))[1]
-            pbone.scale = (scale_val, scale_val, scale_val)
-        _clean_redundant_eye_look_keys(arma, threshold=1e-3)
-        _finish_eye_material_after_match(arma, delete_material)
+        with _suspend_eye_autokey_sync():
+            if overwrite:
+                _clear_eye_look_keys(arma)
+            current = bpy.context.scene.frame_current if bpy.context.scene else looks_c[0][0]
+
+            def _commit_bone(bone, bone_looks, bone_scales, has_loc, has_scale):
+                locs = []
+                scs = []
+                if has_loc and bone_looks:
+                    simplified = _simplify_timed_keys(
+                        bone_looks,
+                        _timed_point_deviation_vec,
+                        0.004,
+                        almost_same=lambda a, b: (a[1] - b[1]).length < 1e-6,
+                    )
+                    locs = _project_eye_looks(bone, ssp, simplified)
+                if has_scale and bone_scales:
+                    scs = _simplify_timed_keys(
+                        bone_scales,
+                        _timed_point_deviation_scalar,
+                        0.01,
+                        almost_same=lambda a, b: abs(a[1] - b[1]) < 1e-5,
+                    )
+                written = 0
+                if locs or scs:
+                    written = _write_eye_bone_keys(arma, bone.name, locs, scs)
+                if locs:
+                    bone.location = min(locs, key=lambda item: abs(item[0] - current))[1]
+                else:
+                    bone.location = (0.0, 0.0, 0.0)
+                if scs:
+                    scale_val = min(scs, key=lambda item: abs(item[0] - current))[1]
+                    bone.scale = (scale_val, scale_val, scale_val)
+                else:
+                    bone.scale = (1.0, 1.0, 1.0)
+                return written
+
+            keyed = _commit_bone(pbone, looks_c, scales_c, True, bool(scales_c))
+            if split_rig:
+                keyed += _commit_bone(
+                    ctrl_l, looks_l, scales_l,
+                    max_off_l > 1e-6, max_scale_off_l > 1e-5,
+                )
+                keyed += _commit_bone(
+                    ctrl_r, looks_r, scales_r,
+                    max_off_r > 1e-6, max_scale_off_r > 1e-5,
+                )
+            _clean_redundant_eye_look_keys(arma, threshold=1e-3)
+            _finish_eye_material_after_match(arma, delete_material)
     finally:
         ssp.eye_look_live_preview = prev_live
+        _seed_eye_autokey_snapshots(getattr(bpy.context, 'scene', None))
     if prev_live:
         ensure_eye_live_preview()
     return keyed
@@ -1296,24 +1536,20 @@ def _sync_solid_warps(arma, ssp):
             break
     if needs_setup:
         _ensure_eye_uv_warps(arma)
-    pbone = arma.pose.bones.get(EYE_CTRL_BONE)
     live = ssp is not None and getattr(ssp, 'eye_look_live_preview', False)
-    from_bone = pbone is not None and live
-    left_u = right_u = v = None
-    sx = sy = 1.0
-    if from_bone:
-        left_u, right_u, v, scale = compute_cv31(arma, pbone, ssp)
-        sx = sy = 1.0 if scale is None else float(scale)
+    from_bone = has_eye_look_controls(arma) and live
+    eyes = compute_eyes_cv31(arma, ssp) if from_bone else None
     from ...model.export_model import trim_name
     for mesh_obj in meshes:
         mod = mesh_obj.modifiers.get(UV_WARP_NAME)
         if mod is None or mod.type != 'UV_WARP':
             continue
         mat = mesh_obj.material_slots[0].material if mesh_obj.material_slots else None
-        if from_bone:
+        if from_bone and eyes is not None:
             side = trim_name(mat.name) if mat else ''
-            tx = left_u if side == 'EyeL' else right_u
-            _apply_cv31_to_warp(mod, sx, sy, tx, v)
+            u, v, scale = eyes['EyeL' if side == 'EyeL' else 'EyeR']
+            s = 1.0 if scale is None else float(scale)
+            _apply_cv31_to_warp(mod, s, s, u, v)
             continue
         cv = _cv31_for_eye_mesh(arma, mat)
         if cv is None:
@@ -1662,67 +1898,73 @@ def _unregister_eye_driver_namespace():
 
 
 def _eye_cv31_for_driver(arma):
-    """Same look values SSBH would upload as CustomVector31 uniforms."""
+    """Same per-eye look values SSBH would upload as CustomVector31 uniforms."""
+    default = ((0.0, 0.0, 1.0, False), (0.0, 0.0, 1.0, False))
     try:
-        if arma is None or arma.type != 'ARMATURE':
-            return (0.0, 0.0, 0.0, 1.0, False)
+        if not has_eye_look_controls(arma):
+            return default
         scene = getattr(bpy.context, 'scene', None)
         ssp = getattr(scene, 'sub_scene_properties', None) if scene is not None else None
-        pbone = arma.pose.bones.get(EYE_CTRL_BONE)
-        if pbone is None or ssp is None:
-            return (0.0, 0.0, 0.0, 1.0, False)
-        loc = pbone.location
-        sc = pbone.scale
+        if ssp is None:
+            return default
+        pose = arma.pose
         frame = int(getattr(scene, 'frame_current', 0))
-        token = (
-            arma.as_pointer(),
-            frame,
-            round(float(loc.x), 5),
-            round(float(loc.y), 5),
-            round(float(loc.z), 5),
-            round(float(sc.x), 5),
-            round(float(sc.y), 5),
-            round(float(sc.z), 5),
-        )
+        parts = [arma.as_pointer(), frame]
+        for name in EYE_CTRL_BONES:
+            pb = pose.bones.get(name)
+            if pb is None:
+                parts.append(None)
+                continue
+            loc = pb.location
+            sc = pb.scale
+            t = pb.matrix.translation
+            parts.append((
+                round(float(loc.x), 5), round(float(loc.y), 5), round(float(loc.z), 5),
+                round(float(sc.x), 5), round(float(sc.y), 5), round(float(sc.z), 5),
+                round(float(t.x), 5), round(float(t.y), 5), round(float(t.z), 5),
+            ))
+        token = tuple(parts)
         cached = _driver_pose_cache.get(token)
         if cached is not None:
             return cached
-        left_u, right_u, v, scale = compute_cv31(arma, pbone, ssp)
-        sx = 1.0 if scale is None else float(scale)
-        result = (float(left_u), float(right_u), float(v), sx, scale is not None)
+        eyes = compute_eyes_cv31(arma, ssp)
+        lu, lv, ls = eyes['EyeL']
+        ru, rv, rs = eyes['EyeR']
+        result = (
+            (float(lu), float(lv), 1.0 if ls is None else float(ls), ls is not None),
+            (float(ru), float(rv), 1.0 if rs is None else float(rs), rs is not None),
+        )
         if len(_driver_pose_cache) > 12:
             _driver_pose_cache.clear()
         _driver_pose_cache[token] = result
         return result
     except Exception:
-        return (0.0, 0.0, 0.0, 1.0, False)
+        return default
 
 
 def _ns_eye_cv31(arma_name, side, axis, _dep=0.0):
     arma = bpy.data.objects.get(arma_name)
-    left_u, right_u, v, sx, has_scale = _eye_cv31_for_driver(arma)
-    tx = left_u if int(side) == 0 else right_u
+    tx, ty, sx, has_scale = _eye_cv31_for_driver(arma)[0 if int(side) == 0 else 1]
     axis = int(axis)
     if axis in (0, 1):
         return sx if has_scale else 1.0
     if axis == 2:
         return tx
-    return v
+    return ty
 
 
 def _ns_eye_warp(arma_name, side, which, _dep=0.0):
     arma = bpy.data.objects.get(arma_name)
-    left_u, right_u, v, sx, _has_scale = _eye_cv31_for_driver(arma)
-    tx = left_u if int(side) == 0 else right_u
+    tx, ty, sx, _has_scale = _eye_cv31_for_driver(arma)[0 if int(side) == 0 else 1]
     which = int(which)
     if which in (0, 1):
         return sx
     if which == 2:
         return -sx * tx
-    return -sx * v
+    return -sx * ty
 
 
-def _live_driver_dep_sum(driver, arma):
+def _live_driver_dep_sum(driver, arma, side=None):
     """Pose/scene deps so Blender re-evaluates when the look actually changes."""
     parts = []
 
@@ -1745,6 +1987,20 @@ def _live_driver_dep_sum(driver, arma):
     add_bone('sx', EYE_CTRL_BONE, 'SCALE_X')
     add_bone('sy', EYE_CTRL_BONE, 'SCALE_Y')
     add_bone('sz', EYE_CTRL_BONE, 'SCALE_Z')
+    if side in (None, 0):
+        add_bone('llx', EYE_CTRL_L, 'LOC_X')
+        add_bone('lly', EYE_CTRL_L, 'LOC_Y')
+        add_bone('llz', EYE_CTRL_L, 'LOC_Z')
+        add_bone('lsx', EYE_CTRL_L, 'SCALE_X')
+        add_bone('lsy', EYE_CTRL_L, 'SCALE_Y')
+        add_bone('lsz', EYE_CTRL_L, 'SCALE_Z')
+    if side in (None, 1):
+        add_bone('rlx', EYE_CTRL_R, 'LOC_X')
+        add_bone('rly', EYE_CTRL_R, 'LOC_Y')
+        add_bone('rlz', EYE_CTRL_R, 'LOC_Z')
+        add_bone('rsx', EYE_CTRL_R, 'SCALE_X')
+        add_bone('rsy', EYE_CTRL_R, 'SCALE_Y')
+        add_bone('rsz', EYE_CTRL_R, 'SCALE_Z')
     add_bone('ix', EYE_OPT_INVERT_X, 'LOC_Y')
     add_bone('iy', EYE_OPT_INVERT_Y, 'LOC_Y')
     add_bone('hx', 'Head', 'LOC_X', 'WORLD_SPACE')
@@ -1851,7 +2107,7 @@ def _attach_bone_uv_warp_drivers(arma, mesh_obj, side, safe_name):
             fcurve = mesh_obj.driver_add(path, index)
             driver = fcurve.driver
             driver.type = 'SCRIPTED'
-            dep = _live_driver_dep_sum(driver, arma)
+            dep = _live_driver_dep_sum(driver, arma, side=side)
             driver.expression = f"{_DRIVER_WARP}('{safe_name}', {side}, {which}, {dep})"
         except Exception:
             pass
@@ -1860,8 +2116,8 @@ def _attach_bone_uv_warp_drivers(arma, mesh_obj, side, safe_name):
 def _set_eye_cv31_drivers_for_preview(arma, live):
     """Drive eye look in the viewport without writing SAP every frame.
 
-    Bone present: shader + Solid UV Warp follow BL_EyeLook.
-    No bone: shader keeps the imported CustomVector31 drivers, and Solid UV Warp
+    Bones present: shader + Solid UV Warp follow BL_EyeLook (+ BL_EyeLookL/R).
+    No bones: shader keeps the imported CustomVector31 drivers, and Solid UV Warp
     follows those same EyeL/EyeR keys.
     """
     if arma is None or arma.type != 'ARMATURE':
@@ -1870,7 +2126,7 @@ def _set_eye_cv31_drivers_for_preview(arma, live):
     if sap is None:
         return
     _register_eye_driver_namespace()
-    has_bone = arma.pose.bones.get(EYE_CTRL_BONE) is not None
+    has_bone = has_eye_look_controls(arma)
     if live:
         _ensure_eye_uv_warps(arma)
     from ...model.export_model import trim_name
@@ -1906,7 +2162,7 @@ def _set_eye_cv31_drivers_for_preview(arma, live):
                     fcurve = node.outputs[0].driver_add('default_value')
                     driver = fcurve.driver
                     driver.type = 'SCRIPTED'
-                    dep = _live_driver_dep_sum(driver, arma)
+                    dep = _live_driver_dep_sum(driver, arma, side=side)
                     driver.expression = (
                         f"{_DRIVER_CV31}('{safe}', {side}, {axis_index}, {dep})"
                     )
@@ -2013,7 +2269,7 @@ def ensure_eye_live_preview(scene=None):
 
 def _iter_eye_look_armatures(scene):
     for obj in scene.objects:
-        if obj.type == 'ARMATURE' and EYE_CTRL_BONE in getattr(obj.pose, 'bones', {}):
+        if has_eye_look_controls(obj):
             yield obj
 
 
@@ -2028,8 +2284,7 @@ def _iter_solid_eye_armatures(scene):
     for obj in scene.objects:
         if obj.type != 'ARMATURE':
             continue
-        pose = getattr(obj, 'pose', None)
-        if pose is not None and EYE_CTRL_BONE in pose.bones:
+        if has_eye_look_controls(obj):
             yield obj
             continue
         if _armature_has_eye_cv31(obj) or eye_meshes(obj):
@@ -2123,9 +2378,9 @@ def _eye_content_key(scene):
             sap_action = obj.data.animation_data.action
         except Exception:
             pass
-        has_bone = False
+        eye_bones = ()
         try:
-            has_bone = EYE_CTRL_BONE in obj.pose.bones
+            eye_bones = tuple(name for name in EYE_CTRL_BONES if name in obj.pose.bones)
         except Exception:
             pass
         has_eye_track = False
@@ -2136,7 +2391,7 @@ def _eye_content_key(scene):
             )
         parts.append((
             obj.name,
-            has_bone,
+            eye_bones,
             has_eye_track,
             getattr(sap_action, 'name', ''),
             len(eye_meshes(obj)),
@@ -2192,6 +2447,157 @@ def _handle_eye_measure_toggle(arma, ssp):
         pbone.location.y = 0.0
 
 
+_eye_autokey_snapshots = {}
+_eye_autokey_syncing = False
+_eye_autokey_suspend_depth = 0
+
+
+@contextmanager
+def _suspend_eye_autokey_sync():
+    global _eye_autokey_suspend_depth
+    _eye_autokey_suspend_depth += 1
+    try:
+        yield
+    finally:
+        _eye_autokey_suspend_depth = max(0, _eye_autokey_suspend_depth - 1)
+
+
+def _key_value_at_frame(fcurve, frame, eps=1e-3):
+    if fcurve is None:
+        return None
+    for kp in fcurve.keyframe_points:
+        if abs(float(kp.co[0]) - float(frame)) < eps:
+            return round(float(kp.co[1]), 6)
+    return None
+
+
+def _eye_center_key_snapshot(arma, frame):
+    anim = getattr(arma, 'animation_data', None)
+    action = getattr(anim, 'action', None) if anim is not None else None
+    if action is None:
+        return 0, (None, None, None), (None, None, None)
+    from ...anim.fcurve_compat import find_fcurve
+    loc_path = f'pose.bones["{EYE_CTRL_BONE}"].location'
+    scale_path = f'pose.bones["{EYE_CTRL_BONE}"].scale'
+    loc_vals = tuple(
+        _key_value_at_frame(find_fcurve(action, loc_path, index=axis, id_type='OBJECT'), frame)
+        for axis in range(3)
+    )
+    scale_vals = tuple(
+        _key_value_at_frame(find_fcurve(action, scale_path, index=axis, id_type='OBJECT'), frame)
+        for axis in range(3)
+    )
+    return action.as_pointer(), loc_vals, scale_vals
+
+
+def _armature_has_split_eye_controls(arma):
+    if arma is None or getattr(arma, 'type', None) != 'ARMATURE':
+        return False
+    pose = getattr(arma, 'pose', None)
+    if pose is None:
+        return False
+    bones = pose.bones
+    return EYE_CTRL_BONE in bones and (EYE_CTRL_L in bones or EYE_CTRL_R in bones)
+
+
+def _seed_eye_autokey_snapshots(scene=None):
+    if scene is None:
+        scene = _scene_for_preview()
+    if scene is None:
+        return
+    frame = scene.frame_current
+    for obj in scene.objects:
+        if _armature_has_split_eye_controls(obj):
+            action_ptr, loc_vals, scale_vals = _eye_center_key_snapshot(obj, frame)
+            _eye_autokey_snapshots[obj.as_pointer()] = (frame, action_ptr, loc_vals, scale_vals)
+
+
+def _is_animation_playing():
+    wm = getattr(bpy.context, 'window_manager', None)
+    if wm is None:
+        return False
+    for window in wm.windows:
+        screen = getattr(window, 'screen', None)
+        if screen is not None and getattr(screen, 'is_animation_playing', False):
+            return True
+    return False
+
+
+@bpy.app.handlers.persistent
+def _eye_autokey_frame_change_post(scene, _depsgraph=None):
+    if _eye_autokey_syncing or _eye_autokey_suspend_depth > 0 or scene is None:
+        return
+    if _is_animation_playing():
+        return
+    _seed_eye_autokey_snapshots(scene)
+
+
+@bpy.app.handlers.persistent
+def _eye_autokey_reset_post(_dummy=None):
+    _eye_autokey_snapshots.clear()
+    _seed_eye_autokey_snapshots()
+
+
+@bpy.app.handlers.persistent
+def _eye_autokey_depsgraph_post(scene, _depsgraph=None):
+    global _eye_autokey_syncing
+    if _eye_autokey_syncing or _eye_autokey_suspend_depth > 0 or scene is None:
+        return
+    tool_settings = getattr(scene, 'tool_settings', None)
+    if not getattr(tool_settings, 'use_keyframe_insert_auto', False):
+        return
+    if _is_animation_playing():
+        return
+    frame = scene.frame_current
+    for obj in scene.objects:
+        if not _armature_has_split_eye_controls(obj):
+            continue
+        token = obj.as_pointer()
+        curr_action, curr_loc, curr_scale = _eye_center_key_snapshot(obj, frame)
+        prev = _eye_autokey_snapshots.get(token)
+        _eye_autokey_snapshots[token] = (frame, curr_action, curr_loc, curr_scale)
+        if prev is None or curr_action == 0:
+            continue
+        prev_frame, prev_action, prev_loc, prev_scale = prev
+        if prev_frame != frame:
+            continue
+        if prev_action != 0 and curr_action != prev_action:
+            continue
+        loc_changed = any(v is not None for v in curr_loc) and curr_loc != prev_loc
+        scale_changed = any(v is not None for v in curr_scale) and curr_scale != prev_scale
+        if not (loc_changed or scale_changed):
+            continue
+        _eye_autokey_syncing = True
+        try:
+            keyed_any = False
+            for child_name in (EYE_CTRL_L, EYE_CTRL_R):
+                child = obj.pose.bones.get(child_name)
+                if child is None:
+                    continue
+                if loc_changed:
+                    try:
+                        child.keyframe_insert('location', frame=frame, group=child.name)
+                        keyed_any = True
+                    except RuntimeError:
+                        pass
+                if scale_changed:
+                    try:
+                        child.keyframe_insert('scale', frame=frame, group=child.name)
+                        keyed_any = True
+                    except RuntimeError:
+                        pass
+            if keyed_any:
+                try:
+                    from ...anim.fcurve_compat import style_eye_control_action
+                    anim = getattr(obj, 'animation_data', None)
+                    if anim is not None and anim.action is not None:
+                        style_eye_control_action(anim.action)
+                except Exception:
+                    pass
+        finally:
+            _eye_autokey_syncing = False
+
+
 @bpy.app.handlers.persistent
 def _eye_look_load_post(_dummy):
     global _uv_warps_cleaned, _solid_preview_engaged, _shader_preview_engaged
@@ -2210,6 +2616,8 @@ def _eye_look_load_post(_dummy):
     _pupil_centre_cache.clear()
     _last_preview_values.clear()
     _driver_pose_cache.clear()
+    _eye_autokey_snapshots.clear()
+    _seed_eye_autokey_snapshots()
     _ensure_preview_timer()
     _schedule_eye_preview_sync()
 
@@ -2267,6 +2675,15 @@ def _register_live_handler():
     _register_eye_driver_namespace()
     if _eye_look_load_post not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_eye_look_load_post)
+    if _eye_autokey_frame_change_post not in bpy.app.handlers.frame_change_post:
+        bpy.app.handlers.frame_change_post.append(_eye_autokey_frame_change_post)
+    if _eye_autokey_depsgraph_post not in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.append(_eye_autokey_depsgraph_post)
+    if _eye_autokey_reset_post not in bpy.app.handlers.undo_post:
+        bpy.app.handlers.undo_post.append(_eye_autokey_reset_post)
+    if _eye_autokey_reset_post not in bpy.app.handlers.redo_post:
+        bpy.app.handlers.redo_post.append(_eye_autokey_reset_post)
+    _seed_eye_autokey_snapshots()
     _ensure_preview_timer()
     _schedule_eye_preview_sync()
 
@@ -2278,8 +2695,17 @@ def _unregister_live_handler():
     _uv_warps_cleaned = False
     _solid_preview_engaged = False
     _shader_preview_engaged = False
+    _eye_autokey_snapshots.clear()
     if _eye_look_load_post in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_eye_look_load_post)
+    if _eye_autokey_frame_change_post in bpy.app.handlers.frame_change_post:
+        bpy.app.handlers.frame_change_post.remove(_eye_autokey_frame_change_post)
+    if _eye_autokey_depsgraph_post in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.remove(_eye_autokey_depsgraph_post)
+    if _eye_autokey_reset_post in bpy.app.handlers.undo_post:
+        bpy.app.handlers.undo_post.remove(_eye_autokey_reset_post)
+    if _eye_autokey_reset_post in bpy.app.handlers.redo_post:
+        bpy.app.handlers.redo_post.remove(_eye_autokey_reset_post)
     if bpy.app.timers.is_registered(_solid_preview_timer):
         bpy.app.timers.unregister(_solid_preview_timer)
     if bpy.app.timers.is_registered(_sync_eye_preview_from_scene):
@@ -2339,11 +2765,8 @@ def setup_eye_cv31_tracks(arma, context):
 
 
 def keyframe_eye_look_controls(arma, frame):
-    """Insert loc/rot/scale keys on BL_EyeLook so the channel exists without hitting I."""
-    if arma is None or arma.type != 'ARMATURE':
-        return
-    pbone = arma.pose.bones.get(EYE_CTRL_BONE)
-    if pbone is None:
+    """Insert loc/rot/scale keys on eye look controls so the channels exist without hitting I."""
+    if not has_eye_look_controls(arma):
         return
     if arma.animation_data is None:
         arma.animation_data_create()
@@ -2354,17 +2777,25 @@ def keyframe_eye_look_controls(arma, frame):
             ensure_action_slot(action, arma)
         except Exception:
             pass
-    group = pbone.name
-    try:
-        pbone.keyframe_insert('location', frame=frame, group=group)
-        pbone.keyframe_insert('scale', frame=frame, group=group)
-        if pbone.rotation_mode == 'QUATERNION':
-            pbone.keyframe_insert('rotation_quaternion', frame=frame, group=group)
-        elif pbone.rotation_mode == 'AXIS_ANGLE':
-            pbone.keyframe_insert('rotation_axis_angle', frame=frame, group=group)
-        else:
-            pbone.keyframe_insert('rotation_euler', frame=frame, group=group)
-    except RuntimeError:
+    keyed_any = False
+    for name in EYE_CTRL_BONES:
+        pbone = arma.pose.bones.get(name)
+        if pbone is None:
+            continue
+        group = pbone.name
+        try:
+            pbone.keyframe_insert('location', frame=frame, group=group)
+            pbone.keyframe_insert('scale', frame=frame, group=group)
+            if pbone.rotation_mode == 'QUATERNION':
+                pbone.keyframe_insert('rotation_quaternion', frame=frame, group=group)
+            elif pbone.rotation_mode == 'AXIS_ANGLE':
+                pbone.keyframe_insert('rotation_axis_angle', frame=frame, group=group)
+            else:
+                pbone.keyframe_insert('rotation_euler', frame=frame, group=group)
+            keyed_any = True
+        except RuntimeError:
+            continue
+    if not keyed_any:
         return
     try:
         from ...anim.fcurve_compat import style_eye_control_action
@@ -2373,6 +2804,34 @@ def keyframe_eye_look_controls(arma, frame):
             style_eye_control_action(animation_data.action)
     except Exception:
         pass
+
+
+def _style_eye_control_bones(arma):
+    from ...core.blender_compat import assign_bone_to_collection, ensure_bone_collection
+    collection = ensure_bone_collection(arma.data, 'Eye Look')
+    if collection is not None and hasattr(collection, 'is_visible'):
+        collection.is_visible = True
+    for name, palette in EYE_CTRL_COLORS:
+        pbone = arma.pose.bones.get(name)
+        bone = arma.data.bones.get(name)
+        if pbone is not None:
+            pbone.lock_location = (False, False, False)
+            pbone.lock_rotation = (True, True, True)
+            if hasattr(pbone, 'lock_rotation_w'):
+                pbone.lock_rotation_w = True
+            try:
+                if getattr(pbone.color, 'palette', None) != palette:
+                    pbone.color.palette = palette
+            except Exception:
+                pass
+        if bone is not None:
+            bone.hide = False
+            assign_bone_to_collection(collection, bone)
+            try:
+                if getattr(bone.color, 'palette', None) != palette:
+                    bone.color.palette = palette
+            except Exception:
+                pass
 
 
 def add_eye_look_control_bone(
@@ -2401,13 +2860,42 @@ def add_eye_look_control_bone(
         if base is None:
             return False, "Armature has no bones to anchor the control to"
         forward = face_forward(arma, anchor)
+        side = Vector((0.0, 0.0, 1.0)).cross(forward)
+        if side.length < 1e-6:
+            side = Vector((1.0, 0.0, 0.0))
+        else:
+            side.normalize()
         eyes = eye_meshes(arma)
+        half_sep = None
         if eyes:
+            from ...model.export_model import trim_name
             zs = []
+            lat_l, lat_r = [], []
             for mesh in eyes:
                 local = arma.matrix_world.inverted() @ mesh.matrix_world
-                zs += [(local @ Vector(c)).z for c in mesh.bound_box]
-            base.z = sum(zs) / len(zs)
+                corners = [local @ Vector(c) for c in mesh.bound_box]
+                zs.extend(c.z for c in corners)
+                center = sum(corners, Vector((0.0, 0.0, 0.0))) / len(corners)
+                mat = mesh.material_slots[0].material if mesh.material_slots else None
+                mname = trim_name(mat.name) if mat is not None else ''
+                lat = (center - base).dot(side)
+                if mname.startswith('EyeL'):
+                    lat_l.append(lat)
+                elif mname.startswith('EyeR'):
+                    lat_r.append(lat)
+            if zs:
+                base.z = sum(zs) / len(zs)
+            if lat_l and lat_r:
+                sep = abs((sum(lat_l) / len(lat_l)) - (sum(lat_r) / len(lat_r))) * 0.5
+                if sep > size * 0.05:
+                    half_sep = sep
+            elif lat_l or lat_r:
+                vals = lat_l or lat_r
+                sep = abs(sum(vals) / len(vals))
+                if sep > size * 0.05:
+                    half_sep = sep
+        half_sep = max(half_sep if half_sep is not None else size * 0.45, size * 0.25)
+
         offset = forward * (distance * size)
         ctrl = ebs.new(EYE_CTRL_BONE)
         ctrl.head = base + offset
@@ -2418,12 +2906,17 @@ def add_eye_look_control_bone(
             ctrl.parent = anchor
             ctrl.use_connect = False
 
+        child_size = size * 0.65
+        for child_name, sign in ((EYE_CTRL_L, 1.0), (EYE_CTRL_R, -1.0)):
+            child = ebs.new(child_name)
+            child.head = ctrl.head + side * (sign * half_sep)
+            child.tail = child.head + forward * child_size
+            child.roll = 0.0
+            child.use_deform = False
+            child.parent = ctrl
+            child.use_connect = False
+
         if include_invert_sliders:
-            side = Vector((0.0, 0.0, 1.0)).cross(forward)
-            if side.length < 1e-6:
-                side = Vector((1.0, 0.0, 0.0))
-            else:
-                side.normalize()
             up = forward.cross(side)
             if up.length < 1e-6:
                 up = Vector((0.0, 0.0, 1.0))
@@ -2466,37 +2959,40 @@ def add_eye_look_control_bone(
             target = 'POSE'
         bpy.ops.object.mode_set(mode=target)
 
+    _style_eye_control_bones(arma)
     parent_note = f" parented to {parent_name}" if parent_name else " (no Head bone found to parent to)"
     matched = 0
     try:
         ssp = getattr(bpy.context.scene, 'sub_scene_properties', None)
         scene = getattr(bpy.context, 'scene', None)
         frame = scene.frame_current if scene is not None else 1
-        if material_anim == 'REPLACE':
-            _delete_eye_cv31_keys(arma)
-        else:
-            matched = match_eye_look_from_material(
-                arma,
-                overwrite=True,
-                delete_material=True,
-            )
-            if not matched:
-                keyframe_eye_look_controls(arma, frame)
-        _configure_eye_uv_helpers(arma, ssp, force=True)
-        _ensure_eye_uv_warps(arma)
-        ensure_eye_live_preview(scene)
-        _last_preview_values.pop(arma.as_pointer(), None)
+        with _suspend_eye_autokey_sync():
+            if material_anim == 'REPLACE':
+                _delete_eye_cv31_keys(arma)
+            else:
+                matched = match_eye_look_from_material(
+                    arma,
+                    overwrite=True,
+                    delete_material=True,
+                )
+                if not matched:
+                    keyframe_eye_look_controls(arma, frame)
+            _configure_eye_uv_helpers(arma, ssp, force=True)
+            _ensure_eye_uv_warps(arma)
+            ensure_eye_live_preview(scene)
+            _last_preview_values.pop(arma.as_pointer(), None)
+        _seed_eye_autokey_snapshots(scene)
     except Exception as ex:
         print(f"[eye look] {ex}")
     extra = ""
     if material_anim == 'REPLACE':
-        extra = ", replaced EyeL/EyeR CustomVector31 with an empty eye bone"
+        extra = ", replaced EyeL/EyeR CustomVector31 with empty eye controls"
     elif matched:
         extra = (
-            f", matched {matched} cleaned eye keys onto {EYE_CTRL_BONE} "
+            f", matched {matched} cleaned eye keys onto {EYE_CTRL_BONE}/{EYE_CTRL_L}/{EYE_CTRL_R} "
             "and deleted EyeL/EyeR CustomVector31 keys"
         )
-    return True, f"Added {EYE_CTRL_BONE}{parent_note}{extra}"
+    return True, f"Added {EYE_CTRL_BONE} ({EYE_CTRL_L}, {EYE_CTRL_R}){parent_note}{extra}"
 
 
 def remove_eye_look_control_bone(arma):
@@ -2567,10 +3063,10 @@ class SUB_OT_setup_eye_cv31(Operator):
 
 class SUB_OT_add_eye_look_control(Operator):
     bl_idname = "sub.add_eye_look_control"
-    bl_label = "Add Eye Look Control Bone"
+    bl_label = "Add Eye Look Control Bones"
     bl_description = (
-        "Add a regular control bone in front of the head. Move it in Pose Mode to aim the eyes, "
-        "then Bake to write CustomVector31 keyframes. The animation rig uses a box widget instead"
+        "Add central (BL_EyeLook) plus child left/right (BL_EyeLookL, BL_EyeLookR) eye controls in front of the head. "
+        "Move the center bone to aim both eyes together or offset L/R individually, then Bake to write CustomVector31 keyframes"
     )
     bl_options = {"REGISTER", "UNDO"}
 
@@ -2625,11 +3121,7 @@ class SUB_OT_match_eye_look_from_material(Operator):
     @classmethod
     def poll(cls, context):
         obj = context.object
-        return (
-            obj is not None
-            and obj.type == 'ARMATURE'
-            and obj.pose.bones.get(EYE_CTRL_BONE) is not None
-        )
+        return has_eye_look_controls(obj)
 
     def execute(self, context):
         keyed = match_eye_look_from_material(
@@ -2643,7 +3135,7 @@ class SUB_OT_match_eye_look_from_material(Operator):
             return {'CANCELLED'}
         self.report(
             {'INFO'},
-            f"Matched {keyed} cleaned keys onto {EYE_CTRL_BONE} and deleted EyeL/EyeR CustomVector31",
+            f"Matched {keyed} cleaned keys onto eye controls and deleted EyeL/EyeR CustomVector31",
         )
         return {'FINISHED'}
 
@@ -2660,8 +3152,7 @@ def bake_eye_look_keys(context, arma, progress=None, progress_start=0.0, progres
         return 0
     if arma.data.animation_data is None:
         arma.data.animation_data_create()
-    pbone = arma.pose.bones.get(EYE_CTRL_BONE)
-    if pbone is None:
+    if not has_eye_look_controls(arma):
         return 0
     try:
         _set_eye_cv31_fcurves_retired(arma, False)
@@ -2676,36 +3167,40 @@ def bake_eye_look_keys(context, arma, progress=None, progress_start=0.0, progres
     baked = 0
     total = max(1, int(end) - int(start) + 1)
     try:
-        for index, frame in enumerate(range(start, end + 1)):
-            scene.frame_set(frame)
-            left_u, right_u, v, pupil = compute_cv31(arma, pbone, ssp)
-            for name, (track_index, track, prop_index) in tracks.items():
-                prop = track.properties[prop_index]
-                prop.custom_vector[2] = left_u if name == 'EyeL' else right_u
-                prop.custom_vector[3] = v
-                if pupil is not None:
-                    prop.custom_vector[0] = pupil
-                    prop.custom_vector[1] = pupil
-                arma.data.keyframe_insert(
-                    data_path=(
-                        f'sub_anim_properties.mat_tracks[{track_index}]'
-                        f'.properties[{prop_index}].custom_vector'
-                    ),
-                    frame=frame,
-                    group=f'Material ({name})',
-                )
-                baked += 1
-            if progress is not None:
-                factor = progress_start + ((index + 1) / total) * (progress_end - progress_start)
-                progress.update(factor)
+        with _suspend_eye_autokey_sync():
+            for index, frame in enumerate(range(start, end + 1)):
+                scene.frame_set(frame)
+                eyes = compute_eyes_cv31(arma, ssp)
+                for name, (track_index, track, prop_index) in tracks.items():
+                    u, v, pupil = eyes[name]
+                    prop = track.properties[prop_index]
+                    prop.custom_vector[2] = u
+                    prop.custom_vector[3] = v
+                    if pupil is not None:
+                        prop.custom_vector[0] = pupil
+                        prop.custom_vector[1] = pupil
+                    arma.data.keyframe_insert(
+                        data_path=(
+                            f'sub_anim_properties.mat_tracks[{track_index}]'
+                            f'.properties[{prop_index}].custom_vector'
+                        ),
+                        frame=frame,
+                        group=f'Material ({name})',
+                    )
+                    baked += 1
+                if progress is not None:
+                    factor = progress_start + ((index + 1) / total) * (progress_end - progress_start)
+                    progress.update(factor)
     finally:
-        scene.frame_set(original_frame)
-        ssp.eye_look_live_preview = prev_live
-        from ...anim.fcurve_compat import style_visibility_action
-        animation_data = arma.data.animation_data
-        if animation_data is not None:
-            style_visibility_action(animation_data.action)
-        _clear_eye_look_keys(arma)
+        with _suspend_eye_autokey_sync():
+            scene.frame_set(original_frame)
+            ssp.eye_look_live_preview = prev_live
+            from ...anim.fcurve_compat import style_visibility_action
+            animation_data = arma.data.animation_data
+            if animation_data is not None:
+                style_visibility_action(animation_data.action)
+            _clear_eye_look_keys(arma)
+        _seed_eye_autokey_snapshots(scene)
     return baked
 
 
@@ -2713,17 +3208,14 @@ class SUB_OT_bake_eye_look(Operator):
     bl_idname = "sub.bake_eye_look"
     bl_label = "Bake Eye Look to CustomVector31"
     bl_description = (
-        "Sample the control bone across the scene frame range, write CustomVector31 "
-        "keyframes for both eyes so they export, then remove the eye look bone"
+        "Sample the eye control bones across the scene frame range, write CustomVector31 "
+        "keyframes for both eyes so they export, then remove the eye look bones"
     )
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
     def poll(cls, context):
-        obj = context.object
-        if obj is None or obj.type != 'ARMATURE':
-            return False
-        return EYE_CTRL_BONE in obj.pose.bones
+        return has_eye_look_controls(context.object)
 
     def execute(self, context):
         arma = context.object

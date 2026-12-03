@@ -169,12 +169,12 @@ def _eye_transform(material, arma, scene):
     from ...rig.facial import eye_rig
     if arma is not None:
         ssp = getattr(scene, 'sub_scene_properties', None)
-        control = arma.pose.bones.get(eye_rig.EYE_CTRL_BONE)
-        if control is not None and ssp and ssp.eye_look_live_preview:
-            left, right, v, scale = eye_rig.compute_cv31(arma, control, ssp)
-            scale = 1.0 if scale is None else float(scale)
+        if eye_rig.has_eye_look_controls(arma) and ssp and ssp.eye_look_live_preview:
+            eyes = eye_rig.compute_eyes_cv31(arma, ssp)
             side = 'EyeL' if material.name.startswith('EyeL') else 'EyeR'
-            return (scale, scale, left if side == 'EyeL' else right, v)
+            u, v, scale = eyes[side]
+            s = 1.0 if scale is None else float(scale)
+            return (s, s, u, v)
         value = eye_rig._cv31_for_eye_mesh(arma, material)
         if value is not None:
             return tuple(value)
@@ -443,7 +443,7 @@ def _animation_key(entries, scene):
                     len(animation.drivers) if animation else 0))
     from ...rig.facial import eye_rig
     key.append(bool(getattr(getattr(scene, 'sub_scene_properties', None), 'eye_look_live_preview', False)))
-    key.extend((entry['arma'].as_pointer(), eye_rig.EYE_CTRL_BONE in entry['arma'].pose.bones,
+    key.extend((entry['arma'].as_pointer(), eye_rig.has_eye_look_controls(entry['arma']),
                 eye_rig._cv31_indices_for_mat(entry['arma'], entry['material']))
                for entry in entries.values() if entry['eye'] and entry['arma'])
     return tuple(key)
@@ -470,7 +470,7 @@ def _classify(entries, scene):
     for entry in entries.values():
         arma = entry['arma']
         entry['poll'] = entry['live'] or bool(entry['eye'] and live and arma
-                                               and eye_rig.EYE_CTRL_BONE in arma.pose.bones)
+                                               and eye_rig.has_eye_look_controls(arma))
         entry['dynamic'] = entry['poll'] or any(animated(data, path) for data, path in entry['readers'])
 
 
