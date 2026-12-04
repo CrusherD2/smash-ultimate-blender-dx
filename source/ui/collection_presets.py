@@ -331,6 +331,25 @@ def _serialize_bone_collections(armature):
     ]
 
 
+def _serialize_object_visibility(objects, view_layer):
+    visibility = {}
+    for obj in objects:
+        hide_eye = False
+        try:
+            hide_eye = bool(obj.hide_get(view_layer=view_layer))
+        except (RuntimeError, ReferenceError, TypeError):
+            try:
+                hide_eye = bool(obj.hide_get())
+            except Exception:
+                hide_eye = False
+        visibility[obj.name] = {
+            "hide": hide_eye,
+            "hide_viewport": bool(getattr(obj, "hide_viewport", False)),
+            "hide_render": bool(getattr(obj, "hide_render", False)),
+        }
+    return visibility
+
+
 def build_preset(name, armature, context):
     props = context.scene.sub_collection_presets
     objects = _related_objects(
@@ -355,6 +374,8 @@ def build_preset(name, armature, context):
             for obj in objects
         }
         sections["object_types"] = {obj.name: obj.type for obj in objects}
+    if props.use_object_visibility:
+        sections["object_visibility"] = _serialize_object_visibility(objects, context.view_layer)
     if props.use_materials:
         sections["materials"] = {
             obj.name: [slot.material.name if slot.material else None for slot in obj.material_slots]
@@ -491,6 +512,7 @@ def preview_preset(preset, armature, context):
         armature, props.include_descendants, props.include_custom_shapes
     )
     preset_objects = set(sections.get("object_collections", {}))
+    preset_objects.update(sections.get("object_visibility", {}))
     preset_objects.update(sections.get("materials", {}))
     object_match = _match_for(
         sorted(preset_objects, key=str.casefold), [obj.name for obj in objects], props
@@ -607,6 +629,60 @@ def _apply_bone_collections(armature, data, bone_match, collection_match, report
             collection.assign(bone)
 
 
+def _collapse_outliner_collections_now():
+    """Collapse newly created preset collections in all View Layer Outliners."""
+    wm = getattr(bpy.context, "window_manager", None)
+    if wm is None:
+        return None
+    for window in wm.windows:
+        screen = getattr(window, "screen", None)
+        if screen is None:
+            continue
+        for area in screen.areas:
+            if area.type != "OUTLINER":
+                continue
+            space = area.spaces.active
+            if space is None or getattr(space, "display_mode", "") != "VIEW_LAYER":
+                continue
+            region = next((r for r in area.regions if r.type == "WINDOW"), None)
+            if region is None:
+                continue
+            try:
+                with bpy.context.temp_override(window=window, area=area, region=region):
+                    if not bpy.ops.outliner.show_one_level.poll():
+                        continue
+                    for _ in range(12):
+                        bpy.ops.outliner.show_one_level(open=False)
+                    bpy.ops.outliner.show_one_level(open=True)
+                area.tag_redraw()
+            except Exception:
+                pass
+    return None
+
+
+def _schedule_collapse_outliner_collections():
+    """Defer Outliner collapse until after Blender rebuilds the Outliner tree."""
+    wm = getattr(bpy.context, "window_manager", None)
+    if wm is None:
+        return
+    has_outliner = False
+    for window in wm.windows:
+        screen = getattr(window, "screen", None)
+        if screen is None:
+            continue
+        for area in screen.areas:
+            if area.type == "OUTLINER":
+                area.tag_redraw()
+                has_outliner = True
+    if not has_outliner:
+        return
+    try:
+        if not bpy.app.timers.is_registered(_collapse_outliner_collections_now):
+            bpy.app.timers.register(_collapse_outliner_collections_now, first_interval=0.05)
+    except Exception:
+        pass
+
+
 def apply_preset(preset, armature, context, *, apply_materials=True):
     props = context.scene.sub_collection_presets
     sections = preset.get("sections", {})
@@ -616,6 +692,7 @@ def apply_preset(preset, armature, context, *, apply_materials=True):
         "collections_created": [],
         "bone_collections_created": [],
         "objects_moved": [],
+        "visibility_applied": 0,
         "materials_applied": 0,
         "warnings": [],
     }
@@ -657,6 +734,47 @@ def apply_preset(preset, armature, context, *, apply_materials=True):
                         collection.objects.unlink(obj)
                 unmatched.objects.link(obj)
                 report["objects_moved"].append(obj.name)
+
+    if props.use_object_visibility and sections.get("object_visibility"):
+        view_layer = context.view_layer
+        for preset_name, vis in sections["object_visibility"].items():
+            if not isinstance(vis, dict):
+                continue
+            obj = bpy.data.objects.get(object_map.get(preset_name, ""))
+            if not obj:
+                continue
+            changed = False
+            if "hide_viewport" in vis:
+                try:
+                    obj.hide_viewport = bool(vis["hide_viewport"])
+                    changed = True
+                except (AttributeError, TypeError, RuntimeError):
+                    pass
+            if "hide_render" in vis:
+                try:
+                    obj.hide_render = bool(vis["hide_render"])
+                    changed = True
+                except (AttributeError, TypeError, RuntimeError):
+                    pass
+            if "hide" in vis:
+                want_hide = bool(vis["hide"])
+                try:
+                    obj.hide_set(want_hide, view_layer=view_layer)
+                    changed = True
+                except (RuntimeError, TypeError):
+                    try:
+                        obj.hide_set(want_hide)
+                        changed = True
+                    except RuntimeError:
+                        pass
+            if changed:
+                report["visibility_applied"] += 1
+        if report["visibility_applied"]:
+            try:
+                from ..viewport.smash_viewport import invalidate_animation_state
+                invalidate_animation_state(redraw=True)
+            except Exception:
+                pass
 
     if apply_materials and props.use_materials:
         for preset_name, materials in sections.get("materials", {}).items():
@@ -700,6 +818,8 @@ def apply_preset(preset, armature, context, *, apply_materials=True):
             ik_floor_contact.load_calibration(context, armature, sections['floor_contact'])
         except (ValueError, TypeError, RuntimeError) as error:
             report['warnings'].append('Floor calibration: ' + str(error))
+    if report["collections_created"]:
+        _schedule_collapse_outliner_collections()
     return report
 
 
@@ -730,6 +850,7 @@ def format_report(preset, report, applied=False):
             f"Scene collections created: {len(report['collections_created'])}",
             f"Bone collections created: {len(report['bone_collections_created'])}",
             f"Objects moved: {len(set(report['objects_moved']))}",
+            f"Object visibility applied: {report.get('visibility_applied', 0)}",
             f"Material slots applied: {report['materials_applied']}",
         ))
     if report.get("warnings"):
@@ -793,6 +914,11 @@ class SUB_PG_collection_preset_settings(PropertyGroup):
     )
     use_scene_collections: BoolProperty(name="Collection Hierarchy", default=True)
     use_object_placement: BoolProperty(name="Object Placement", default=True)
+    use_object_visibility: BoolProperty(
+        name="Object Visibility",
+        default=True,
+        description="Save and restore each object's viewport and render visibility (eye, monitor, and camera icons)",
+    )
     use_materials: BoolProperty(name="Materials", default=True)
     use_bone_collections: BoolProperty(name="Bone Collections", default=True)
     use_bone_display: BoolProperty(name="Bone Colors and Shapes", default=True)
@@ -1373,6 +1499,7 @@ class SUB_PT_collection_presets(Panel):
         grid = box.grid_flow(columns=2, align=True)
         grid.prop(props, "use_scene_collections")
         grid.prop(props, "use_object_placement")
+        grid.prop(props, "use_object_visibility")
         grid.prop(props, "use_materials")
         grid.prop(props, "use_bone_collections")
         grid.prop(props, "use_bone_display")
@@ -1449,6 +1576,8 @@ def unregister():
         bpy.app.handlers.load_post.remove(_collection_presets_load_post)
     if bpy.app.timers.is_registered(_refresh_when_ready):
         bpy.app.timers.unregister(_refresh_when_ready)
+    if bpy.app.timers.is_registered(_collapse_outliner_collections_now):
+        bpy.app.timers.unregister(_collapse_outliner_collections_now)
     if hasattr(bpy.types.Scene, "sub_collection_presets"):
         del bpy.types.Scene.sub_collection_presets
     for cls in reversed(CLASSES):
