@@ -630,7 +630,7 @@ def _apply_bone_collections(armature, data, bone_match, collection_match, report
 
 
 def _collapse_outliner_collections_now():
-    """Collapse newly created preset collections in all View Layer Outliners."""
+    """Collapse every View Layer Outliner to its top level (Blender can't target single items)."""
     wm = getattr(bpy.context, "window_manager", None)
     if wm is None:
         return None
@@ -818,7 +818,7 @@ def apply_preset(preset, armature, context, *, apply_materials=True):
             ik_floor_contact.load_calibration(context, armature, sections['floor_contact'])
         except (ValueError, TypeError, RuntimeError) as error:
             report['warnings'].append('Floor calibration: ' + str(error))
-    if report["collections_created"]:
+    if report["collections_created"] and getattr(props, "collapse_outliner", False):
         _schedule_collapse_outliner_collections()
     return report
 
@@ -924,6 +924,10 @@ class SUB_PG_collection_preset_settings(PropertyGroup):
     use_bone_display: BoolProperty(name="Bone Colors and Shapes", default=True)
     use_floor_contact: BoolProperty(name="IK Floor Calibration", default=True)
     use_armature_display: BoolProperty(name="Armature Display", default=True)
+    collapse_outliner: BoolProperty(
+        name="Collapse Outliner After Apply", default=False,
+        description="When applying creates collections, collapse every View Layer Outliner to its top level",
+    )
     use_fuzzy_matching: BoolProperty(
         name="Allow Fuzzy Matching", default=False,
         description="Permit similarity matching after exact, case-insensitive, and .001-normalized matching",
@@ -1508,6 +1512,7 @@ class SUB_PT_collection_presets(Panel):
         box.separator()
         box.prop(props, "include_descendants")
         box.prop(props, "include_custom_shapes")
+        box.prop(props, "collapse_outliner")
         box.separator()
         box.prop(props, "use_fuzzy_matching")
         if props.use_fuzzy_matching:

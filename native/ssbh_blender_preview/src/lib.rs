@@ -494,7 +494,22 @@ impl Preview {
         #[cfg(windows)]
         {
             self.gpu_presubmitted = false;
-            if let Some(share) = self.gpu_share.as_mut() {
+            let size_changed = self.width != width || self.height != height;
+            if !size_changed && self.gpu_share.is_some() && self.gpu_tex.is_some() {
+                // Scale-only change: the shared texture keeps its size; just rebind
+                // the blit to the recreated output view.
+                if let Some(blit) = self.unorm_blit.as_ref() {
+                    self.gpu_blit_bg =
+                        Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("ssbh_unorm_blit_bg"),
+                            layout: &blit.bind_layout,
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&self.output.view),
+                            }],
+                        }));
+                }
+            } else if let Some(share) = self.gpu_share.as_mut() {
                 // Drop old wgpu view/texture before creating the resized shared texture.
                 self.gpu_view = None;
                 self.gpu_tex = None;
@@ -744,9 +759,14 @@ impl Preview {
         }
     }
 
-    fn set_world_transforms_fast(&mut self, floats: &[f32]) {
-        if self.render_models.is_empty() || self.bone_order_map.len() != self.render_models.len() {
-            return;
+    fn set_world_transforms_fast(&mut self, floats: &[f32]) -> Result<(), String> {
+        if self.render_models.is_empty() {
+            return Ok(());
+        }
+        if self.bone_order_map.len() != self.render_models.len() {
+            // Models were (re)loaded since the last set_bone_order; make the caller
+            // resend the order instead of silently freezing the pose.
+            return Err("Bone order is stale".into());
         }
         let mat_count = floats.len() / 16;
         for ((render_model, cache), pairs) in self
@@ -768,6 +788,7 @@ impl Preview {
                 }
             });
         }
+        Ok(())
     }
 
     fn set_world_transforms(&mut self, names: &[&str], matrices: &[Mat4]) {
@@ -1812,8 +1833,7 @@ pub unsafe extern "C" fn ssbh_preview_set_world_transforms_fast(
             return Err("Null matrix pointer".into());
         }
         let floats = unsafe { std::slice::from_raw_parts(matrices, count as usize * 16) };
-        preview.set_world_transforms_fast(floats);
-        Ok(())
+        preview.set_world_transforms_fast(floats)
     });
     match result {
         Ok(()) => 0,

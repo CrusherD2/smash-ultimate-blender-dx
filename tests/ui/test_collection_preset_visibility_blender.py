@@ -94,7 +94,7 @@ report = presets.apply_preset(legacy_preset, arma2, bpy.context)
 assert report['visibility_applied'] == 0
 assert hair_alt2.hide_get() is False
 
-# 5. Creating preset collections schedules Outliner collapse cleanly
+# 5. Outliner collapse is opt-in; when enabled, creating collections schedules it cleanly
 collapse_preset = json.loads(json.dumps(preset))
 collapse_preset['sections']['scene_collections'] = [{
     'name': 'FighterPresetRoot',
@@ -104,7 +104,17 @@ collapse_preset['sections']['scene_collections'] = [{
 with patch.object(presets, '_schedule_collapse_outliner_collections') as sched:
     report = presets.apply_preset(collapse_preset, arma2, bpy.context)
     assert 'FighterPresetRoot' in report['collections_created']
+    sched.assert_not_called()
+for coll_name in ('FighterPresetMeshes', 'FighterPresetRoot'):
+    coll = bpy.data.collections.get(coll_name)
+    if coll is not None:
+        bpy.data.collections.remove(coll)
+bpy.context.scene.sub_collection_presets.collapse_outliner = True
+with patch.object(presets, '_schedule_collapse_outliner_collections') as sched:
+    report = presets.apply_preset(collapse_preset, arma2, bpy.context)
+    assert 'FighterPresetRoot' in report['collections_created']
     sched.assert_called_once()
+bpy.context.scene.sub_collection_presets.collapse_outliner = False
 assert presets._collapse_outliner_collections_now() is None
 
 print('COLLECTION_PRESET_VISIBILITY_OK')

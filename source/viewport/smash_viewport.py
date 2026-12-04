@@ -1670,6 +1670,8 @@ def _ensure_extra_models(context):
         _last_error = _native_error() or "Failed to clear extra models"
         _reset_extra_state()
         return False
+    # Clearing/loading extras drops the native bone order map; force a resend.
+    globals()["_bone_order_uploaded"] = None
     global _last_mesh_transform_state
     _last_mesh_transform_state = None
     globals()["_last_mesh_transform_fp"] = None
@@ -2318,10 +2320,11 @@ def _set_bones(preview, depsgraph, context):
             else:
                 _bone_order_uploaded = None
         if _bone_order_uploaded == order_key:
-            result = set_fast(preview, mat_arr, len(names))
-            if result == 0:
+            if set_fast(preview, mat_arr, len(names)) == 0:
                 _last_bone_upload = upload_key
-            return result
+                return 0
+            # Native models changed since the order was sent; resend it next upload.
+            _bone_order_uploaded = None
     result = _lib.ssbh_preview_set_world_transforms(
         preview,
         name_arr,
@@ -4688,6 +4691,104 @@ def _fast_play_hide_mesh_vis():
                 pass
 
 
+# Fast Playback also records what it changed on the data itself, so undo steps,
+# autosaves, and crashes that capture the paused state can be put back later.
+_FP_MOD_MARK = "_smash_vp_fp_mods"
+_FP_DRIVER_MARK = "_smash_vp_fp_drivers"
+
+
+def _fp_driver_key(fcurve):
+    return f"{int(getattr(fcurve, 'array_index', 0))}:{getattr(fcurve, 'data_path', '')}"
+
+
+def _fp_marks(id_data, key):
+    try:
+        raw = id_data.get(key)
+    except Exception:
+        return []
+    return [item for item in str(raw).split("\n") if item] if raw else []
+
+
+def _fp_mark_add(id_data, key, value):
+    marks = _fp_marks(id_data, key)
+    if value in marks:
+        return
+    marks.append(value)
+    try:
+        id_data[key] = "\n".join(marks)
+    except Exception:
+        pass
+
+
+def _fp_mark_remove(id_data, key, value):
+    marks = _fp_marks(id_data, key)
+    if value not in marks:
+        return
+    marks.remove(value)
+    if not marks:
+        _fp_mark_clear(id_data, key)
+        return
+    try:
+        id_data[key] = "\n".join(marks)
+    except Exception:
+        pass
+
+
+def _fp_mark_clear(id_data, key):
+    try:
+        if key in id_data:
+            del id_data[key]
+    except Exception:
+        pass
+
+
+def _heal_fast_play_marks():
+    """Undo Fast Playback pauses that were captured by undo, autosave, or a saved file."""
+    global _in_mod_sync
+    healed = False
+    _in_mod_sync = True
+    try:
+        for obj in bpy.data.objects:
+            names = _fp_marks(obj, _FP_MOD_MARK)
+            if not names:
+                continue
+            for name in names:
+                mod = obj.modifiers.get(name)
+                if mod is not None and getattr(mod, "type", "") == "ARMATURE":
+                    try:
+                        if not bool(mod.show_viewport):
+                            mod.show_viewport = True
+                            healed = True
+                    except Exception:
+                        pass
+            _fp_mark_clear(obj, _FP_MOD_MARK)
+        for mat in bpy.data.materials:
+            tree = getattr(mat, "node_tree", None)
+            if tree is None:
+                continue
+            keys = _fp_marks(tree, _FP_DRIVER_MARK)
+            if not keys:
+                continue
+            ad = getattr(tree, "animation_data", None)
+            drivers = getattr(ad, "drivers", None) if ad is not None else None
+            for key in keys:
+                index, _sep, path = key.partition(":")
+                try:
+                    fcurve = drivers.find(path, index=int(index)) if drivers is not None else None
+                except Exception:
+                    fcurve = None
+                if fcurve is not None and bool(fcurve.mute):
+                    try:
+                        fcurve.mute = False
+                        healed = True
+                    except Exception:
+                        pass
+            _fp_mark_clear(tree, _FP_DRIVER_MARK)
+    finally:
+        _in_mod_sync = False
+    return healed
+
+
 def _fast_playback_engage(context=None):
     """Pause duplicate Blender CPU skinning, unused EEVEE shader drivers, and unselected mesh overlay passes during playback."""
     global _fast_play_active, _in_mod_sync
@@ -4722,6 +4823,7 @@ def _fast_playback_engage(context=None):
                         touched.append(obj)
                     except Exception:
                         pass
+                    _fp_mark_remove(obj, _FP_MOD_MARK, getattr(mod, "name", ""))
                     re_enabled = True
                 else:
                     kept.append((obj, mod, orig))
@@ -4786,6 +4888,7 @@ def _fast_playback_engage(context=None):
                     try:
                         mod.show_viewport = False
                         _fast_play_saved_mods.append((obj, mod, True))
+                        _fp_mark_add(obj, _FP_MOD_MARK, mod.name)
                     except Exception:
                         pass
         for mat in smash_mats - non_smash_mats:
@@ -4798,7 +4901,8 @@ def _fast_playback_engage(context=None):
                 if not bool(getattr(fcurve, "mute", False)):
                     try:
                         fcurve.mute = True
-                        _fast_play_saved_drivers.append((fcurve, False))
+                        _fast_play_saved_drivers.append((tree, fcurve, False))
+                        _fp_mark_add(tree, _FP_DRIVER_MARK, _fp_driver_key(fcurve))
                     except Exception:
                         pass
         if not any_selected_mesh and not any_uncovered_visible_mesh:
@@ -4830,12 +4934,14 @@ def _fast_playback_restore(context=None, update_view_layer=True):
                 touched.append(obj)
             except Exception:
                 pass
-        for fcurve, orig in reversed(_fast_play_saved_drivers):
+            _fp_mark_clear(obj, _FP_MOD_MARK)
+        for tree, fcurve, orig in reversed(_fast_play_saved_drivers):
             try:
                 if bool(fcurve.mute) != bool(orig):
                     fcurve.mute = bool(orig)
             except Exception:
                 pass
+            _fp_mark_clear(tree, _FP_DRIVER_MARK)
         _fast_play_saved_mods.clear()
         _fast_play_saved_drivers.clear()
         _fast_play_active = False
@@ -6997,11 +7103,14 @@ def _on_undo_redo(_dummy):
     global _reload_after_undo, _gpu_failed, _extra_fp
     if _ignore_update:
         return
+    # Undo can land on a step recorded mid-playback; the restored data still has
+    # Fast Playback's muted drivers / disabled modifiers but the pointer lists are stale.
+    _drop_viewport_object_maps()
+    _heal_fast_play_marks()
     scene = _first_scene()
     if scene is None or not _viewport_enabled(scene):
         return
     _gpu_failed = False
-    _drop_viewport_object_maps()
     _clear_undo_object_caches()
     extra_fp = _extra_fp
     invalidate_animation_state(redraw=False)
@@ -7063,6 +7172,7 @@ def _save_post(_dummy):
 def _load_post(_dummy):
     shutdown_preview()
     _heal_smash_file_viewport_state()
+    _heal_fast_play_marks()
     _subscribe_engine()
     _clear_shade_caches()
     _auto_enable_then_resume()

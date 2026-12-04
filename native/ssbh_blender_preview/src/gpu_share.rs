@@ -1261,20 +1261,37 @@ impl Drop for GpuShare {
         let _ = self.wait_gpu();
         if let Some(gl) = self.gl.take() {
             unsafe {
+                // Always release the WGL/D3D interop link (as before), even without a
+                // current GL context; GL object deletes still need one.
+                if gl.uses_wgl {
+                    if let Some(unreg) = gl.wgl_unreg {
+                        // Pending (pre-resize) objects belong to the same interop device.
+                        for pending in &self.pending_gl_cleanup {
+                            if !pending.dx_object.is_invalid() {
+                                unreg(pending.dx_device, pending.dx_object);
+                            }
+                        }
+                    }
+                    if !gl.dx_object.is_invalid() {
+                        if let Some(unreg) = gl.wgl_unreg {
+                            unreg(gl.dx_device, gl.dx_object);
+                        }
+                    }
+                    if !gl.dx_device.is_invalid() {
+                        if let Some(close) = gl.wgl_close {
+                            close(gl.dx_device);
+                        }
+                    }
+                }
                 let has_gl = !wglGetCurrentContext().is_invalid();
                 if has_gl {
                     for pending in self.pending_gl_cleanup.drain(..) {
-                        cleanup_pending_gl_tex(&gl, pending);
-                    }
-                    if gl.uses_wgl {
-                        if !gl.dx_object.is_invalid() {
-                            if let Some(unreg) = gl.wgl_unreg {
-                                unreg(gl.dx_device, gl.dx_object);
-                            }
+                        if pending.gl_tex != 0 {
+                            (gl.fns.delete_textures)(1, &pending.gl_tex);
                         }
-                        if !gl.dx_device.is_invalid() {
-                            if let Some(close) = gl.wgl_close {
-                                close(gl.dx_device);
+                        if pending.mem_object != 0 {
+                            if let Some(del) = gl.delete_mem {
+                                del(1, &pending.mem_object);
                             }
                         }
                     }
