@@ -36,9 +36,12 @@ def _world_points(ob, matrix=None):
     return points
 
 
+def _existing_bone(ob, name):
+    return name if name and name in ob.data.bones else ''
+
+
 def _root_name(ob):
-    name = ob.data.expykit_retarget.root
-    return name if name in ob.data.bones else ''
+    return _existing_bone(ob, ob.data.expykit_retarget.root)
 
 
 def _bone_head(ob, name, matrix):
@@ -52,13 +55,14 @@ def _by_name(ob, pattern):
 
 def _sides(ob):
     """Right and left limb bones: from the mapping when set, otherwise from bone names."""
+    bones = ob.data.bones
     mapping = ob.data.expykit_retarget
     right = [getattr(mapping.right_arm, 'arm', ''), getattr(mapping.right_leg, 'upleg', '')]
     left = [getattr(mapping.left_arm, 'arm', ''), getattr(mapping.left_leg, 'upleg', '')]
-    pairs = [(r, l) for r, l in zip(right, left) if r and l]
+    pairs = [(r, l) for r, l in zip(right, left) if r and r in bones and l and l in bones]
     if pairs:
         return [r for r, _ in pairs], [l for _, l in pairs]
-    names = [bone.name for bone in ob.data.bones if _LIMB.search(_short(bone.name))]
+    names = [bone.name for bone in bones if _LIMB.search(_short(bone.name))]
     rights = [n for n in names if _RIGHT.search(_short(n)) and not _LEFT.search(_short(n))]
     lefts = [n for n in names if _LEFT.search(_short(n)) and not _RIGHT.search(_short(n))]
     return rights, lefts
@@ -68,14 +72,16 @@ def body_frame(ob, matrix=None):
     """(up, right) world directions of the character, or None for any it can't find."""
     matrix = ob.matrix_world if matrix is None else matrix
     spine = ob.data.expykit_retarget.spine
-    hips = _bone_head(ob, spine.hips or _by_name(ob, _HIPS), matrix)
-    head = _bone_head(ob, spine.head or _by_name(ob, _HEAD), matrix)
+    hips = _bone_head(ob, _existing_bone(ob, spine.hips) or _by_name(ob, _HIPS), matrix)
+    head = _bone_head(ob, _existing_bone(ob, spine.head) or _by_name(ob, _HEAD), matrix)
     up = (head - hips).normalized() if hips is not None and head is not None and (head - hips).length > 1e-6 else None
     rights, lefts = _sides(ob)
     right = None
-    if rights and lefts:
-        r = sum((_bone_head(ob, n, matrix) for n in rights), Vector()) / len(rights)
-        l = sum((_bone_head(ob, n, matrix) for n in lefts), Vector()) / len(lefts)
+    r_heads = [p for p in (_bone_head(ob, n, matrix) for n in rights) if p is not None]
+    l_heads = [p for p in (_bone_head(ob, n, matrix) for n in lefts) if p is not None]
+    if r_heads and l_heads:
+        r = sum(r_heads, Vector()) / len(r_heads)
+        l = sum(l_heads, Vector()) / len(l_heads)
         if (r - l).length > 1e-6:
             right = (r - l).normalized()
     return up, right
@@ -101,7 +107,7 @@ def measure(ob, matrix=None, use_root=True):
         low = min(heights)
         centre = sum(points, Vector()) / len(points)
         anchor = centre - axis * (centre.dot(axis) - low)
-    hips = _bone_head(ob, ob.data.expykit_retarget.spine.hips or _by_name(ob, _HIPS), matrix)
+    hips = _bone_head(ob, _existing_bone(ob, ob.data.expykit_retarget.spine.hips) or _by_name(ob, _HIPS), matrix)
     size = hips.dot(axis) - low if hips is not None else 0.0
     if size <= 1e-6:
         size = max(heights) - low
