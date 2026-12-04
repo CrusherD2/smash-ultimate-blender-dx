@@ -52,6 +52,14 @@ def _update_smash_vp_lighting(self, context):
         pass
 
 
+def _update_smash_vp_fast_playback(self, context):
+    try:
+        from ..viewport.smash_viewport import update_smash_vp_fast_playback
+        update_smash_vp_fast_playback(self, context)
+    except Exception:
+        pass
+
+
 def _update_sap_auto_sync_enabled(self, context):
     try:
         from ..anim.anim_data import set_sap_auto_sync_enabled
@@ -731,6 +739,17 @@ class SubSceneProperties(PropertyGroup):
         default="",
         subtype="FILE_PATH",
         update=_update_smash_vp_lighting,
+    )
+    smash_vp_fast_playback: BoolProperty(
+        name="Fast Playback",
+        description=(
+            "During active playback in pure Smash Viewport Rendered mode, pause "
+            "duplicate Blender CPU mesh skinning and unused EEVEE shader drivers "
+            "on unselected Smash meshes. Restores automatically on pause, selection, "
+            "Edit Mode, Solid/Material views, or file save"
+        ),
+        default=True,
+        update=_update_smash_vp_fast_playback,
     )
     eye_look_live_preview: BoolProperty(
         name="Live Preview",
