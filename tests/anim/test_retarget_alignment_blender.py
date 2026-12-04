@@ -89,4 +89,43 @@ bpy.context.view_layer.update()
 assert retarget.alignment_state(bpy.context, driver, receiver) == 'off'
 assert bpy.ops.sub.retarget_accept_alignment() == {'FINISHED'}
 assert retarget.alignment_state(bpy.context, driver, receiver) == 'ok'
+
+# Stale/missing bone names in the mapping must not crash alignment or the panel draw.
+skel = target.data.expykit_retarget
+skel.right_arm.arm = 'MissingArmR'
+skel.left_arm.arm = 'MissingArmL'
+skel.spine.hips = 'MissingHips'
+skel.spine.head = 'MissingHead'
+assert alignment._sides(target) == (['ArmR', 'LegR'], ['ArmL', 'LegL'])
+up, right = alignment.body_frame(target)
+assert up is not None and (up - Vector((0, 0, 1))).length < 1e-4, up
+assert right is not None and (right - Vector((-1, 0, 0))).length < 1e-4, right
+scene.sub_retarget_aligned_pair = ''
+assert retarget.alignment_state(bpy.context, driver, target) == 'off'
+skel.right_leg.upleg = 'LegR'
+skel.left_leg.upleg = 'LegL'
+assert alignment._sides(target) == (['LegR'], ['LegL'])
+assert alignment.body_frame(target)[1] is not None
+
+# Auto-loading waits until a Smash rig has bones and validates away missing bones.
+import shutil
+preset_dir = Path(retarget.preset_handler.get_retarget_dir())
+preset_dir.mkdir(parents=True, exist_ok=True)
+for preset_file in ('SmashUltimate.py', 'Rigify_Controls.py'):
+    shutil.copyfile(Path(__file__).resolve().parents[2] / 'dependencies/expy_kit/rig_mapping/presets' / preset_file,
+                    preset_dir / preset_file)
+smash = make('smush_blender_import_test', lambda n: {'Hips': 'Hip', 'ArmR': 'ShoulderR', 'ArmL': 'ShoulderL'}.get(n, n))
+assert smash.data.expykit_retarget.spine.hips == 'Hip'
+assert smash.data.expykit_retarget.right_arm.arm == 'ShoulderR'
+assert smash.data.expykit_retarget.right_leg.foot == ''
+
+# Auto-loading a Smash preset onto an inactive armature must not touch the active armature's mapping.
+smash2 = make('TempRig', lambda n: {'Hips': 'Hip', 'ArmR': 'ShoulderR', 'ArmL': 'ShoulderL'}.get(n, n))
+smash2.name = 'smush_blender_import_inactive'
+other = make('OtherRig')
+bpy.context.view_layer.objects.active = other
+assert retarget.check_and_load_smash_preset(smash2)
+assert bpy.context.view_layer.objects.active == other
+assert not other.data.expykit_retarget.has_settings()
+assert smash2.data.expykit_retarget.spine.hips == 'Hip'
 print('RETARGET_ALIGNMENT_OK')

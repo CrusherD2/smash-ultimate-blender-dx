@@ -55,7 +55,7 @@ def get_settings_skel(settings):
 
 def validate_preset(armature_data, separator=':'):
     settings = armature_data.expykit_retarget
-    a_name = armature_data.bones[0].name
+    a_name = armature_data.bones[0].name if armature_data.bones else ""
 
     prefix = ""
     if separator in a_name:
