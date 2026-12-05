@@ -1,10 +1,12 @@
 """Animation Scroll improvements:
-1. Fast internal switching (no Undo push, no Object->Pose mode switch, early-exit matching).
+1. Fast switching: no Object->Pose mode switch (which pushed an Undo step per action),
+   early-exit matching, and scroll/sequence toggles kept out of F3 search.
 2. Scroll wheel only triggers when hovering exclusively over the Action selector box
    in the Action Editor header (never in Dope Sheet, Timeline, Action Editor body,
    Slot selector, or other header controls).
 3. While Start Animation Scroll is active, selecting an action from the dropdown list
-   automatically adjusts the scene's last frame to the action's frame range.
+   sets the scene's frame range to the action's, as the wheel does. Tools and scripts
+   that swap actions are not affected.
 
 Run:
 blender --background --factory-startup --python-exit-code 1 --python tests/anim/test_animation_scroll_blender.py
@@ -26,7 +28,7 @@ scroll = importlib.import_module(MODULE + '.source.anim.tools.animation_scroll')
 curves = importlib.import_module(MODULE + '.source.anim.fcurve_compat')
 
 
-# --- 1. Fast internal operators (no Undo push) -----------------------------
+# --- 1. Internal toggles stay out of F3 search; Next/Previous stay searchable
 for op_cls in (
     scroll.SUB_OP_animation_scroll_modal,
     scroll.SUB_OP_toggle_animation_scroll_modal,
@@ -34,6 +36,8 @@ for op_cls in (
     scroll.SUB_OT_toggle_animation_sequence,
 ):
     assert op_cls.bl_options == {'INTERNAL'}, (op_cls.__name__, op_cls.bl_options)
+for op_cls in (scroll.SUB_OT_next_armature_action, scroll.SUB_OT_previous_armature_action):
+    assert 'INTERNAL' not in getattr(op_cls, 'bl_options', set()), op_cls.__name__
 
 
 # --- 2. Fast pose reset in OBJECT mode without mode switch -----------------
@@ -226,10 +230,17 @@ assert watcher._dropdown_armed
 arm.animation_data.action = act_long
 send(other_ctx)
 assert scene.frame_end == 75, f"Expected frame_end=75 after picking act_long, got {scene.frame_end}"
-assert scene.frame_start == 0, f"Expected frame_start preserved at 0, got {scene.frame_start}"
+assert scene.frame_start == 0, f"Expected act_long's start frame 0, got {scene.frame_start}"
 assert not watcher._dropdown_armed
 
-# If frame_start > new end, clamp frame_start so range stays valid
+# The start frame follows the picked action too, as with the wheel.
+send(header_ctx, 'LEFTMOUSE', 'PRESS')
+arm.animation_data.action = act_mid
+send(header_ctx)
+assert (scene.frame_start, scene.frame_end) == (1, 45), (scene.frame_start, scene.frame_end)
+assert not watcher._dropdown_armed
+
+# A start frame past the new end is replaced, not clamped against it
 scene.frame_start = 50
 send(header_ctx, 'LEFTMOUSE', 'PRESS')
 arm.animation_data.action = act_short

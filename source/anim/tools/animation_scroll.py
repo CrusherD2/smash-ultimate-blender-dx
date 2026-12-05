@@ -5,9 +5,6 @@ from bpy.props import BoolProperty
 from ..fcurve_compat import action_frame_range_safe, action_matches_armature, get_fcurves
 from ...core.blender_compat import assign_action
 
-# Global variable to track the last checked object
-_last_checked_object = None
-
 # Global variables to track the last action to detect dropdown changes
 _last_action = None
 _last_action_armature = None
@@ -41,15 +38,26 @@ def current_armature_action(armature):
     return armature.animation_data.action if armature.animation_data else None
 
 
-def _sync_frame_end_for_action(scene, action):
-    """Adjust the scene's last frame to match the selected action's frame range."""
+def _set_scene_range(scene, start, end):
+    """Set the scene range to ``start``..``end`` without Blender clamping one end against the other."""
+    if end > scene.frame_end:
+        if scene.frame_end != end:
+            scene.frame_end = end
+        if scene.frame_start != start:
+            scene.frame_start = start
+    else:
+        if scene.frame_start != start:
+            scene.frame_start = start
+        if scene.frame_end != end:
+            scene.frame_end = end
+
+
+def _sync_frame_range_for_action(scene, action):
+    """Match the scene's frame range to the selected action, as the wheel does."""
     if scene is None or action is None:
         return None
     start, end = action_frame_range_safe(action)
-    if scene.frame_start > end:
-        scene.frame_start = start
-    if scene.frame_end != end:
-        scene.frame_end = end
+    _set_scene_range(scene, start, end)
     return start, end
 
 
@@ -88,16 +96,7 @@ def apply_armature_action(context, armature, action, *, jump_to_start=True, auto
     reset_unanimated_bones_to_rest(armature, action, update_view_layer=not jump_to_start)
     start, end = action_frame_range_safe(action)
     scene = context.scene
-    if end > scene.frame_end:
-        if scene.frame_end != end:
-            scene.frame_end = end
-        if scene.frame_start != start:
-            scene.frame_start = start
-    else:
-        if scene.frame_start != start:
-            scene.frame_start = start
-        if scene.frame_end != end:
-            scene.frame_end = end
+    _set_scene_range(scene, start, end)
     if jump_to_start:
         scene.frame_set(start)
     screen = context.screen
@@ -221,7 +220,7 @@ def handle_action_change(context, *, sync_frame_range=False, react=True):
                 return True
             if current_action:
                 if sync_frame_range:
-                    _sync_frame_end_for_action(context.scene, current_action)
+                    _sync_frame_range_for_action(context.scene, current_action)
                     _tag_dopesheet_areas_redraw(context)
                 reset_unanimated_bones_to_rest(armature, current_action, update_view_layer=not sync_frame_range)
             else:
@@ -292,61 +291,6 @@ def _find_action_header_region(window, mouse_x, mouse_y):
                 return area, region
         return None, None
     return None, None
-
-# Timer function to check if we should auto-start/stop animation scroll
-def auto_start_animation_scroll_timer():
-    """
-    Timer function that ensures animation scroll is always active when appropriate conditions are met.
-    Automatically starts when you select an armature with multiple animations and stops when you don't.
-    Also handles action changes from the UI dropdown menu.
-    """
-    global _last_checked_object
-
-    try:
-        context = bpy.context
-        current_object = context.active_object
-        
-        # Handle action changes from UI dropdown
-        handle_action_change(context)
-        
-        # Only check if the active object has changed
-        if current_object != _last_checked_object:
-            _last_checked_object = current_object
-            
-            # Check if we have the right conditions
-            if (current_object and 
-                current_object.type == 'ARMATURE' and 
-                current_object.animation_data):
-                
-                # Get available actions (filter out SAP and _old)
-                actions = [action for action in bpy.data.actions 
-                          if not ("SAP" in action.name or "_old" in action.name)]
-                
-                # Only auto-start if we have multiple animations and modal isn't already running
-                if len(actions) >= 2 and not SUB_OP_animation_scroll_modal._running:
-                    # Start the modal operator
-                    bpy.ops.sub.animation_scroll_modal('INVOKE_DEFAULT')
-                    
-            # Stop the modal if conditions are no longer met
-            elif SUB_OP_animation_scroll_modal._running:
-                # Set flag for modal to stop itself
-                SUB_OP_animation_scroll_modal._should_auto_stop = True
-                
-    except Exception as e:
-        # Silently handle any errors to avoid breaking Blender
-        pass
-
-    # Return interval for next check (1 second)
-    return 1.0
-
-# Handler to automatically start animation scroll when conditions are met
-@bpy.app.handlers.persistent
-def auto_start_animation_scroll_handler(scene):
-    """
-    Handler that ensures animation scroll is always active when appropriate.
-    """
-    # We'll use the timer instead of this handler for better performance
-    pass
 
 class SUB_OP_animation_scroll_modal(Operator):
     """Modal operator that enables fast animation scrolling over the Action selector box"""
@@ -425,10 +369,6 @@ class SUB_OP_animation_scroll_modal(Operator):
             ):
                 return area
         return None
-
-    def is_mouse_over_animation_area(self, context, event):
-        """Return True only when the mouse is hovering over the Action selector box in Action Editor."""
-        return self._hovered_action_selector_area(context, event) is not None
 
     def cycle_animation(self, context, scroll_up):
         """Cycle through available animations without pushing an Undo snapshot."""
