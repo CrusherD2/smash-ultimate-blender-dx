@@ -5,6 +5,7 @@ from __future__ import annotations
 import atexit
 import ctypes
 import math
+import mmap
 import os
 import struct
 import sys
@@ -19,8 +20,9 @@ _CAPTURE_DIR_NAME = "smash_ultimate_captures"
 _temp_files = []
 _atexit_registered = False
 
-# Match SSBH Editor's clipboard GIF recorder (src/capture.rs).
-GIF_FRAME_DELAY_MS = 33
+# Match SSBH Studio's GIF recorder. Chromium stretches 10 ms GIF delays to 100 ms.
+GIF_SOURCE_FPS = 60
+GIF_DEFAULT_FPS = 50
 GIF_FRAMES_PER_TICK = 2
 GIF_ENCODER_SPEED = 10
 
@@ -366,7 +368,43 @@ def save_png(path, width, height, rgba):
     return path
 
 
-def _open_native_gif_encoder(path, delay_ms=GIF_FRAME_DELAY_MS, speed=GIF_ENCODER_SPEED):
+def _gif_frame_delay_ms(fps, index):
+    # Match Studio's centisecond timing. Three 30 FPS frames share 100 ms.
+    return (30, 40, 30)[index % 3] if fps == 30 else 20
+
+
+def _set_native_gif_delays(path, fps, frame_count):
+    # The bundled native encoder takes one delay for the whole GIF. Update its
+    # Graphic Control Extensions without re-encoding the image data.
+    def skip_color_table(offset, flags):
+        return offset + (3 * (2 << (flags & 7)) if flags & 0x80 else 0)
+
+    with open(path, "r+b") as file, mmap.mmap(file.fileno(), 0) as data:
+        pos = skip_color_table(13, data[10])
+        index = 0
+        while pos < len(data):
+            block = data[pos]
+            pos += 1
+            if block == 0x3B:  # Trailer
+                if index == frame_count:
+                    return
+                break
+            if block == 0x21:  # Extension
+                if data[pos] == 0xF9 and data[pos + 1] == 4:
+                    struct.pack_into("<H", data, pos + 3, _gif_frame_delay_ms(fps, index) // 10)
+                    index += 1
+                pos += 1
+            elif block == 0x2C:  # Image descriptor, optional local palette, LZW code size
+                pos = skip_color_table(pos + 9, data[pos + 8]) + 1
+            else:
+                break
+            while pos < len(data) and data[pos]:
+                pos += 1 + data[pos]
+            pos += 1
+    raise RuntimeError("Could not set GIF frame delays")
+
+
+def _open_native_gif_encoder(path, delay_ms, speed):
     from . import smash_viewport
 
     lib = smash_viewport.load_native_library()
@@ -385,9 +423,11 @@ def _open_native_gif_encoder(path, delay_ms=GIF_FRAME_DELAY_MS, speed=GIF_ENCODE
 class NativeGifEncoder:
     """Incremental GIF writer using the same `image` crate encoder as SSBH Editor."""
 
-    def __init__(self, path, delay_ms=GIF_FRAME_DELAY_MS, speed=GIF_ENCODER_SPEED):
+    def __init__(self, path, fps=GIF_DEFAULT_FPS, speed=GIF_ENCODER_SPEED):
         self.path = path
-        self._lib = _open_native_gif_encoder(path, delay_ms=delay_ms, speed=speed)
+        self.fps = fps
+        self.frame_count = 0
+        self._lib = _open_native_gif_encoder(path, _gif_frame_delay_ms(fps, 0), speed)
         if self._lib is None:
             raise RuntimeError("native GIF encoder unavailable")
 
@@ -405,6 +445,7 @@ class NativeGifEncoder:
         )
         if rc != 0:
             raise RuntimeError(smash_viewport._native_error() or "Could not encode GIF frame")
+        self.frame_count += 1
 
     def finish(self):
         from . import smash_viewport
@@ -412,6 +453,8 @@ class NativeGifEncoder:
         rc = self._lib.ssbh_preview_gif_finish()
         if rc != 0:
             raise RuntimeError(smash_viewport._native_error() or "Could not finish GIF")
+        if self.fps == 30:
+            _set_native_gif_delays(self.path, self.fps, self.frame_count)
 
     def cancel(self):
         try:
@@ -421,12 +464,12 @@ class NativeGifEncoder:
 
 
 class PillowGifEncoder:
-    def __init__(self, path, delay_ms=GIF_FRAME_DELAY_MS):
+    def __init__(self, path, fps=GIF_DEFAULT_FPS):
         from PIL import Image
 
         self._Image = Image
         self.path = path
-        self.delay_ms = max(1, int(delay_ms))
+        self.fps = fps
         self._frames = []
 
     def add_frame(self, width, height, rgba):
@@ -437,12 +480,13 @@ class PillowGifEncoder:
         if not self._frames:
             raise RuntimeError("No GIF frames")
         converted = [self._to_palette(frame) for frame in self._frames]
+        delays = [_gif_frame_delay_ms(self.fps, index) for index in range(len(converted))]
         converted[0].save(
             self.path,
             save_all=True,
             append_images=converted[1:],
             loop=0,
-            duration=self.delay_ms,
+            duration=delays[0] if len(delays) == 1 else delays,
             disposal=2,
             transparency=0,
         )
@@ -464,14 +508,14 @@ class PillowGifEncoder:
         return quantized
 
 
-def _new_gif_encoder(path, delay_ms=GIF_FRAME_DELAY_MS):
+def _new_gif_encoder(path, fps=GIF_DEFAULT_FPS):
     try:
-        return NativeGifEncoder(path, delay_ms=delay_ms)
+        return NativeGifEncoder(path, fps=fps)
     except RuntimeError as exc:
         if "unavailable" not in str(exc):
             raise
     try:
-        return PillowGifEncoder(path, delay_ms=delay_ms)
+        return PillowGifEncoder(path, fps=fps)
     except ImportError:
         raise RuntimeError(
             "GIF encoding needs the Smash Viewport plugin rebuilt, or Pillow installed "
@@ -636,13 +680,12 @@ class SUB_OP_gif_or_photo(Operator):
     )
 
     gif_fps: EnumProperty(
-        name="Framerate",
+        name="Frame Rate",
         items=(
-            ("24", "24 FPS", "Capture 24 frames per second"),
+            ("50", "50 FPS", "Capture 50 frames per second"),
             ("30", "30 FPS", "Capture 30 frames per second"),
-            ("60", "60 FPS", "Capture 60 frames per second"),
         ),
-        default="30",
+        default=str(GIF_DEFAULT_FPS),
     )
 
     def invoke(self, context, event):
@@ -653,7 +696,6 @@ class SUB_OP_gif_or_photo(Operator):
         layout.prop(self, "mode", expand=True)
         if self.mode == "GIF":
             layout.prop(self, "gif_fps", expand=True)
-            layout.label(text="GIF playback timing is approximate.")
         layout.label(text="Copied to clipboard.")
         layout.label(text="Temp file is deleted when Blender closes.")
 
@@ -708,8 +750,9 @@ class SUB_OP_gif_or_photo(Operator):
             self.report({"ERROR"}, "Scene end frame is before the start frame.")
             return {"CANCELLED"}
         path = _new_temp_path("gif")
+        fps = int(self.gif_fps)
         try:
-            encoder = _new_gif_encoder(path, delay_ms=round(1000 / int(self.gif_fps)))
+            encoder = _new_gif_encoder(path, fps)
         except Exception as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
@@ -717,13 +760,11 @@ class SUB_OP_gif_or_photo(Operator):
         self._gif_path = path
         self._gif_encoder = encoder
         self._gif_start = start
-        self._gif_end = end
-        self._gif_step = 60 / int(self.gif_fps)
-        self._gif_next = float(start)
+        self._gif_fps = fps
         self._gif_last_frame = None
         self._gif_original = (scene.frame_current, scene.frame_subframe)
         self._gif_completed = 0
-        self._gif_total = int((end - start) / self._gif_step) + 1
+        self._gif_total = (end - start) * fps // GIF_SOURCE_FPS + 1
         self._gif_gl_cache = {}
         self._timer = None
 
@@ -835,12 +876,11 @@ class SUB_OP_gif_or_photo(Operator):
         encoder = getattr(self, "_gif_encoder", None)
         if encoder is None:
             return self._cancel_gif(context, "GIF encoder is missing.")
-        end = float(self._gif_end)
         swing_active = bool(getattr(self, "_gif_swing_active", False))
         for _ in range(GIF_FRAMES_PER_TICK):
-            if self._gif_next > end:
+            if self._gif_completed == self._gif_total:
                 break
-            target = float(self._gif_next)
+            target = self._gif_start + self._gif_completed * GIF_SOURCE_FPS / self._gif_fps
             last = getattr(self, "_gif_last_frame", None)
             if swing_active and last is not None:
                 step_frame = math.floor(last) + 1
@@ -867,8 +907,7 @@ class SUB_OP_gif_or_photo(Operator):
             except Exception as exc:
                 return self._cancel_gif(context, f"Could not encode GIF frame: {exc}")
             self._gif_completed += 1
-            self._gif_next += self._gif_step
-        if self._gif_next > end:
+        if self._gif_completed == self._gif_total:
             return self._finish_gif(context)
         return {"RUNNING_MODAL"}
 
