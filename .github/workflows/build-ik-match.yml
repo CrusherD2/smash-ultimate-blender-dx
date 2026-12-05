@@ -1,0 +1,81 @@
+name: Build Native IK Component Library
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths:
+      - native/ik_match/**
+      - .github/workflows/build-ik-match.yml
+
+concurrency:
+  group: ik-match-native-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: windows-latest
+            filename: sub_ik_match_native.dll
+          - runner: ubuntu-latest
+            filename: libsub_ik_match_native.so
+          - runner: macos-latest
+            filename: libsub_ik_match_native.dylib
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: native/ik_match
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked --release
+      - if: runner.os != 'macOS'
+        run: |
+          cargo build --locked --release
+          mkdir -p ../bin
+          cp target/release/${{ matrix.filename }} ../bin/
+      - if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --locked --release --target aarch64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
+          mkdir -p ../bin
+          lipo -create -output ../bin/${{ matrix.filename }} \
+            target/aarch64-apple-darwin/release/${{ matrix.filename }} \
+            target/x86_64-apple-darwin/release/${{ matrix.filename }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ik-match-${{ matrix.runner }}
+          path: native/bin/${{ matrix.filename }}
+
+  package:
+    if: github.ref == 'refs/heads/dev'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ik-match-*
+          merge-multiple: true
+          path: native/bin
+      - name: Update packaged libraries
+        run: |
+          git diff --quiet "${{ github.sha }}" -- native/ik_match || exit 1
+          git add native/bin/sub_ik_match_native.dll native/bin/libsub_ik_match_native.so native/bin/libsub_ik_match_native.dylib
+          if ! git diff --cached --quiet; then
+            git -c user.name=github-actions -c user.email=github-actions@github.com \
+              commit -m "Update packaged native IK component libraries"
+            git push origin HEAD:dev
+          fi

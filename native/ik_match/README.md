@@ -1,6 +1,9 @@
 # Native component math & IK library
 
-The Windows x64 library is bundled at `native/bin/sub_ik_match_native.dll`.
+The library is bundled for Windows (`native/bin/sub_ik_match_native.dll`), Linux
+(`libsub_ik_match_native.so`) and macOS (`libsub_ik_match_native.dylib`, universal).
+The `Build Native IK Component Library` workflow builds all three on every push to
+`dev` that touches this crate and commits them.
 
 It provides fast detached linear-algebra and expression-projection routines
 (`sub_component_*` ABI) used by `source/rig/components/component_native.py` for
@@ -12,14 +15,14 @@ before limb IK moved to direct analytic calibration in `source/rig/ik/ik_channel
 
 ## Build and stage
 
-From the repository root on Windows x64, with Rust/MSVC installed:
+From the repository root, with Rust (and MSVC on Windows) installed:
 
 ```powershell
 python native/ik_match/build.py
 ```
 
 This runs release tests, builds with the locked offline dependencies, copies the
-DLL into `native/bin`, and stages dependency license notices. Offline builds
+library for the current platform into `native/bin`, and stages dependency license notices. Offline builds
 require the dependencies to have been cached. The recorded build used Rust
 1.89.0. Numerical golden tests must pass when updating compilers or dependencies.
 Restart Blender after replacing a DLL that it has loaded.

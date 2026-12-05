@@ -291,7 +291,7 @@ scope carefully: the material and image commands affect the whole blend file.
 
 Select an object with an Ultimate material, then use **Resize Textures** in its material UI. For each assigned image, choose **Downsample** (halve width and height one or more times) or **Upscale** (2x or 4x). The dialog previews each texture's new size and the total pixel change. Zero halving steps keeps the original size, dimensions never fall below one pixel, and upscaled results are limited to 16384 pixels per side.
 
-**AI upscaling** (Windows, needs a Vulkan-capable GPU) runs Real-ESRGAN models locally. When you first upscale, the dialog offers **Install AI Upscaler**, which downloads the official `realesrgan-ncnn-vulkan` package (about 45 MB) and verifies it against a pinned checksum. Blender's *Allow Online Access* preference must be on for this. The package lives in `%LOCALAPPDATA%\Smash Ultimate Blender Deluxe\upscalers`. The dialog has three settings:
+**AI upscaling** (Windows, Linux and macOS; needs a Vulkan-capable GPU, or Metal on macOS) runs Real-ESRGAN models locally. When you first upscale, the dialog offers **Install AI Upscaler**, which downloads the official `realesrgan-ncnn-vulkan` package for your system (45–52 MB) and verifies it against a pinned checksum. Blender's *Allow Online Access* preference must be on for this. The package lives in `Smash Ultimate Blender Deluxe/upscalers` inside `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS, or `~/.local/share` on Linux. The dialog has three settings:
 
 - **Model:** *General Detail* keeps texture and grain; *Illustration* and *Fast Illustration* suit flat or cel-shaded art.
 - **Seamless Edges:** wraps the edges for textures that tile.
