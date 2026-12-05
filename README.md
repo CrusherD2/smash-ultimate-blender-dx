@@ -94,6 +94,7 @@ detection rules, frame conventions, and backup behavior.
 
 **Exporter**:
 
+- The **Folder** menu picks the export destination from the loaded animation folders without changing the importer. It defaults to the importer's folder, is remembered per armature, and is also used for raw animation exports and motion list detection
 - Export the current action, or batch export from a matching multi-select checkbox list. Refreshing the list leaves every action unchecked; the batch button shows the selected count
 - Export runs synchronously and restores the active actions, action slots, current frame/subframe, and auto-key setting after success or failure. Batch clips without SAP data no longer inherit the previous clip's SAP action
 - **Export Raw Animation** and **Include Raw with .NUANMB Export** live in the **Raw Animations** panel, not here
@@ -157,12 +158,12 @@ Setup details: [Model workflow folders](docs/model-workflow-folders.md).
 - **Create Animation Rig** — control shapes on a `smush_blender_import` armature
   - Optional IK (hands, feet, poles), including extra arms such as `HandL2`
   - **Finger sliders** (thumb pad + curl/spread; extra hands get the same controls). Show sliders, Smash finger circles, or **Both** after creation; matching fits sliders for shared curl and circles for individual joint motion, and both stay active whichever set is displayed
-  - **Eye look** (`BL_EyeLook` + `CustomVector31`)
+  - **Eye look** (`BL_EyeLook` aims both eyes; its children `BL_EyeLookL` / `BL_EyeLookR` offset each eye; drives `CustomVector31`)
   - Hide helper / swing bones, match IK to the loaded anim, clean leftover keyframes
 - **Make Custom Components** — build controls for bones the standard rig does not cover: captured-pose eyes, eyelids and mouth expressions, look targets, isolated handles, extra IK chains, and rotation sliders. See [Custom animation rig components](docs/custom-components.md) and the section below
 - **Rig Extras** — once a rig exists, IK, Eyes, Fingers, and Custom Components each show as Added or Missing with a one-click **Add** or **Bake & Remove**, so you can build a rig without one of them and add it later
 - Remove rig, or **Bake and Remove Rig** (fingers / eyes / IK / custom components)
-- **Idle Pose Library** — predefined poses come from the active animation folder and refresh when it changes. Applying reads the source clip on demand; custom stored poses remain available across folder changes. Options include Trans, mirrored, and 180 rotate. LegC and ClavicleC are never posed or keyed, because the game rejects keys on them
+- **Idle Pose Library** — predefined poses come from the library's **Folder** (the importer's active folder until you pick another from the loaded folders; remembered per armature) and refresh when it changes. Applying reads the source clip on demand; custom stored poses remain available across folder changes. Options include Trans, mirrored, and 180 rotate. LegC and ClavicleC are never posed or keyed, because the game rejects keys on them
 - **User Poses** — **Save Pose**, **Remove Pose**, and **Apply to Current Frame**, with an option to affect only selected bones
 - **IK Tools** — create arm/leg IK, bake & remove IK/FK, toggle influence, **Bulk IK** on every loaded animation
 - **Viewport IK buttons** — with gizmos enabled, selecting an Animation Rig IK controller draws a labeled wireframe **Switch FK** button on the visible face of its box, plus **Plant** and **Release** when floor contact is configured. They run the same keyed operators as the IK panel. Standalone IK Tools rigs do not show them
@@ -258,7 +259,7 @@ Choose **Smash Toolbar** from a Blender area's editor menu to create a strip of 
 
 On the Action Editor / Dope Sheet header (and in Animation Tools):
 
-- **Start Animation Scroll** — mouse-wheel through every loaded action; the timeline jumps to that clip's range; unanimated bones go to rest (`_RET` bones are left alone)
+- **Start Animation Scroll** — mouse-wheel over the Action Editor's Action selector to step through every loaded action; the timeline jumps to that clip's range; unanimated bones go to rest (`_RET` bones are left alone). Picking an action from that dropdown while it's on does the same
 - **Start Sequence** — plays every compatible action once, beginning at the selected action and updating the frame range for each clip
 - **Ctrl+Down / Ctrl+Up** — play the next / previous compatible action; navigation wraps at both ends
 - **GIF or Photo** — copies a transparent Smash Viewport (or GPU viewport) capture to the clipboard. Photo is a still. GIF records the scene range at 30 FPS (Esc cancels). Temp files are deleted when Blender closes
@@ -361,6 +362,9 @@ The **Armature Collection Presets** panel in the Ultimate tab saves and restores
 ### Easy Facial Animation
 
 Opens from the Action Editor header, Ultimate Animation Data, or its own window.
+The window opens compact beside the viewport and remembers its size and position
+between Blender sessions. On Windows it stays above Blender without taking focus;
+the **Front** toggle in its header turns that off.
 
 - Vis-mesh and bone-based expression tabs
 - Capture / apply expressions with thumbnails
@@ -374,7 +378,7 @@ keyed through their own Expression and Strength controls.
 
 ### Misc.
 
-- **Eye Look (CustomVector31)** — set up EyeL/EyeR tracks, add `BL_EyeLook`, match from material, bake, live preview (Solid Texture / Material). Look At vs offset mode, gain/sensitivity, clamp, invert, pupil size from control-bone scale. Live preview does not export; bake writes the keys export reads
+- **Eye Look (CustomVector31)** — set up EyeL/EyeR tracks, add `BL_EyeLook` (with per-eye `BL_EyeLookL` / `BL_EyeLookR`; Auto Keying on `BL_EyeLook` keys both children), match from material, bake, live preview (Solid Texture / Material). Without eye look bones, the CustomVector31 mouse operator edits EyeL/EyeR values directly. Look At vs offset mode, gain/sensitivity, clamp, invert, pupil size from control-bone scale. Live preview does not export; bake writes the keys export reads
 - **Convert All to Principled BSDF** / **Revert to Smash Material** on the imported armature
 - Smash Viewport toggle/status (same engine as Render Properties)
 

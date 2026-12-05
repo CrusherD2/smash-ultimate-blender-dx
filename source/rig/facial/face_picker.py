@@ -1247,6 +1247,10 @@ _picker_hwnd = 0
 _picker_owner_hwnd = 0
 _picker_stay_in_front = True
 _saved_picker_rect = None
+_picker_window_state_loaded = False
+# Key in the add-on's user state file (Blender's config folder), so the window
+# geometry and Front toggle survive restarts and add-on updates.
+_PICKER_WINDOW_STATE_KEY = "face_picker_window"
 _scrollbar_drag = None
 _sort_menu_open = False
 
@@ -1543,6 +1547,40 @@ def _apply_picker_stay_in_front(hwnd, owner_hwnd, stay_in_front):
     return False
 
 
+def _load_picker_window_state():
+    """Restore the saved window geometry and Front toggle once per session."""
+    global _picker_window_state_loaded, _saved_picker_rect, _picker_stay_in_front
+    if _picker_window_state_loaded:
+        return
+    _picker_window_state_loaded = True
+    try:
+        from ...core.user_state import load_state
+        state = load_state().get(_PICKER_WINDOW_STATE_KEY)
+    except Exception:
+        return
+    if not isinstance(state, dict):
+        return
+    rect = state.get("rect")
+    if isinstance(rect, (list, tuple)) and len(rect) == 4:
+        try:
+            _saved_picker_rect = tuple(int(v) for v in rect)
+        except (TypeError, ValueError):
+            pass
+    if isinstance(state.get("stay_in_front"), bool):
+        _picker_stay_in_front = state["stay_in_front"]
+
+
+def _save_picker_window_state():
+    try:
+        from ...core.user_state import update_state
+        update_state(**{_PICKER_WINDOW_STATE_KEY: {
+            "rect": list(_saved_picker_rect) if _saved_picker_rect else None,
+            "stay_in_front": bool(_picker_stay_in_front),
+        }})
+    except Exception:
+        pass
+
+
 def _remember_picker_window_rect():
     global _saved_picker_rect
     api = _win32_user32()
@@ -1561,7 +1599,10 @@ def _remember_picker_window_rect():
     w = right - left
     h = bottom - top
     if w >= MIN_PICKER_WIDTH and h >= MIN_PICKER_HEIGHT:
-        _saved_picker_rect = (left, top, w, h)
+        rect = (left, top, w, h)
+        if rect != _saved_picker_rect:
+            _saved_picker_rect = rect
+            _save_picker_window_state()
 
 
 def _configure_new_picker_win32(context, before_hwnds, invoking_hwnd):
@@ -1590,6 +1631,7 @@ def _configure_new_picker_win32(context, before_hwnds, invoking_hwnd):
     elif _hwnd_is_valid(invoking_hwnd) and invoking_hwnd != hwnd:
         _picker_owner_hwnd = invoking_hwnd
 
+    _load_picker_window_state()
     ui_scale = getattr(getattr(getattr(context, "preferences", None), "system", None), "ui_scale", 1.0) or 1.0
     owner_rect = _win32_window_rect(_picker_owner_hwnd) if _hwnd_is_valid(_picker_owner_hwnd) else None
     work_area = _win32_work_area(_picker_owner_hwnd or hwnd)
@@ -2571,6 +2613,7 @@ def _apply_picker_hit(context, hit):
     if kind == "pin":
         _picker_stay_in_front = not _picker_stay_in_front
         _apply_picker_stay_in_front(_picker_hwnd, _picker_owner_hwnd, _picker_stay_in_front)
+        _save_picker_window_state()
         return True
 
     arma = _canvas_armature()

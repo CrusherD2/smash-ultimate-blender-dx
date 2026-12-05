@@ -191,6 +191,24 @@ rx, ry, rw, rh = face._compute_picker_window_rect(
 )
 assert rw == 420 and rh == 560 and rx + rw <= 1280 and ry + rh <= 720, (rx, ry, rw, rh)
 
+# Window geometry and the Front toggle persist through the add-on's user state file.
+user_state = importlib.import_module(MODULE + '.source.core.user_state')
+stored = {}
+with patch.object(user_state, 'load_state', lambda: dict(stored)), \
+     patch.object(user_state, 'update_state', lambda **values: stored.update(values)), \
+     patch.object(face, '_picker_window_state_loaded', False), \
+     patch.object(face, '_saved_picker_rect', (30, 40, 420, 560)), \
+     patch.object(face, '_picker_stay_in_front', False):
+    face._save_picker_window_state()
+    assert stored[face._PICKER_WINDOW_STATE_KEY] == {'rect': [30, 40, 420, 560], 'stay_in_front': False}, stored
+    face._saved_picker_rect = None
+    face._picker_stay_in_front = True
+    face._load_picker_window_state()
+    assert face._saved_picker_rect == (30, 40, 420, 560) and face._picker_stay_in_front is False
+    face._saved_picker_rect = (0, 0, 1, 1)
+    face._load_picker_window_state()  # once per session
+    assert face._saved_picker_rect == (0, 0, 1, 1)
+
 # Falls back to default if saved rect is too small.
 fx, fy, fw, fh = face._compute_picker_window_rect(
     owner_rect=(0, 0, 1920, 1080),

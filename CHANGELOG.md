@@ -72,7 +72,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Retargeting and swing presets keep your edits while untouched presets update with the add-on. The Retargeting panel also flags an active copy of the separate Expy Kit add-on.
 - Undo now works one step at a time across more material, rigging, swing and animation tools.
 - Animation Scroll switches actions faster, no longer forces Pose Mode, and only takes the mouse wheel over the Action Editor's Action selector. Picking an action from that dropdown while it's on updates the frame range.
-- Easy Facial Animation opens as a compact window beside the viewport. On Windows it stays above Blender without taking focus, with a Front toggle to unpin it.
+- Easy Facial Animation opens as a compact window beside the viewport and remembers its size and position between sessions. On Windows it stays above Blender without taking focus, with a Front toggle to unpin it.
 - Animation Exporter and Idle Pose Library each have their own Folder picker, defaulting to the importer's folder and remembered per armature.
 - Single-frame IK matching (FK to IK Match on the current frame, idle poses, new IK Tools controls) writes Bezier keys and leaves the interpolation of existing keys alone. Whole-animation matching stays Linear.
 
