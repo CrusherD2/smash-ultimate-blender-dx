@@ -1,7 +1,9 @@
 """Pin in Place: hold a limb exactly where it was on a chosen frame.
 
 Pin Here on frame 13 snapshots the limb; End Pin Here on 20 holds it through 20
-and releases on 21, optionally blending back into the animation.
+and releases on 21, optionally blending back into the animation. It works
+backward too: Pin Here on 20 then End Pin Here on 13 holds frame 20's spot for
+13-20, optionally blending in from the animation before 13.
 
 For an IK control (``FootIKR``) the pin holds the *deform* limb, not just the
 control. Matched IK rigs key a per-frame residual (``BL_SUB_IK_MATCH_*``) so
@@ -149,6 +151,17 @@ def _release(seg):
     return None if seg['end'] is None else seg['end'] + 1 + seg['blend']
 
 
+def _lead(seg):
+    """Frames the pin eases in over before ``start`` (a backward End Pin Here)."""
+    return seg.get('blend_in', 0)
+
+
+def _entry_limit(seg):
+    """The latest frame an earlier pin may release on before ``seg`` begins."""
+    lead = _lead(seg)
+    return seg['start'] if not lead else seg['start'] - 1 - lead
+
+
 def _flat(matrix):
     return [v for row in matrix for v in row]
 
@@ -167,9 +180,12 @@ def segments(arm, pb):
 
 
 def segment_at(arm, pb, frame, include_blend=False):
+    meta = _meta(arm, pb)
+    leads = {s['start']: _lead(s) for s in meta['segments']} if meta else {}
     for start, end, release in segments(arm, pb):
         last = release - 1 if include_blend and release is not None else end
-        if start <= frame and (last is None or frame <= last):
+        first = start - leads.get(start, 0) if include_blend else start
+        if first <= frame and (last is None or frame <= last):
             return start, end, release
     return None
 
@@ -180,14 +196,17 @@ def pinned_bones(arm):
 
 def describe(arm, pb):
     parts = []
+    meta = _meta(arm, pb)
+    leads = {s['start']: _lead(s) for s in meta['segments']} if meta else {}
     for start, end, release in segments(arm, pb):
+        lead = f'(+{leads[start]}) ' if leads.get(start) else ''
         if end is None:
-            parts.append(f'{start}→')
+            parts.append(f'{lead}{start}→')
             continue
         text = f'{start}–{end}' if end != start else f'{start}'
         if release - 1 > end:
             text += f' (+{release - 1 - end})'
-        parts.append(text)
+        parts.append(lead + text)
     return ', '.join(parts) or 'no pins'
 
 
@@ -514,7 +533,11 @@ def _write_influence(arm, pb, names, segs):
     for i, seg in enumerate(segs):
         start, end, blend = seg['start'], seg['end'], seg['blend']
         following = segs[i + 1]['start'] if i + 1 < len(segs) else None
-        if last is None or last < start - 1:
+        lead = _lead(seg)
+        if lead:
+            # Ease in: 0 on the last fully released frame, 1 on the start.
+            key(start - 1 - lead, 0.0, 'LINEAR')
+        elif last is None or last < start - 1:
             key(start - 1, 0.0)
         key(start, 1.0)
         last = start
@@ -532,8 +555,9 @@ def _write_holder(obj, segs, field):
     obj.animation_data_clear()
     for seg in segs:
         obj.matrix_basis = _matrix(seg[field])
+        # From the first eased-in frame, so a blend-in already aims at it.
         for path in _HOLDER_PATHS:
-            obj.keyframe_insert(path, frame=seg['start'], group='Pin')
+            obj.keyframe_insert(path, frame=seg['start'] - _lead(seg), group='Pin')
     for fc in _fcurves(obj):
         for k in fc.keyframe_points:
             k.interpolation = 'CONSTANT'
@@ -645,16 +669,17 @@ def pin(context, arm, pb, frame, source=None):
     names = tuple(meta['chain']) if meta.get('chain') else None
     segs = meta['segments']
     if copied is not None:
-        new = {'start': frame, 'end': None, 'blend': 0,
+        new = {'start': frame, 'end': None, 'blend': 0, 'blend_in': 0,
                'control': list(copied['control']), 'end_matrix': list(copied['end_matrix'])}
     else:
         control, end_matrix = _capture(context, arm, pb, names, frame)
-        new = {'start': frame, 'end': None, 'blend': 0,
+        new = {'start': frame, 'end': None, 'blend': 0, 'blend_in': 0,
                'control': _flat(control), 'end_matrix': _flat(end_matrix)}
     for seg in list(segs):
         release = _release(seg)
         if seg['start'] == frame:
             new['end'], new['blend'] = seg['end'], seg['blend']
+            new['blend_in'] = _lead(seg)
             segs.remove(seg)
         elif seg['start'] < frame and (seg['end'] is None or frame <= seg['end']):
             # Re-pin inside a pin: the earlier one ends just before this frame.
@@ -663,26 +688,59 @@ def pin(context, arm, pb, frame, source=None):
         elif seg['start'] < frame and release is not None and frame < release:
             # Inside an earlier pin's blend-out: cut the blend short here.
             seg['blend'] = frame - 1 - seg['end']
-    following = min((s['start'] for s in segs if s['start'] > frame), default=None)
+    following = min((s for s in segs if s['start'] > frame),
+                    key=lambda s: s['start'], default=None)
     if new['end'] is None and following is not None:
-        new['end'] = following - 1
+        # Runs straight into the next pin, which so has no room to ease in.
+        new['end'] = following['start'] - 1
+        following['blend_in'] = 0
     segs.append(new)
     _store(obj, meta)
     rebuild(context, arm, pb)
 
 
+def _end_target(segs, frame):
+    """The pin End Pin Here on ``frame`` acts on, and whether it reaches
+    backward (the pin starts after ``frame``). A pin running on ``frame`` ends
+    there; otherwise an open pin waiting later on (Pin Here on its contact
+    frame, then End Pin Here earlier) reaches back; otherwise the nearest
+    earlier pin is extended, or failing that the next one reaches back."""
+    before = next((s for s in reversed(segs) if s['start'] <= frame), None)
+    after = next((s for s in segs if s['start'] > frame), None)
+    if before is not None and (before['end'] is None or frame <= before['end']):
+        return before, False
+    if after is not None and after['end'] is None:
+        return after, True
+    if before is not None:
+        return before, False
+    return after, after is not None
+
+
 def end(context, arm, pb, frame, blend=0):
+    """End a pin on ``frame``. For a pin that starts later, ``frame`` becomes
+    its first held frame (it keeps its snapshot) and ``blend`` eases in before
+    it; otherwise ``frame`` is its last held frame and ``blend`` eases out."""
     frame, blend = int(frame), max(0, int(blend))
     meta = _meta(arm, pb)
     segs = meta['segments'] if meta else []
-    seg = next((s for s in reversed(segs) if s['start'] <= frame), None)
+    seg, backward = _end_target(segs, frame)
     if seg is None:
-        raise ValueError(f'{pb.name} has no pin starting on or before frame {frame}')
-    following = min((s['start'] for s in segs if s['start'] > frame), default=None)
-    if following is not None and frame + 1 + blend > following:
-        raise ValueError(f'{pb.name}: the next pin starts on frame {following}; '
-                         'shorten the release blend')
-    seg['end'], seg['blend'] = frame, blend
+        raise ValueError(f'{pb.name} has no pin to end on frame {frame}')
+    if backward:
+        previous = next((s for s in reversed(segs) if s['start'] <= frame), None)
+        release = _release(previous) if previous is not None else None
+        if release is not None and release > _entry_limit({'start': frame, 'blend_in': blend}):
+            raise ValueError(f'{pb.name}: the previous pin releases on frame {release}; '
+                             'shorten the blend')
+        if seg['end'] is None:
+            seg['end'] = seg['start']   # held up to the frame it was pinned on
+        seg['start'], seg['blend_in'] = frame, blend
+    else:
+        following = next((s for s in segs if s['start'] > frame), None)
+        if following is not None and frame + 1 + blend > _entry_limit(following):
+            raise ValueError(f'{pb.name}: the next pin starts on frame {following["start"]}; '
+                             'shorten the release blend')
+        seg['end'], seg['blend'] = frame, blend
     _store(holder(arm, pb), meta)
     rebuild(context, arm, pb)
 
@@ -752,6 +810,13 @@ def remove_bones(arm, names):
 
 # ---------------------------------------------------------------------------- UI
 
+def _endable(arm, pb, frame):
+    """With nothing selected End Pin Here ends earlier pins and open later ones."""
+    meta = _meta(arm, pb)
+    seg, backward = _end_target(meta['segments'], frame) if meta else (None, False)
+    return seg is not None and (not backward or seg['end'] is None)
+
+
 class SUB_OP_ik_pin(Operator):
     bl_idname = 'sub.ik_pin'
     bl_label = 'Pin in Place'
@@ -762,7 +827,8 @@ class SUB_OP_ik_pin(Operator):
         ('PIN', 'Pin Here', 'Snapshot the limb on this frame and hold it there from here on'),
         ('RESUME', 'Resume Pin', "Pin from this frame on, holding exactly an earlier pin's "
          'spot (the latest one, or the one on From Pin Frame) instead of this frame'),
-        ('END', 'End Pin Here', 'Keep holding through this frame, release on the next'),
+        ('END', 'End Pin Here', 'Keep holding through this frame, release on the next. '
+         'Before a pin started later, hold that pin from this frame instead'),
         ('CLEAR', 'Clear Pin', 'Delete the pin covering this frame'),
         ('REMOVE', 'Remove All Pins', 'Delete every pin on the bone'),
     ], options={'SKIP_SAVE'})
@@ -791,8 +857,7 @@ class SUB_OP_ik_pin(Operator):
             if self.action == 'CLEAR':
                 return [pb for pb in pinned_bones(arm)
                         if segment_at(arm, pb, frame, include_blend=True)]
-            return [pb for pb in pinned_bones(arm)
-                    if any(start <= frame for start, _, _ in segments(arm, pb))]
+            return [pb for pb in pinned_bones(arm) if _endable(arm, pb, frame)]
         return selected
 
     def execute(self, context):
@@ -879,7 +944,8 @@ def register():
     bpy.utils.register_class(SUB_OP_ik_pin)
     bpy.types.Scene.sub_pin_release_blend = IntProperty(
         name='Release Blend', default=0, min=0, max=120,
-        description='Frames to ease back into the animation after End Pin Here; 0 releases instantly')
+        description='Frames to ease between the pin and the animation at End Pin Here: after it '
+                    'for a pin started earlier, before it for a pin started later; 0 switches instantly')
 
 
 def unregister():

@@ -33,7 +33,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Mirrored idle poses now swap and reflect finger poses.
 - Smash Viewport refreshes skinning and mesh visibility when a model is shown again in the Outliner.
 - Standard knee IK poles face forward, and lifting a foot bends sideways or straight legs toward their poles.
-- Pin in Place holds a matched rig's foot or hand while you edit the body. Use Pin Here and End Pin Here to set the interval, Release Blend to ease back into the animation, and Resume Pin to return a limb to an earlier contact point. Pins preserve animated bone offsets and stay smooth between frames on export.
+- Pin in Place holds a matched rig's foot or hand while you edit the body. Use Pin Here and End Pin Here to set the interval, Release Blend to ease back into the animation, and Resume Pin to return a limb to an earlier contact point. Pins also work backward: Pin Here on the frame to hold, then End Pin Here on an earlier frame, with Release Blend easing into the pin. Pins preserve animated bone offsets and stay smooth between frames on export.
 - Camera animation import handles constant tracks and named camera nodes. Perspective export uses the scene's render aspect and pixel aspect to sample the vertical field of view.
 - Transfer Swing Collisions copies shapes and assigns them to matching swing bones or to the selected chain by bone order. Existing assignments are kept.
 - Port Visibility Animation previews and copies explicitly mapped tracks between matching .nuanmb files. It writes changed animations to a separate output folder and can hold or trim visibility when durations differ.

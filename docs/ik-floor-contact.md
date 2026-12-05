@@ -78,6 +78,12 @@ exact way to plant a foot or hand. It does not need floor calibration.
    spot through that frame inclusive and returns to its animation on the next
    frame. Pinning on 13 and ending on 20 holds frame 13's foot for 13-20.
 
+It works backward too, when the frame you want to hold is the *last* contact
+frame: choose **Pin Here** on that frame (say 20), then go back to the first
+contact frame (13) and choose **End Pin Here**. The foot holds frame 20's
+spot for 13-20 and follows its animation up to 12. Here **Release Blend**
+eases *into* the pin over the frames before 13 instead of out of it after.
+
 To put the foot back on exactly the same spot later (the foot returns to the
 same contact), go to the frame it lands again and choose **Resume Pin**
 instead of Pin Here. It holds the latest earlier pin's recorded spot, not
@@ -127,10 +133,14 @@ held directly at their snapshot.
   Here lists the frames that miss. Shorten the pin or bring the body closer.
 - **Release Blend** sets the number of frames used to ease from the pin back
   into the animation when you choose End Pin Here. With 0, the bone releases on the next frame.
+  For a backward pin, it eases in from the animation before the End Pin Here frame instead.
 - With no bones selected, End Pin Here ends every pin running on the current
   frame, and the X button clears them.
 - **Re-pin Here** inside a pin starts a new snapshot from that frame.
-  **End Pin Here** after a pin has ended extends that pin to the current frame.
+  **End Pin Here** after a pin has ended extends that pin to the current frame,
+  unless an open pin (one you have not ended yet) starts later: then that pin
+  reaches back to the current frame. Before a pin with nothing earlier to
+  extend, End Pin Here also reaches that pin back.
 - The **X** button clears the pin covering the current frame. Each pinned bone
   is listed with its frame ranges. Its trash button removes all of that bone's
   pins and its part of the ghost skeleton.
