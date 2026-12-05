@@ -5,11 +5,20 @@ name: Build pyprc for Intel macOS
 # at dependencies/pyprc/macos/x86/abi3/pyprc.so.
 
 on:
+  # workflow_dispatch only works once this file is on the default branch, so a
+  # change to it on dev also runs it.
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/build-pyprc-macos-intel.yml
   workflow_dispatch:
     inputs:
       pyprc_ref:
         description: BenHall-7/pyprc tag to build
         default: "1.0.0"
+
+env:
+  PYPRC_REF: ${{ inputs.pyprc_ref || '1.0.0' }}
 
 permissions:
   contents: write
@@ -31,7 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install maturin
-          git clone --depth 1 --branch "${{ inputs.pyprc_ref }}" https://github.com/BenHall-7/pyprc "$RUNNER_TEMP/pyprc"
+          git clone --depth 1 --branch "${{ env.PYPRC_REF }}" https://github.com/BenHall-7/pyprc "$RUNNER_TEMP/pyprc"
           (cd "$RUNNER_TEMP/pyprc" && maturin build --release --target x86_64-apple-darwin -o "$RUNNER_TEMP/dist")
           mkdir -p "$RUNNER_TEMP/wheel"
           unzip -o "$RUNNER_TEMP"/dist/pyprc-*.whl -d "$RUNNER_TEMP/wheel"
@@ -45,6 +54,6 @@ jobs:
           git add dependencies/pyprc/macos/x86/abi3/pyprc.so
           if ! git diff --cached --quiet; then
             git -c user.name=github-actions -c user.email=github-actions@github.com \
-              commit -m "Add Intel macOS pyprc ${{ inputs.pyprc_ref }} (abi3)"
+              commit -m "Add Intel macOS pyprc ${{ env.PYPRC_REF }} (abi3)"
             git push origin HEAD:dev
           fi
