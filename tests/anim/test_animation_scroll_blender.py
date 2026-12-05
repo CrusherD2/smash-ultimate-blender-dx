@@ -30,8 +30,6 @@ curves = importlib.import_module(MODULE + '.source.anim.fcurve_compat')
 for op_cls in (
     scroll.SUB_OP_animation_scroll_modal,
     scroll.SUB_OP_toggle_animation_scroll_modal,
-    scroll.SUB_OT_next_armature_action,
-    scroll.SUB_OT_previous_armature_action,
     scroll.SUB_OT_animation_sequence,
     scroll.SUB_OT_toggle_animation_sequence,
 ):
@@ -193,32 +191,49 @@ arm.animation_data.action = act_short
 scroll._last_action_armature = arm
 scroll._last_action = act_short
 
-# While OFF: changing action must NOT touch frame_end
-scroll.SUB_OP_animation_scroll_modal._running = False
-scroll._remove_action_change_handler()
-arm.animation_data.action = act_long
-bpy.context.view_layer.update()
-assert scene.frame_end == 30, f"Expected frame_end unchanged while OFF, got {scene.frame_end}"
+# The running modal watches events; a click in the Action Editor header arms it.
+watcher = SimpleNamespace(_dropdown_armed=False)
+header_ctx = SimpleNamespace(window=SimpleNamespace(screen=SimpleNamespace(areas=[action_area])),
+                             active_object=arm, scene=scene, window_manager=bpy.context.window_manager)
+other_ctx = SimpleNamespace(window=SimpleNamespace(screen=SimpleNamespace(areas=[])),
+                            active_object=arm, scene=scene, window_manager=bpy.context.window_manager)
 
-# Turn ON: changing action from list must adjust frame_end to new action's last frame
-scroll._last_action_armature = arm
-scroll._last_action = act_long
+def send(ctx, event_type='MOUSEMOVE', value='NOTHING', x=450, y=285):
+    event = SimpleNamespace(type=event_type, value=value, mouse_x=x, mouse_y=y)
+    scroll.SUB_OP_animation_scroll_modal._watch_action_dropdown(watcher, ctx, event)
+
+# A tool or script swapping actions while it runs (batch export, bakes) sees no
+# side effects: nothing reacts to depsgraph updates.
 scroll.SUB_OP_animation_scroll_modal._running = True
-scroll._install_action_change_handler()
-
-arm.animation_data.action = act_mid
-bpy.context.view_layer.update()
-assert scene.frame_end == 45, f"Expected frame_end=45 after picking act_mid, got {scene.frame_end}"
-assert scene.frame_start == 0, f"Expected frame_start preserved at 0, got {scene.frame_start}"
-
 arm.animation_data.action = act_long
 bpy.context.view_layer.update()
+assert scene.frame_end == 30, f"Mid-operator action swap changed frame_end to {scene.frame_end}"
+scroll.SUB_OP_animation_scroll_modal._running = False
+# ...and between events it is only recorded.
+send(other_ctx)
+assert scene.frame_end == 30, f"Tool action swap must not touch frame_end, got {scene.frame_end}"
+assert scroll._last_action == act_long
+
+# A click outside the Action Editor header does not arm the watcher.
+send(other_ctx, 'LEFTMOUSE', 'PRESS')
+arm.animation_data.action = act_mid
+send(other_ctx)
+assert scene.frame_end == 30, scene.frame_end
+
+# Click the Action selector, pick from the list: the next event syncs the range.
+send(header_ctx, 'LEFTMOUSE', 'PRESS')
+assert watcher._dropdown_armed
+arm.animation_data.action = act_long
+send(other_ctx)
 assert scene.frame_end == 75, f"Expected frame_end=75 after picking act_long, got {scene.frame_end}"
+assert scene.frame_start == 0, f"Expected frame_start preserved at 0, got {scene.frame_start}"
+assert not watcher._dropdown_armed
 
 # If frame_start > new end, clamp frame_start so range stays valid
 scene.frame_start = 50
+send(header_ctx, 'LEFTMOUSE', 'PRESS')
 arm.animation_data.action = act_short
-bpy.context.view_layer.update()
+send(header_ctx)
 assert (scene.frame_start, scene.frame_end) == (0, 30), (scene.frame_start, scene.frame_end)
 
 # Switching active object to another armature should NOT overwrite scene.frame_end
@@ -226,12 +241,11 @@ arm2 = make_rig('OtherRig', ['Root'])
 arm2.animation_data_create()
 arm2.animation_data.action = act_long
 bpy.context.view_layer.objects.active = arm2
-bpy.context.view_layer.update()
+send(header_ctx, 'LEFTMOUSE', 'PRESS')
+send(SimpleNamespace(window=header_ctx.window, active_object=arm2, scene=scene,
+                     window_manager=bpy.context.window_manager))
 assert scene.frame_end == 30, f"Switching armatures should not change frame_end, got {scene.frame_end}"
-
-# Clean up running state
-scroll.SUB_OP_animation_scroll_modal._running = False
-scroll._remove_action_change_handler()
+bpy.context.view_layer.objects.active = arm
 
 
 # --- 5. Speed benchmark with 120 baked actions -----------------------------

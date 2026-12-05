@@ -11,7 +11,6 @@ _last_checked_object = None
 # Global variables to track the last action to detect dropdown changes
 _last_action = None
 _last_action_armature = None
-_applying_action = False
 
 _sequence_operator = None
 _addon_keymaps = []
@@ -68,47 +67,43 @@ def _tag_dopesheet_areas_redraw(context):
 
 
 def apply_armature_action(context, armature, action, *, jump_to_start=True, autoplay=True):
-    global _last_action, _last_action_armature, _applying_action
-    _applying_action = True
-    try:
-        from ..layers import anim_layers_compat as layers
-        if layers.anim_layers_enabled(armature):
-            # Swap the base layer; NLA and the other layers stay on.
-            layers.set_layer_action(armature, 0, action)
-            sap = bpy.data.actions.get(f"{armature.name} {action.name} SAP Data")
-            if sap is not None:
-                from ..layers import data_layers
-                data_layers.set_layer_data_action(armature, 0, sap)
-        else:
-            if armature.animation_data is None:
-                armature.animation_data_create()
-            if armature.animation_data.use_nla:
-                armature.animation_data.use_nla = False
-            assign_action(armature.animation_data, action)
+    global _last_action, _last_action_armature
+    from ..layers import anim_layers_compat as layers
+    if layers.anim_layers_enabled(armature):
+        # Swap the base layer; NLA and the other layers stay on.
+        layers.set_layer_action(armature, 0, action)
+        sap = bpy.data.actions.get(f"{armature.name} {action.name} SAP Data")
+        if sap is not None:
+            from ..layers import data_layers
+            data_layers.set_layer_data_action(armature, 0, sap)
+    else:
+        if armature.animation_data is None:
+            armature.animation_data_create()
+        if armature.animation_data.use_nla:
+            armature.animation_data.use_nla = False
+        assign_action(armature.animation_data, action)
 
-        _last_action = action
-        _last_action_armature = armature
-        reset_unanimated_bones_to_rest(armature, action, update_view_layer=not jump_to_start)
-        start, end = action_frame_range_safe(action)
-        scene = context.scene
-        if end > scene.frame_end:
-            if scene.frame_end != end:
-                scene.frame_end = end
-            if scene.frame_start != start:
-                scene.frame_start = start
-        else:
-            if scene.frame_start != start:
-                scene.frame_start = start
-            if scene.frame_end != end:
-                scene.frame_end = end
-        if jump_to_start:
-            scene.frame_set(start)
-        screen = context.screen
-        if autoplay and screen is not None and not screen.is_animation_playing:
-            bpy.ops.screen.animation_play()
-        return start, end
-    finally:
-        _applying_action = False
+    _last_action = action
+    _last_action_armature = armature
+    reset_unanimated_bones_to_rest(armature, action, update_view_layer=not jump_to_start)
+    start, end = action_frame_range_safe(action)
+    scene = context.scene
+    if end > scene.frame_end:
+        if scene.frame_end != end:
+            scene.frame_end = end
+        if scene.frame_start != start:
+            scene.frame_start = start
+    else:
+        if scene.frame_start != start:
+            scene.frame_start = start
+        if scene.frame_end != end:
+            scene.frame_end = end
+    if jump_to_start:
+        scene.frame_set(start)
+    screen = context.screen
+    if autoplay and screen is not None and not screen.is_animation_playing:
+        bpy.ops.screen.animation_play()
+    return start, end
 
 
 def cycle_armature_action(context, direction):
@@ -193,9 +188,13 @@ def reset_unanimated_bones_to_rest(armature, action, *, update_view_layer=True):
         print(f"Error in reset_unanimated_bones_to_rest: {e}")
 
 
-def handle_action_change(context, *, sync_frame_range=False):
+def handle_action_change(context, *, sync_frame_range=False, react=True):
     """
-    Handle action changes from the UI dropdown menu.
+    Handle an action picked from the Action Editor's dropdown.
+
+    With ``react`` off the new action is only recorded, so a change made by a
+    tool or script is not mistaken for a pick later. Returns True when the
+    active armature's action changed.
     """
     global _last_action, _last_action_armature
 
@@ -213,42 +212,25 @@ def handle_action_change(context, *, sync_frame_range=False):
             if armature != _last_action_armature:
                 _last_action_armature = armature
                 _last_action = current_action
-                return
+                return False
 
-            if current_action != _last_action:
-                _last_action = current_action
-                if current_action:
-                    if sync_frame_range:
-                        _sync_frame_end_for_action(context.scene, current_action)
-                        _tag_dopesheet_areas_redraw(context)
-                    reset_unanimated_bones_to_rest(armature, current_action, update_view_layer=not sync_frame_range)
-                else:
-                    reset_unanimated_bones_to_rest(armature, None, update_view_layer=not sync_frame_range)
+            if current_action == _last_action:
+                return False
+            _last_action = current_action
+            if not react:
+                return True
+            if current_action:
+                if sync_frame_range:
+                    _sync_frame_end_for_action(context.scene, current_action)
+                    _tag_dopesheet_areas_redraw(context)
+                reset_unanimated_bones_to_rest(armature, current_action, update_view_layer=not sync_frame_range)
+            else:
+                reset_unanimated_bones_to_rest(armature, None, update_view_layer=not sync_frame_range)
+            return True
 
     except Exception as e:
         print(f"Error in handle_action_change: {e}")
-
-
-def _on_animation_scroll_depsgraph_update(scene, _depsgraph=None):
-    """Adjust scene end frame when the user picks an action from the list while Animation Scroll is on."""
-    if _applying_action or not SUB_OP_animation_scroll_modal._running:
-        return
-    context = bpy.context
-    if getattr(context, 'scene', None) is None:
-        return
-    handle_action_change(context, sync_frame_range=True)
-
-
-def _install_action_change_handler():
-    handlers = bpy.app.handlers.depsgraph_update_post
-    if _on_animation_scroll_depsgraph_update not in handlers:
-        handlers.append(_on_animation_scroll_depsgraph_update)
-
-
-def _remove_action_change_handler():
-    handlers = bpy.app.handlers.depsgraph_update_post
-    if _on_animation_scroll_depsgraph_update in handlers:
-        handlers.remove(_on_animation_scroll_depsgraph_update)
+    return False
 
 
 def _is_action_selector_property(prop_info):
@@ -319,7 +301,7 @@ def auto_start_animation_scroll_timer():
     Also handles action changes from the UI dropdown menu.
     """
     global _last_checked_object
-    
+
     try:
         context = bpy.context
         current_object = context.active_object
@@ -353,7 +335,7 @@ def auto_start_animation_scroll_timer():
     except Exception as e:
         # Silently handle any errors to avoid breaking Blender
         pass
-    
+
     # Return interval for next check (1 second)
     return 1.0
 
@@ -387,6 +369,8 @@ class SUB_OP_animation_scroll_modal(Operator):
             SUB_OP_animation_scroll_modal._should_auto_stop = False
             return self.cancel(context)
 
+        self._watch_action_dropdown(context, event)
+
         if event.type == 'MOUSEMOVE':
             self._last_action_box_hit = None
             return {'PASS_THROUGH'}
@@ -399,6 +383,21 @@ class SUB_OP_animation_scroll_modal(Operator):
                 return {'RUNNING_MODAL'}
 
         return {'PASS_THROUGH'}
+
+    def _watch_action_dropdown(self, context, event):
+        """Sync the frame range after an action is picked from the Action Editor header.
+
+        Only events reach this, never the middle of another operator, so tools
+        and scripts that swap actions while they run (batch export, bakes) are
+        not affected. A change is treated as a pick only after a click in an
+        Action Editor header; any other change is just recorded.
+        """
+        armed = getattr(self, '_dropdown_armed', False)
+        if handle_action_change(context, sync_frame_range=True, react=armed):
+            self._dropdown_armed = False
+        if event.value == 'PRESS' and event.type in {'LEFTMOUSE', 'RIGHTMOUSE', 'MIDDLEMOUSE'}:
+            area, _region = _find_action_header_region(context.window, event.mouse_x, event.mouse_y)
+            self._dropdown_armed = area is not None
 
     def _hovered_action_selector_area(self, context, event):
         """Return the Action Editor area only when hovering exclusively over its Action selector box."""
@@ -449,9 +448,9 @@ class SUB_OP_animation_scroll_modal(Operator):
         _last_action_armature = armature if (armature is not None and armature.type == 'ARMATURE') else None
         _last_action = current_armature_action(_last_action_armature) if _last_action_armature else None
         self._last_action_box_hit = None
+        self._dropdown_armed = False
         SUB_OP_animation_scroll_modal._should_auto_stop = False
         SUB_OP_animation_scroll_modal._running = True
-        _install_action_change_handler()
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
@@ -459,7 +458,7 @@ class SUB_OP_animation_scroll_modal(Operator):
         SUB_OP_animation_scroll_modal._running = False
         SUB_OP_animation_scroll_modal._should_auto_stop = False
         self._last_action_box_hit = None
-        _remove_action_change_handler()
+        self._dropdown_armed = False
         return {'CANCELLED'}
 
 
@@ -467,7 +466,6 @@ class SUB_OT_next_armature_action(Operator):
     bl_idname = "sub.next_armature_action"
     bl_label = "Next Armature Action"
     bl_description = "Play the next armature action (wraps after the last action)"
-    bl_options = {'INTERNAL'}
 
     @classmethod
     def poll(cls, context):
@@ -485,7 +483,6 @@ class SUB_OT_previous_armature_action(Operator):
     bl_idname = "sub.previous_armature_action"
     bl_label = "Previous Armature Action"
     bl_description = "Play the previous armature action (wraps before the first action)"
-    bl_options = {'INTERNAL'}
 
     @classmethod
     def poll(cls, context):
@@ -658,7 +655,6 @@ class SUB_OP_toggle_animation_scroll_modal(Operator):
         if SUB_OP_animation_scroll_modal._running:
             SUB_OP_animation_scroll_modal._should_auto_stop = True
             SUB_OP_animation_scroll_modal._running = False
-            _remove_action_change_handler()
             _tag_dopesheet_areas_redraw(context)
             self.report({'INFO'}, 'Animation scroll stopped.')
         else:
@@ -701,7 +697,7 @@ def register():
         _addon_keymaps.append((keymap, item))
 
 def unregister():
-    global _sequence_operator, _last_action, _last_action_armature, _applying_action
+    global _sequence_operator, _last_action, _last_action_armature
     SUB_OT_animation_sequence._cancel_requested = True
     if _sequence_operator is not None and getattr(_sequence_operator, '_timer', None) is not None:
         try:
@@ -711,11 +707,9 @@ def unregister():
         _sequence_operator._timer = None
     if _sequence_frame_change in bpy.app.handlers.frame_change_post:
         bpy.app.handlers.frame_change_post.remove(_sequence_frame_change)
-    _remove_action_change_handler()
     _sequence_operator = None
     _last_action = None
     _last_action_armature = None
-    _applying_action = False
     SUB_OT_animation_sequence._running = False
     for keymap, item in _addon_keymaps:
         keymap.keymap_items.remove(item)

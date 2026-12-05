@@ -2156,30 +2156,34 @@ def _draw_picker_canvas(context, region, picker):
     btn_y = row_y + (title_h - btn_h) * 0.5
     cy = btn_y + btn_h * 0.5
 
-    pin_w = 58.0 * ui if width >= 240.0 * ui else 24.0 * ui
-    pin_x = width - pad - pin_w
-    pin_hover = _picker_hover_key == ("pin", None)
-    if _picker_stay_in_front:
-        pin_bg = pal["accent_hover"] if pin_hover else pal["accent_soft"]
-        pin_border = pal["accent"]
-        dot_col = pal["accent_hover"]
-        pin_text_col = pal["text_active"]
-    else:
-        pin_bg = pal["surface_hover"] if pin_hover else pal["surface"]
-        pin_border = pal["border_hover"] if pin_hover else pal["border"]
-        dot_col = pal["text_muted"]
-        pin_text_col = pal["text_muted"]
-    batch.rounded_rect(pin_x, btn_y, pin_w, btn_h, r_sm, pin_bg)
-    batch.rounded_border(pin_x, btn_y, pin_w, btn_h, r_sm, 1.0, pin_border)
-    dot_r = 3.0 * ui
-    if pin_w >= 46.0 * ui:
-        batch.circle(pin_x + 9.5 * ui, cy, dot_r, dot_col)
-        deferred_labels.append(("Front", pin_x + 15.5 * ui, btn_y, pin_w - 19.0 * ui, btn_h, font_sm, pin_text_col, "CENTER", False))
-    else:
-        batch.circle(pin_x + pin_w * 0.5, cy, dot_r, dot_col)
-    _picker_hits.append({"kind": "pin", "x": pin_x, "y": btn_y, "w": pin_w, "h": btn_h})
+    # Stay-in-front uses Windows window ownership; other platforms have no toggle.
+    if sys.platform == "win32":
+        pin_w = 58.0 * ui if width >= 240.0 * ui else 24.0 * ui
+        pin_x = width - pad - pin_w
+        pin_hover = _picker_hover_key == ("pin", None)
+        if _picker_stay_in_front:
+            pin_bg = pal["accent_hover"] if pin_hover else pal["accent_soft"]
+            pin_border = pal["accent"]
+            dot_col = pal["accent_hover"]
+            pin_text_col = pal["text_active"]
+        else:
+            pin_bg = pal["surface_hover"] if pin_hover else pal["surface"]
+            pin_border = pal["border_hover"] if pin_hover else pal["border"]
+            dot_col = pal["text_muted"]
+            pin_text_col = pal["text_muted"]
+        batch.rounded_rect(pin_x, btn_y, pin_w, btn_h, r_sm, pin_bg)
+        batch.rounded_border(pin_x, btn_y, pin_w, btn_h, r_sm, 1.0, pin_border)
+        dot_r = 3.0 * ui
+        if pin_w >= 46.0 * ui:
+            batch.circle(pin_x + 9.5 * ui, cy, dot_r, dot_col)
+            deferred_labels.append(("Front", pin_x + 15.5 * ui, btn_y, pin_w - 19.0 * ui, btn_h, font_sm, pin_text_col, "CENTER", False))
+        else:
+            batch.circle(pin_x + pin_w * 0.5, cy, dot_r, dot_col)
+        _picker_hits.append({"kind": "pin", "x": pin_x, "y": btn_y, "w": pin_w, "h": btn_h})
 
-    title_right = pin_x - 6.0 * ui
+        title_right = pin_x - 6.0 * ui
+    else:
+        title_right = width - pad
     badge_space = 0.0
     if count > 0 and title_right - pad > 155.0 * ui:
         badge_text = str(count)

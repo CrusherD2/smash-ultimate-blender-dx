@@ -1,6 +1,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 import importlib
+import sys
 
 fixture = Path(__file__).with_name('test_face_picker_selection_blender.py')
 exec(compile(fixture.read_text(), str(fixture), 'exec'))
@@ -216,13 +217,17 @@ with patch.object(face.gpu, 'state', state), patch.object(face, '_draw_rect', re
     picker.active_mode = 'BONE'
     face._draw_picker_canvas(bpy.context, SimpleNamespace(width=260, height=520), picker)
     hits_by_kind = {hit['kind']: hit for hit in face._picker_hits}
-    assert {'pin', 'tab_vis', 'tab_bone', 'keyframes', 'select_affected_bones', 'organize_by',
+    # The stay-in-front toggle only exists where it works (Windows).
+    assert ('pin' in hits_by_kind) == (sys.platform == 'win32'), set(hits_by_kind)
+    assert {'tab_vis', 'tab_bone', 'keyframes', 'select_affected_bones', 'organize_by',
             'columns_minus', 'columns_plus', 'scrollbar'} <= set(hits_by_kind), set(hits_by_kind)
     # Narrow window wraps Select Affected Bones onto its own row below Keyframes.
     assert hits_by_kind['select_affected_bones']['y'] < hits_by_kind['keyframes']['y']
     assert hits_by_kind['scrollbar']['max_scroll'] > 0
     for kind in ('pin', 'tab_vis', 'tab_bone', 'organize_by', 'columns_minus', 'columns_plus'):
-        hit = hits_by_kind[kind]
+        hit = hits_by_kind.get(kind)
+        if hit is None:
+            continue
         assert hit['x'] >= 0 and hit['x'] + hit['w'] <= 261, (kind, hit)
 
 # Texture cache invalidates cleanly on clear.
