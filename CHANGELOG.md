@@ -107,7 +107,7 @@ The entries below preserve the pre-Deluxe changelog history from the earlier for
 - Import material and visibility tracks from a .nuanmb as an overlay on the current animation. Eye-look keys are included when exporting from NLA tweak mode.
 - The Facial Picker can sort expressions by move, name or side. Whole-face expressions replace each other, and individual parts such as the mouth and eyes can be combined.
 - The Windows Facial Picker opens above Blender. Its Update Controlled Expressions workflow edits a saved expression in place and can optionally replace its thumbnail.
-- GIF capture offers 24, 30 and 60 FPS. Profile Playback and Find Slow Animation Parts help identify costly animation updates.
+- GIF capture offers 30 and 50 FPS with source-speed playback and 60 Hz live swing physics. Profile Playback and Find Slow Animation Parts help identify costly animation updates.
 - Linked collection presets preserve imported materials. Mirroring bones selects the new counterparts, and IK matching on helper-bone rigs and swing.prc export run faster.
 
 ### 4.9.10 - 2026-11-14
