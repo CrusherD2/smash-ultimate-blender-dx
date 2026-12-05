@@ -32,7 +32,9 @@ class DropPlanTest(unittest.TestCase):
         paths = [os.path.join(MOTION, 'a00wait1.nuanmb'), os.path.join(MOTION, 'a00wait1.NUANMB'),
                  os.path.join('raw', 'clip.rawanim')]
         plan = drop_plan.plan_drop(paths)
-        self.assertEqual(plan.animations, [paths[0], paths[2]])
+        # The two spellings are one file only on case-insensitive filesystems.
+        case_insensitive = os.path.normcase('A') == os.path.normcase('a')
+        self.assertEqual(plan.animations, [paths[0], paths[2]] if case_insensitive else paths)
         self.assertTrue(plan.needs_armature)
 
     def test_stage_lighting_is_not_a_fighter_motion(self):
