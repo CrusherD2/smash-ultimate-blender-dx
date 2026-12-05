@@ -7,8 +7,10 @@ import tempfile
 fixture = Path(__file__).resolve().parents[1] / 'core' / 'test_addon_registration_blender.py'
 exec(compile(fixture.read_text().split('addon_utils.disable(MODULE')[0], str(fixture), 'exec'))
 capture = importlib.import_module(MODULE + '.source.viewport.viewport_capture')
-for fps, end, count in ((30, 1, 1), (30, 60, 30), (50, 60, 50), (50, 61, 51)):
-    operator = SimpleNamespace(gif_fps=str(fps), _gif_status=lambda *args: None)
+# Frame Rate option -> captured frames and GIF playback FPS (60 FPS plays at 50, the GIF maximum).
+for mode, end, count, fps in (('30', 1, 1, 30), ('30', 60, 30, 30), ('30_HALF', 60, 60, 30),
+                              ('60', 60, 60, 50), ('60', 61, 61, 50)):
+    operator = SimpleNamespace(gif_fps=mode, _gif_status=lambda *args: None)
     wm = SimpleNamespace(progress_begin=lambda *args: None,
                          event_timer_add=lambda *args, **kwargs: object(),
                          modal_handler_add=lambda *args: None)
@@ -18,8 +20,15 @@ for fps, end, count in ((30, 1, 1), (30, 60, 30), (50, 60, 50), (50, 61, 51)):
          patch.object(capture, '_new_gif_encoder', return_value=object()) as encoder:
         assert capture.SUB_OP_gif_or_photo._begin_gif(operator, context) == {'RUNNING_MODAL'}
         encoder.assert_called_once_with('unused.gif', fps)
-        assert operator._gif_total == count
+        assert operator._gif_total == count, (mode, operator._gif_total)
         assert operator._gif_original == (7, 0.25)
+
+# The dialog defaults to the option that plays like the timeline.
+assert [item[0] for item in capture.GIF_MODE_ITEMS] == ['60', '30_HALF', '30']
+assert set(capture.GIF_MODE_NOTES) == set(capture.GIF_MODES) == {'60', '30_HALF', '30'}
+for fps, fps_base, expected in ((30, 1.0, '30_HALF'), (60, 1.0, '60'), (24, 1.0, '60'), (30000, 1001.0, '30_HALF')):
+    render = SimpleNamespace(fps=fps, fps_base=fps_base)
+    assert capture.gif_mode_for_scene(SimpleNamespace(render=render)) == expected, (fps, fps_base)
 with patch.object(capture, 'NativeGifEncoder') as encoder:
     capture._new_gif_encoder('unused.gif')
     encoder.assert_called_once_with('unused.gif', fps=50)
@@ -100,7 +109,7 @@ class DummyEncoder:
 
 
 class DummyOp:
-    gif_fps = '50'
+    gif_fps = '60'
     report = lambda self, *_a, **_kw: None
     _gif_status = capture.SUB_OP_gif_or_photo._gif_status
     _gif_progress = capture.SUB_OP_gif_or_photo._gif_progress
@@ -129,11 +138,11 @@ ctx = SimpleNamespace(
     screen=SimpleNamespace(is_animation_playing=False, areas=()),
     workspace=None,
 )
-for fps, count in ((30, 13), (50, 21)):
+for mode, count in (('30', 13), ('30_HALF', 25), ('60', 25)):
     scene.frame_set(10)
     captured_tips.clear()
     op = DummyOp()
-    op.gif_fps = str(fps)
+    op.gif_fps = mode
     with patch.object(capture, '_new_temp_path', return_value='unused.gif'), \
          patch.object(capture, '_new_gif_encoder', return_value=DummyEncoder()), \
          patch.object(capture, 'capture_rgba', return_value=(2, 2, b'\x00' * 16)), \
@@ -160,4 +169,4 @@ with patch.object(capture, '_new_temp_path', return_value='unused2.gif'), \
     assert live._capture_playing is False
 
 arm.sub_live_swing_enabled = False
-print('30 / 50 FPS GIF timing, encoder, and 60 Hz live swing physics capture tests passed')
+print('60 / 30 half / 30 full FPS GIF timing, encoder, and 60 Hz live swing physics capture tests passed')

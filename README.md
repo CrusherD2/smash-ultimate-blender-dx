@@ -262,7 +262,7 @@ On the Action Editor / Dope Sheet header (and in Animation Tools):
 - **Start Animation Scroll** — mouse-wheel over the Action Editor's Action selector to step through every loaded action; the timeline jumps to that clip's range; unanimated bones go to rest (`_RET` bones are left alone). Picking an action from that dropdown while it's on does the same
 - **Start Sequence** — plays every compatible action once, beginning at the selected action and updating the frame range for each clip
 - **Ctrl+Down / Ctrl+Up** — play the next / previous compatible action; navigation wraps at both ends
-- **GIF or Photo** — copies a transparent Smash Viewport (or GPU viewport) capture to the clipboard. Photo is a still. GIF records the scene range at 50 or 30 FPS, playing back at the animation's own speed, with Live Swing Physics stepped every frame (Esc cancels). Temp files are deleted when Blender closes
+- **GIF or Photo** — copies a transparent Smash Viewport (or GPU viewport) capture to the clipboard. Photo is a still. GIF records the scene range at **60 FPS** (every frame; GIFs can't play faster than 50 FPS, so it plays at 83% speed), **30 FPS (Half Speed)** (every frame, like the timeline set to 30 FPS) or **30 FPS (Full Speed)** (every other frame, at real game speed). It defaults to the option matching the timeline's frame rate, and Live Swing Physics steps every frame (Esc cancels). Temp files are deleted when Blender closes
 - **Easy Facial Animation** appears on that header when a face library is set up
 
 The Timeline header includes FPS preset buttons. Their four values (and button visibility) are configurable in the add-on preferences.
