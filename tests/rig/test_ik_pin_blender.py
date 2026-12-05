@@ -131,13 +131,39 @@ pin.pin(bpy.context, arm, foot, 35)
 assert pin.segments(arm, foot)[-1] == (35, None, None)
 same(at(40), raw[35], 'open pin')
 
-# The release blend may not run into the next pin.
-try:
-    pin.end(bpy.context, arm, foot, 33, blend=3)
-except ValueError:
-    pass
-else:
-    raise AssertionError('blend overlapping the next pin must be rejected')
+# Backward: End Pin Here before an open pin holds that pin's snapshot from
+# there, easing in over the blend: 30-32 easing, 33-35 held at frame 35.
+pin.end(bpy.context, arm, foot, 33, blend=3)
+assert pin.segments(arm, foot) == [(13, 16, 17), (33, 35, 36)], pin.segments(arm, foot)
+assert pin.describe(arm, foot) == '13–16, (+3) 33–35', pin.describe(arm, foot)
+for f in (33, 34, 35):
+    same(at(f), raw[35], f'backward pin held on {f}')
+for f in (29, 36, 40):
+    same(at(f), raw[f], f'outside the backward pin on {f}')
+same(at(15), raw[13], 'earlier pin intact after a backward end')
+mid = at(31).translation
+assert (mid - raw[35].translation).length > 1e-4 and (mid - raw[31].translation).length > 1e-4, 'easing in'
+assert pin.segment_at(arm, foot, 31) is None and pin.segment_at(arm, foot, 31, include_blend=True)
+
+
+def rejected(frame, blend):
+    try:
+        pin.end(bpy.context, arm, foot, frame, blend=blend)
+    except ValueError:
+        return True
+    return False
+
+
+# A release blend may not run into the next pin's blend-in, and a blend-in
+# may not run into the previous pin's release.
+assert rejected(28, 2), 'blend overlapping the next pin must be rejected'
+scene.frame_set(38)
+pin.pin(bpy.context, arm, foot, 38)
+assert rejected(37, 2), 'blend-in overlapping the previous release must be rejected'
+pin.end(bpy.context, arm, foot, 37)
+assert pin.segments(arm, foot)[-1] == (37, 38, 39), pin.segments(arm, foot)
+same(at(37), raw[38], 'backward pin without a blend')
+same(at(36), raw[36], 'adjacent release')
 
 # Removing a bone's pins removes its constraint, keys and helpers.
 pin.remove(arm, foot)
@@ -160,6 +186,13 @@ for b in arm.pose.bones:
 scene.frame_set(8)
 assert bpy.ops.sub.ik_pin(action='PIN') == {'FINISHED'}
 scene.frame_set(12)
+assert bpy.ops.sub.ik_pin(action='END') == {'FINISHED'}
+assert pin.segments(arm, arm.pose.bones['FootIKR']) == [(8, 12, 13)]
+assert bpy.ops.sub.ik_pin(action='REMOVE', bone='FootIKR') == {'FINISHED'}
+# Pinning a later frame and ending on an earlier one works the same way.
+scene.frame_set(12)
+assert bpy.ops.sub.ik_pin(action='PIN') == {'FINISHED'}
+scene.frame_set(8)
 assert bpy.ops.sub.ik_pin(action='END') == {'FINISHED'}
 assert pin.segments(arm, arm.pose.bones['FootIKR']) == [(8, 12, 13)]
 assert bpy.ops.sub.ik_pin(action='REMOVE', bone='FootIKR') == {'FINISHED'}
