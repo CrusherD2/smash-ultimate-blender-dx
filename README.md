@@ -13,7 +13,7 @@
 <p align="center">
   <a href="#system-requirements"><img alt="Blender 4.4+ / 5.x" src="https://img.shields.io/badge/Blender-4.4%2B%20%7C%205.x-ea7600?logo=blender&logoColor=white"></a>
   <a href="https://github.com/ssbucarlos/smash-ultimate-blender/wiki"><img alt="Classic Wiki" src="https://img.shields.io/badge/classic%20wiki-guide-2ea44f"></a>
-  <a href="CHANGELOG.md"><img alt="Changelog" src="https://img.shields.io/badge/changelog-0.9.0%20pre--release-0070f3"></a>
+  <a href="CHANGELOG.md"><img alt="Changelog" src="https://img.shields.io/badge/changelog-0.9.1%20pre--release-0070f3"></a>
   <a href="CONTRIBUTING.md"><img alt="Contributing" src="https://img.shields.io/badge/contributing-dev%20branch-6f42c1"></a>
 </p>
 
@@ -262,7 +262,7 @@ On the Action Editor / Dope Sheet header (and in Animation Tools):
 - **Start Animation Scroll** — mouse-wheel over the Action Editor's Action selector to step through every loaded action; the timeline jumps to that clip's range; unanimated bones go to rest (`_RET` bones are left alone). Picking an action from that dropdown while it's on does the same
 - **Start Sequence** — plays every compatible action once, beginning at the selected action and updating the frame range for each clip
 - **Ctrl+Down / Ctrl+Up** — play the next / previous compatible action; navigation wraps at both ends
-- **GIF or Photo** — copies a transparent Smash Viewport (or GPU viewport) capture to the clipboard. Photo is a still. GIF records the scene range at 30 FPS (Esc cancels). Temp files are deleted when Blender closes
+- **GIF or Photo** — copies a transparent Smash Viewport (or GPU viewport) capture to the clipboard. Photo is a still. GIF records the scene range at 50 or 30 FPS, playing back at the animation's own speed, with Live Swing Physics stepped every frame (Esc cancels). Temp files are deleted when Blender closes
 - **Easy Facial Animation** appears on that header when a face library is set up
 
 The Timeline header includes FPS preset buttons. Their four values (and button visibility) are configurable in the add-on preferences.
