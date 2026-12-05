@@ -18,7 +18,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Ultimate Tex 0.4.0 encodes BC2 and odd-size BC textures, so Export Doctor now only warns about them.
 - Smart un-Exo removes Exo bones in four guided steps: cleanup, weight transfer, bone alignment and final removal.
 - Eye Look uses three bones: BL_EyeLook aims both eyes, and BL_EyeLookL and BL_EyeLookR offset each eye. With Auto Keying on, keying BL_EyeLook keys both.
-- GIF capture offers 50 and 30 FPS at the animation's own speed, with Live Swing Physics stepped every frame.
+- GIF capture offers 60 FPS, and 30 FPS at half speed (like the 30 FPS timeline) or full speed. It defaults to the timeline's rate.
 - Pin in Place works backward: Pin Here on the frame to hold, then End Pin Here on an earlier frame, with Release Blend easing into the pin.
 - Model and animation imports and single and bulk retargeting bakes run faster. Bake Actions adds a Skip Unkeyed Bones option for sparse clips.
 - Animation export and rig import matching skip bones with no keyframes instead of treating them as keyed at rest.

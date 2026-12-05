@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import atexit
 import ctypes
-import math
 import mmap
 import os
 import struct
@@ -20,9 +19,29 @@ _CAPTURE_DIR_NAME = "smash_ultimate_captures"
 _temp_files = []
 _atexit_registered = False
 
-# Match SSBH Studio's GIF recorder. Chromium stretches 10 ms GIF delays to 100 ms.
-GIF_SOURCE_FPS = 60
+# GIF delays come in 10 ms steps, and browsers and Discord stretch delays of 10 ms or
+# less to 100 ms, so 20 ms (50 FPS) is the fastest a GIF really plays.
 GIF_DEFAULT_FPS = 50
+# Frame Rate option -> (animation frames between captured frames, GIF playback FPS).
+# Smash animations run at 60 frames per second.
+GIF_MODES = {
+    "60": (1, 50),
+    "30_HALF": (1, 30),
+    "30": (2, 30),
+}
+GIF_MODE_ITEMS = (
+    ("60", "60 FPS",
+     "Capture every frame. GIFs can't play faster than 50 FPS, so it plays at 83% speed"),
+    ("30_HALF", "30 FPS (Half Speed)",
+     "Capture every frame and play at 30 FPS, half speed, like the timeline set to 30 FPS"),
+    ("30", "30 FPS (Full Speed)",
+     "Capture every other frame and play at 30 FPS, at real game speed"),
+)
+GIF_MODE_NOTES = {
+    "60": ("Every frame. GIFs can't play faster than 50 FPS,", "so this plays at 83% speed."),
+    "30_HALF": ("Every frame at half speed,", "like the timeline set to 30 FPS."),
+    "30": ("Every other frame, at real game speed.",),
+}
 GIF_FRAMES_PER_TICK = 2
 GIF_ENCODER_SPEED = 10
 
@@ -368,6 +387,13 @@ def save_png(path, width, height, rgba):
     return path
 
 
+def gif_mode_for_scene(scene):
+    """The Frame Rate option that plays like the timeline: half speed at 30 FPS, otherwise 60."""
+    render = scene.render
+    fps = render.fps / (render.fps_base or 1.0)
+    return "30_HALF" if abs(fps - 30.0) < 0.5 else "60"
+
+
 def _gif_frame_delay_ms(fps, index):
     # Match Studio's centisecond timing. Three 30 FPS frames share 100 ms.
     return (30, 40, 30)[index % 3] if fps == 30 else 20
@@ -679,23 +705,28 @@ class SUB_OP_gif_or_photo(Operator):
         default="PHOTO",
     )
 
+    # Not remembered between runs: each run defaults to the option matching the timeline.
     gif_fps: EnumProperty(
         name="Frame Rate",
-        items=(
-            ("50", "50 FPS", "Capture 50 frames per second"),
-            ("30", "30 FPS", "Capture 30 frames per second"),
-        ),
-        default=str(GIF_DEFAULT_FPS),
+        items=GIF_MODE_ITEMS,
+        default="60",
+        options={"SKIP_SAVE"},
     )
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self, width=300)
+        if not self.properties.is_property_set("gif_fps"):
+            self.gif_fps = gif_mode_for_scene(context.scene)
+        return context.window_manager.invoke_props_dialog(self, width=320)
 
     def draw(self, context):
         layout = self.layout
         layout.prop(self, "mode", expand=True)
         if self.mode == "GIF":
-            layout.prop(self, "gif_fps", expand=True)
+            layout.column(align=True).prop(self, "gif_fps", expand=True)
+            notes = layout.column(align=True)
+            for line in GIF_MODE_NOTES.get(self.gif_fps, ()):
+                notes.label(text=line)
+            layout.separator()
         layout.label(text="Copied to clipboard.")
         layout.label(text="Temp file is deleted when Blender closes.")
 
@@ -750,7 +781,7 @@ class SUB_OP_gif_or_photo(Operator):
             self.report({"ERROR"}, "Scene end frame is before the start frame.")
             return {"CANCELLED"}
         path = _new_temp_path("gif")
-        fps = int(self.gif_fps)
+        step, fps = GIF_MODES.get(self.gif_fps, GIF_MODES["60"])
         try:
             encoder = _new_gif_encoder(path, fps)
         except Exception as exc:
@@ -760,11 +791,11 @@ class SUB_OP_gif_or_photo(Operator):
         self._gif_path = path
         self._gif_encoder = encoder
         self._gif_start = start
-        self._gif_fps = fps
+        self._gif_step = step
         self._gif_last_frame = None
         self._gif_original = (scene.frame_current, scene.frame_subframe)
         self._gif_completed = 0
-        self._gif_total = (end - start) * fps // GIF_SOURCE_FPS + 1
+        self._gif_total = (end - start) // step + 1
         self._gif_gl_cache = {}
         self._timer = None
 
@@ -880,15 +911,13 @@ class SUB_OP_gif_or_photo(Operator):
         for _ in range(GIF_FRAMES_PER_TICK):
             if self._gif_completed == self._gif_total:
                 break
-            target = self._gif_start + self._gif_completed * GIF_SOURCE_FPS / self._gif_fps
+            target = self._gif_start + self._gif_completed * self._gif_step
             last = getattr(self, "_gif_last_frame", None)
             if swing_active and last is not None:
-                step_frame = math.floor(last) + 1
-                while step_frame < target - 1e-6:
-                    scene.frame_set(step_frame, subframe=0.0)
-                    step_frame += 1
-            frame = math.floor(target)
-            scene.frame_set(frame, subframe=target - frame)
+                # Live swing physics advances one tick per frame, so visit the skipped frames too.
+                for skipped in range(last + 1, target):
+                    scene.frame_set(skipped)
+            scene.frame_set(target)
             self._gif_last_frame = target
             context.view_layer.update()
             self._gif_progress(context, self._gif_completed + 1, self._gif_total)
