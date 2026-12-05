@@ -14,6 +14,7 @@ import tempfile
 nutexb_image = importlib.import_module(MODULE + '.source.model.material.texture.nutexb_image')
 encoder = importlib.import_module(
     MODULE + '.source.model.material.texture.convert_nutexb_to_png').get_ultimate_tex_path()
+UTEX = importlib.import_module(MODULE + '.source.model.material.texture.convert_nutexb_to_png')
 
 root = Path(tempfile.mkdtemp(prefix='sub_nutexb_paths_'))
 project = root / 'project'
@@ -25,7 +26,7 @@ source_image.file_format = 'PNG'
 source_image.save()
 bpy.data.images.remove(source_image)
 nutexb = project / 'model' / 'moved_col.nutexb'
-subprocess.run([str(encoder), str(png), str(nutexb), '--format', 'BC7Srgb'], check=True, capture_output=True)
+subprocess.run([str(encoder), str(png), str(nutexb), '--format', UTEX.ultimate_tex_format('BC7Srgb')], check=True, capture_output=True)
 
 # Loaded before the .blend has ever been saved, so only saving can record a relative path.
 image = nutexb_image.load_nutexb_image(nutexb)

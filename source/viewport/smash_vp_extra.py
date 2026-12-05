@@ -292,7 +292,7 @@ def _write_col_nutexb(image, folder, stem):
     if image is None:
         return None
     try:
-        from ..model.material.texture.convert_nutexb_to_png import get_ultimate_tex_path
+        from ..model.material.texture.convert_nutexb_to_png import get_ultimate_tex_path, ultimate_tex_format
         from subprocess import run
     except Exception:
         return None
@@ -316,7 +316,7 @@ def _write_col_nutexb(image, folder, stem):
             return None
     try:
         run(
-            [str(cli), str(png), str(nutexb), "--format", "BC7Srgb"],
+            [str(cli), str(png), str(nutexb), "--format", ultimate_tex_format("BC7Srgb")],
             capture_output=True,
             check=True,
         )

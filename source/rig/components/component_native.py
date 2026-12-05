@@ -5,12 +5,21 @@ stay on its main thread. SUB_NATIVE_COMPONENTS=0 disables this backend.
 """
 import ctypes as ct
 import os
+import sys
 from pathlib import Path
 import numpy as np
 
 _library = None
 _attempted = False
 _pointer = ct.POINTER(ct.c_double)
+
+
+def library_path():
+    name = {
+        'win32': 'sub_ik_match_native.dll',
+        'darwin': 'libsub_ik_match_native.dylib',
+    }.get(sys.platform, 'libsub_ik_match_native.so')
+    return Path(__file__).resolve().parents[3] / 'native' / 'bin' / name
 
 
 def library():
@@ -20,7 +29,7 @@ def library():
     if not _attempted:
         _attempted = True
         try:
-            dll = ct.CDLL(str(Path(__file__).resolve().parents[3] / 'native/bin/sub_ik_match_native.dll'))
+            dll = ct.CDLL(str(library_path()))
             dll.sub_component_abi_version.restype = ct.c_uint32
             if dll.sub_component_abi_version() != 1:
                 return None

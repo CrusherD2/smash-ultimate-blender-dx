@@ -1512,10 +1512,11 @@ def check_textures(scene):
             new_width, new_height = -(-width // 4) * 4, -(-height // 4) * 4
             results.append(DoctorResult(
                 check_id='textures',
-                severity=ERROR,
-                message=f'"{image.name}" is {width}x{height}, which the texture encoder cannot compress.',
-                detail=f'It exports as {format_name}, which compresses 4x4 blocks, so both sides must be '
-                       'multiples of 4. The export skips this texture. Resizing resamples the image.',
+                severity=WARNING,
+                message=f'"{image.name}" is {width}x{height}, which is not a multiple of 4.',
+                detail=f'It exports as {format_name}, which compresses 4x4 blocks, so the edge blocks '
+                       'are padded. Vanilla textures are block-aligned; resizing keeps it that way '
+                       'but resamples the image.',
                 fix_id='resize_texture',
                 fix_label=f'Resize to {new_width}x{new_height}',
                 payload={'image': image.name, 'width': new_width, 'height': new_height},

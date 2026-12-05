@@ -18,6 +18,7 @@ create_matl = importlib.import_module(MODULE + '.source.model.material.create_bl
 matl_data = importlib.import_module(MODULE + '.dependencies').ssbh_data_py.matl_data
 encoder = importlib.import_module(
     MODULE + '.source.model.material.texture.convert_nutexb_to_png').get_ultimate_tex_path()
+UTEX = importlib.import_module(MODULE + '.source.model.material.texture.convert_nutexb_to_png')
 
 work = Path(tempfile.mkdtemp(prefix='sub_nutexb_test_'))
 
@@ -31,7 +32,7 @@ def make_nutexb(name, rgba, format='R8G8B8A8Srgb', *extra):
     image.save()
     bpy.data.images.remove(image)
     path = work / (name + '.nutexb')
-    subprocess.run([str(encoder), str(png), str(path), '--format', format, *extra],
+    subprocess.run([str(encoder), str(png), str(path), '--format', UTEX.ultimate_tex_format(format), *extra],
                    check=True, capture_output=True)
     return path
 
@@ -122,8 +123,9 @@ model_dir.mkdir()
 shutil.copyfile(red, model_dir / 'red_col.nutexb')
 shutil.copyfile(blue, model_dir / 'blue_nor.nutexb')
 shutil.copyfile(srgb_normal, model_dir / 'srgb_nor.nutexb')
-# Some shipped mods have footers the decoder rejects (Amy's c120 claims 11 mipmaps
-# on a 512x512 texture). The game loads them, so they must survive a round trip.
+# Some shipped mods have bad footers (Amy's c120 claims 11 mipmaps on a 512x512
+# texture). Older decoders rejected them; the game loads them, so whether or not
+# the decoder manages a preview, they must survive a round trip byte for byte.
 bad = bytearray(red.read_bytes())
 bad[len(bad) - 112 + 88:len(bad) - 112 + 92] = (5).to_bytes(4, 'little')
 (model_dir / 'bad_emi.nutexb').write_bytes(bad)
@@ -147,7 +149,6 @@ assert slots['Texture6'].colorspace_settings.name == 'sRGB'
 assert nutexb_image.unchanged_source_nutexb(slots['Texture6']) == model_dir / 'srgb_nor.nutexb'
 assert nutexb_image.unchanged_source_nutexb(slots['Texture0']) == model_dir / 'red_col.nutexb'
 assert nutexb_image.unchanged_source_nutexb(slots['Texture4']) == model_dir / 'blue_nor.nutexb'
-assert slots['Texture5'].packed_file is None
 assert nutexb_image.unchanged_source_nutexb(slots['Texture5']) == model_dir / 'bad_emi.nutexb'
 imported_out = work / 'export_imported'
 imported_out.mkdir()

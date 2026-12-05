@@ -1,6 +1,6 @@
 # Smash Viewport native plugin
 
-The separate [native component math library](ik_match/README.md) (`native/bin/sub_ik_match_native.dll`) accelerates finger and custom component matching via `source/rig/components/component_native.py` with automatic NumPy fallbacks (`SUB_NATIVE_COMPONENTS=0` to disable). Its build and validation are independent from the viewport renderer described below.
+The separate [native component math library](ik_match/README.md) (`native/bin/sub_ik_match_native.dll` / `libsub_ik_match_native.so` / `.dylib`) accelerates finger and custom component matching via `source/rig/components/component_native.py` with automatic NumPy fallbacks (`SUB_NATIVE_COMPONENTS=0` to disable). Its build and validation are independent from the viewport renderer described below.
 
 Blender's Python GPU overlay cannot match SSBH Editor. This crate wraps
 `ssbh_wgpu` (the same renderer SSBH Editor uses), renders offscreen, and the
