@@ -63,6 +63,8 @@ class Session:
         self._handle = None
         self._count = len(bones)
         self._lib = _library()
+        self._status_buf = ctypes.create_string_buffer(4096)
+        self._colliders_buf = ctypes.create_string_buffer(16384)
         metadata = json.dumps({'bones': bones}, allow_nan=False, separators=(',', ':')).encode('utf-8')
         error = ctypes.create_string_buffer(2048)
         self._handle = self._lib.sub_swing_create(
@@ -84,6 +86,10 @@ class Session:
     def _matrices(self, animated):
         if not self._handle:
             raise SwingPhysicsError('The live swing session is closed')
+        if (isinstance(animated, np.ndarray) and animated.dtype == np.float32
+                and animated.flags.c_contiguous and animated.flags.aligned
+                and animated.shape == (self._count, 16)):
+            return animated
         matrices = np.require(animated, dtype=np.float32, requirements=('C', 'A'))
         if matrices.shape != (self._count, 16):
             raise SwingPhysicsError(f'Expected {self._count} animated bone matrices')
@@ -112,17 +118,23 @@ class Session:
     def status(self):
         if not self._handle:
             raise SwingPhysicsError('The live swing session is closed')
-        size = self._lib.sub_swing_status(self._handle, None, 0)
-        result = ctypes.create_string_buffer(size + 1)
-        self._lib.sub_swing_status(self._handle, result, len(result))
-        return json.loads(result.value)
+        buf = self._status_buf
+        size = self._lib.sub_swing_status(self._handle, buf, len(buf))
+        if size >= len(buf):
+            buf = ctypes.create_string_buffer(size + 1)
+            self._status_buf = buf
+            self._lib.sub_swing_status(self._handle, buf, len(buf))
+        return json.loads(buf.value)
 
     def colliders(self, pose):
         matrices = self._matrices(pose)
         args = (self._handle, matrices.ctypes.data_as(_FLOATS), matrices.size)
-        size = self._lib.sub_swing_colliders(*args, None, 0)
+        buf = self._colliders_buf
+        size = self._lib.sub_swing_colliders(*args, buf, len(buf))
         if size == 0:
             return []
-        result = ctypes.create_string_buffer(size + 1)
-        self._lib.sub_swing_colliders(*args, result, len(result))
-        return json.loads(result.value)
+        if size >= len(buf):
+            buf = ctypes.create_string_buffer(size + 1)
+            self._colliders_buf = buf
+            self._lib.sub_swing_colliders(*args, buf, len(buf))
+        return json.loads(buf.value)

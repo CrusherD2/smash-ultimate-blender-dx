@@ -99,6 +99,8 @@ for f in (1, 3):
     scene.frame_set(f)
     obj.pose.bones['Trans'].location = (f * 0.3, 0, f * 0.2)
     obj.pose.bones['Trans'].keyframe_insert('location', frame=f)
+    # The head pose set earlier is part of this motion, so key it.
+    obj.pose.bones['Head'].keyframe_insert('rotation_euler', frame=f)
     controllers[0].location.x = f * 0.2
     controllers[0].keyframe_insert('location', frame=f)
     obj.pose.bones[cc.control_name(obj, components[1])].location.x = f * 0.15
@@ -128,7 +130,18 @@ with tempfile.TemporaryDirectory() as folder:
     )
     anim = addon.dependencies.ssbh_data_py.anim_data.read_anim(file)
     nodes = next(g.nodes for g in anim.groups if g.group_type.name == 'Transform')
-    assert set(n.name for n in nodes) == set(names)
+    exported = set(n.name for n in nodes)
+    assert exported <= set(names), exported - set(names)
+    assert {'Trans', 'Head', 'LidUpper', 'LidLower', 'EyeL'} <= exported, exported
+    # Bones left out must not move relative to their parent at any frame.
+    for name in set(names) - exported:
+        bone = obj.pose.bones[name]
+        for f, mats in expected.items():
+            if bone.parent:
+                rest = bone.parent.bone.matrix_local.inverted_safe() @ bone.bone.matrix_local
+                close(mats[bone.parent.name].inverted_safe() @ mats[name], rest)
+            else:
+                close(mats[name], bone.bone.matrix_local)
     from mathutils import Quaternion
 
     for node in nodes:

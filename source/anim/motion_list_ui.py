@@ -175,13 +175,14 @@ def load_into_action(context):
     action = active_action(context)
     if action is None:
         raise ValueError('Select an object with an active animation')
-    from .export_anim import ensure_nuanmb_filename, sanitize_filename
+    from .export_anim import effective_anim_export_folder, ensure_nuanmb_filename, sanitize_filename
     name = ensure_nuanmb_filename(sanitize_filename(action.name))
-    ssp = context.scene.sub_scene_properties
-    folder = ssp.animation_import_folder_path or ssp.last_anim_export_dir or ssp.last_anim_import_dir
+    # The motion list that export will update.
+    folder = effective_anim_export_folder(context.scene.sub_scene_properties)
     paths = resolve_paths(settings, Path(bpy.path.abspath(folder)) / name)
-    doc, source, _ = motion_list.load_all(paths)
-    keys = motion_list.matching_keys(doc, name)
+    source = Path(paths[0])
+    doc, anim_index = motion_list.load_readonly(source)
+    keys = list(anim_index.get(motion_list.hash40(Path(name).name.lower()), ()))
     if len(keys) != 1:
         raise ValueError(f'Expected one motion referencing {name}; found {len(keys)}')
     entry = doc['list'][keys[0]]
@@ -254,7 +255,8 @@ class SUB_OP_load_motion_list(bpy.types.Operator):
 def _probe_path(context):
     """Stand-in animation path used to detect the motion list before an export."""
     ssp = context.scene.sub_scene_properties
-    folder = ssp.animation_import_folder_path or ssp.last_anim_export_dir or ssp.last_anim_import_dir
+    from .export_anim import effective_anim_export_folder
+    folder = effective_anim_export_folder(ssp)
     return Path(bpy.path.abspath(folder or '//')) / 'probe.nuanmb'
 
 
@@ -361,6 +363,10 @@ classes = (SUB_PG_action_motion, SUB_PG_motion_list, SUB_OP_set_cancel_frame_mar
 @bpy.app.handlers.persistent
 def motion_list_auto_sync_handler(scene, depsgraph=None):
     """Runs independently of SAP auto-sync; it no-ops unless the action changed."""
+    from ..swing.live_physics import is_updating
+    from .import_anim import is_importing_anim
+    if is_updating() or is_importing_anim():
+        return
     auto_sync_active_action(bpy.context)
 
 

@@ -1224,6 +1224,9 @@ def _stage_light_depsgraph_update(scene, _depsgraph):
     global _live_sync_hold, _last_light_fingerprint, _last_seen_frame
     if _live_sync_busy:
         return
+    from ..swing.live_physics import is_updating
+    if is_updating():
+        return
     ssp = getattr(scene, "sub_scene_properties", None)
     if ssp is None or not bool(getattr(ssp, "stage_light_drive_smash_viewport", True)):
         return

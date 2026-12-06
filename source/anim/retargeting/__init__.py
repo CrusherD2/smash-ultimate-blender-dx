@@ -144,8 +144,9 @@ def load_preset_with_custom_bones(preset_name, armature_obj=None):
         if custom_bones:
             ensure_custom_bones_exist(skeleton, custom_bones)
         
-        # Now load the preset normally
-        preset_handler.set_preset_skel(preset_name, validate=True)
+        # Now load the preset normally against the target armature (even if another object is active)
+        with bpy.context.temp_override(object=armature_obj, active_object=armature_obj):
+            preset_handler.set_preset_skel(preset_name, validate=True)
         set_armature_active_preset(armature_obj, preset_name)
         
         # Force UI refresh
@@ -163,6 +164,8 @@ def check_and_load_smash_preset(armature_obj):
     """Check if an armature is a smash rig and load preset if needed"""
     if not armature_obj or armature_obj.type != 'ARMATURE':
         return False
+    if not armature_obj.data.bones:
+        return False
     
     armature_name = armature_obj.name
     if "smush_blender_import" not in armature_name.lower():
@@ -175,18 +178,10 @@ def check_and_load_smash_preset(armature_obj):
     
     # Load Smash preset with proper custom bone handling
     try:
-        # Temporarily set as active to load preset
-        original_active = bpy.context.view_layer.objects.active
-        bpy.context.view_layer.objects.active = armature_obj
-        
         for preset_name in ('SmashUltimate.py', 'Smash.py'):
             if load_preset_with_custom_bones(preset_name, armature_obj):
                 set_armature_active_preset(armature_obj, preset_name)
                 print(f"Auto-loaded Smash preset ({preset_name}) for armature: {armature_name}")
-
-                # Restore original active object
-                if original_active:
-                    bpy.context.view_layer.objects.active = original_active
                 return True
     except Exception as e:
         print(f"Failed to auto-load Smash preset for {armature_name}: {e}")
@@ -198,6 +193,12 @@ def check_and_load_smash_preset(armature_obj):
 def auto_detect_smash_armature(scene):
     """Auto-load Smash preset when a smush_blender_import armature is selected"""
     global _last_detected_armature, _last_active_armature
+    try:
+        from ..import_anim import is_importing_anim
+        if is_importing_anim():
+            return
+    except Exception:
+        pass
     
     try:
         ob = bpy.context.object
@@ -1698,6 +1699,12 @@ class ULTIMATE_OT_bake_actions(bpy.types.Operator):
         default=True,
     )
     
+    skip_unkeyed_bones: bpy.props.BoolProperty(
+        name="Skip Unkeyed Bones",
+        description="Only key bones the source animation keys, or that the bind actually moves away from rest; other bones get no curves (sparse clips). Off writes every bone, including rest keys",
+        default=False,
+    )
+
     # Bake Visible specific options
     clear_constraints_after: bpy.props.BoolProperty(
         name="Clear Constraints After Bake",
@@ -1762,6 +1769,10 @@ class ULTIMATE_OT_bake_actions(bpy.types.Operator):
             row = column.split(factor=0.30, align=True)
             row.label(text="")
             row.prop(self, "keep_ik_bones")
+
+            row = column.split(factor=0.30, align=True)
+            row.label(text="")
+            row.prop(self, "skip_unkeyed_bones")
         
         else:  # VISIBLE mode
             column.label(text="Bake Visible Mode:", icon='INFO')
@@ -1779,6 +1790,10 @@ class ULTIMATE_OT_bake_actions(bpy.types.Operator):
             row = column.split(factor=0.30, align=True)
             row.label(text="")
             row.prop(self, "clear_constraints_after")
+
+            row = column.split(factor=0.30, align=True)
+            row.label(text="")
+            row.prop(self, "skip_unkeyed_bones")
     
     def _get_trg_ob(self, ob):
         """Get target object from constrained bones"""
@@ -1856,6 +1871,7 @@ class ULTIMATE_OT_bake_actions(bpy.types.Operator):
                 fake_user_new=self.fake_user_new,
                 clear_users_old=self.clear_users_old,
                 keep_ik_bones=self.keep_ik_bones,
+                skip_unkeyed=self.skip_unkeyed_bones,
             )
             
             # Clear constraints after all baking is done
@@ -1888,6 +1904,7 @@ class ULTIMATE_OT_bake_actions(bpy.types.Operator):
             exclude_deform=self.exclude_deform,
             copy_visibility_fcurves=self.copy_visibility_fcurves,
             keep_ik_bones=self.keep_ik_bones,
+            skip_unkeyed_bones=self.skip_unkeyed_bones,
         )
         try:
             result = bpy.ops.armature.expykit_bake_constrained_actions(
@@ -1897,6 +1914,7 @@ class ULTIMATE_OT_bake_actions(bpy.types.Operator):
         except TypeError:
             # Older bundled expy_kit builds may not expose keep_ik_bones yet.
             bake_kwargs.pop('keep_ik_bones', None)
+            bake_kwargs.pop('skip_unkeyed_bones', None)
             result = bpy.ops.armature.expykit_bake_constrained_actions(
                 'EXEC_DEFAULT',
                 **bake_kwargs,

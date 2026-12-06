@@ -6,6 +6,7 @@ preserved. No Blender dependency, so codecs and matching can be tested separatel
 import copy
 import os
 from pathlib import Path
+import re
 import struct
 import tempfile
 import zlib
@@ -13,6 +14,259 @@ import zlib
 FLAGS = ('turn', 'loop', 'move', 'fix_trans', 'fix_rot', 'fix_scale',
          'unk_40', 'unk_80', 'unk_100', 'unk_200', 'unk_400', 'unk_800',
          'unk_1000', 'unk_2000')
+_FLAG_SET = frozenset(FLAGS)
+
+# Cache parsed motion lists by (resolved_path, st_mtime_ns, st_size) -> (doc, hash_index)
+# so repeated imports / action switches don't re-parse multi-megabyte YAML files.
+_DOC_CACHE: dict[tuple[str, int, int], tuple[dict, dict[int, list]]] = {}
+_DOC_CACHE_LIMIT = 8
+
+_INT_RE = re.compile(r'^-?(?:0|[1-9][0-9]*)$')
+_HEX_RE = re.compile(r'^0x[0-9a-fA-F]+$')
+_UNSAFE_SCALAR_CHARS = set('&#*!|>%@`"\'{}[],?')
+
+
+def _parse_yaml_scalar(raw: str):
+    """Parse a simple YAML 1.1 scalar matching PyYAML SafeLoader, or return _FALLBACK."""
+    s = raw.strip()
+    if not s:
+        return None
+    c0 = s[0]
+    if c0 == "'":
+        if len(s) >= 2 and s[-1] == "'" and "'" not in s[1:-1]:
+            return s[1:-1]
+        return _FALLBACK
+    if c0 == '"':
+        if len(s) >= 2 and s[-1] == '"' and '"' not in s[1:-1] and '\\' not in s[1:-1]:
+            return s[1:-1]
+        return _FALLBACK
+    if c0 in _UNSAFE_SCALAR_CHARS or ': ' in s or ' #' in s:
+        return _FALLBACK
+    if s in ('null', 'Null', 'NULL', '~'):
+        return None
+    if s in ('true', 'True', 'TRUE'):
+        return True
+    if s in ('false', 'False', 'FALSE'):
+        return False
+    if _HEX_RE.match(s):
+        return int(s, 16)
+    if _INT_RE.match(s):
+        return int(s)
+    # Reject YAML 1.1 special plain scalars (yes/no/on/off, floats, octal, timestamps)
+    low = s.lower()
+    if low in ('y', 'n', 'yes', 'no', 'on', 'off', '.inf', '-.inf', '+.inf', '.nan'):
+        return _FALLBACK
+    if s[0] in '0123456789+-.' and ('.' in s or s[0] == '0' and len(s) > 1 and s[1].isdigit()):
+        return _FALLBACK
+    return s
+
+
+_FALLBACK = object()
+
+
+def _try_parse_motion_list_yaml(text: str):
+    """Fast parser for standard motion_list.yml files (yamlist / safe_dump layout).
+
+    Returns a validated dict matching PyYAML SafeLoader, or None if the input
+    uses any non-standard YAML syntax (caller then falls back to PyYAML).
+    """
+    lines = text.splitlines()
+    n = len(lines)
+    i = 0
+
+    def next_significant(idx):
+        while idx < n:
+            line = lines[idx]
+            stripped = line.lstrip(' ')
+            if not stripped or stripped[0] == '#':
+                idx += 1
+                continue
+            if '\t' in line[:len(line) - len(stripped)]:
+                return None, None, None
+            return idx, len(line) - len(stripped), stripped
+        return n, -1, ''
+
+    doc = {}
+    i, indent, stripped = next_significant(0)
+    if i is None:
+        return None
+    while i < n:
+        if indent != 0 or stripped.startswith('---') or stripped.startswith('...'):
+            return None
+        colon = stripped.find(':')
+        if colon <= 0:
+            return None
+        key_raw = stripped[:colon]
+        rest = stripped[colon + 1:].strip()
+        key = _parse_yaml_scalar(key_raw)
+        if key is _FALLBACK or not isinstance(key, str):
+            return None
+        if key in doc:
+            raise ValueError(f'Duplicate YAML key: {key}')
+        if key == 'motion_path':
+            if not rest:
+                return None
+            val = _parse_yaml_scalar(rest)
+            if val is _FALLBACK:
+                return None
+            doc['motion_path'] = val
+            i, indent, stripped = next_significant(i + 1)
+            if i is None:
+                return None
+            continue
+        if key != 'list':
+            # Unrecognized top-level metadata (e.g. notes): let PyYAML handle it.
+            return None
+        if rest == '{}':
+            doc['list'] = {}
+            i, indent, stripped = next_significant(i + 1)
+            if i is None:
+                return None
+            continue
+        if rest:
+            return None
+        motions = {}
+        doc['list'] = motions
+        i, indent, stripped = next_significant(i + 1)
+        if i is None:
+            return None
+        if i >= n or indent <= 0:
+            continue
+        entry_indent = indent
+        while i < n and indent == entry_indent:
+            colon = stripped.find(':')
+            if colon <= 0 or stripped[colon + 1:].strip():
+                return None
+            mkey = _parse_yaml_scalar(stripped[:colon])
+            if mkey is _FALLBACK:
+                return None
+            if mkey in motions:
+                raise ValueError(f'Duplicate YAML key: {mkey}')
+            entry = {}
+            motions[mkey] = entry
+            i, indent, stripped = next_significant(i + 1)
+            if i is None:
+                return None
+            if i >= n or indent <= entry_indent:
+                return None
+            field_indent = indent
+            while i < n and indent == field_indent:
+                colon = stripped.find(':')
+                if colon <= 0:
+                    return None
+                fkey = _parse_yaml_scalar(stripped[:colon])
+                if fkey is _FALLBACK or not isinstance(fkey, str):
+                    return None
+                if fkey in entry:
+                    raise ValueError(f'Duplicate YAML key: {fkey}')
+                frest = stripped[colon + 1:].strip()
+                if frest == '[]':
+                    entry[fkey] = []
+                    i, indent, stripped = next_significant(i + 1)
+                    if i is None:
+                        return None
+                    continue
+                if frest == '{}':
+                    entry[fkey] = {}
+                    i, indent, stripped = next_significant(i + 1)
+                    if i is None:
+                        return None
+                    continue
+                if frest:
+                    fval = _parse_yaml_scalar(frest)
+                    if fval is _FALLBACK:
+                        return None
+                    entry[fkey] = fval
+                    i, indent, stripped = next_significant(i + 1)
+                    if i is None:
+                        return None
+                    continue
+                # Nested block (mapping or sequence)
+                i, indent, stripped = next_significant(i + 1)
+                if i is None:
+                    return None
+                if i >= n or indent < field_indent:
+                    entry[fkey] = None
+                    continue
+                if indent == field_indent and not stripped.startswith('- '):
+                    entry[fkey] = None
+                    continue
+                sub_indent = indent
+                if stripped.startswith('- '):
+                    seq = []
+                    entry[fkey] = seq
+                    while i < n and indent == sub_indent and stripped.startswith('- '):
+                        item_rest = stripped[2:].strip()
+                        if ':' in item_rest and not item_rest.startswith(("'", '"')):
+                            # Mapping item inside sequence (e.g. animations: - name: foo / unk: 0)
+                            item_map = {}
+                            c2 = item_rest.find(':')
+                            ik = _parse_yaml_scalar(item_rest[:c2])
+                            iv = _parse_yaml_scalar(item_rest[c2 + 1:].strip())
+                            if ik is _FALLBACK or iv is _FALLBACK:
+                                return None
+                            item_map[ik] = iv
+                            seq.append(item_map)
+                            i, indent, stripped = next_significant(i + 1)
+                            if i is None:
+                                return None
+                            while i < n and indent > sub_indent:
+                                c3 = stripped.find(':')
+                                if c3 <= 0:
+                                    return None
+                                ik2 = _parse_yaml_scalar(stripped[:c3])
+                                iv2 = _parse_yaml_scalar(stripped[c3 + 1:].strip())
+                                if ik2 is _FALLBACK or iv2 is _FALLBACK:
+                                    return None
+                                if ik2 in item_map:
+                                    raise ValueError(f'Duplicate YAML key: {ik2}')
+                                item_map[ik2] = iv2
+                                i, indent, stripped = next_significant(i + 1)
+                                if i is None:
+                                    return None
+                        else:
+                            iv = _parse_yaml_scalar(item_rest)
+                            if iv is _FALLBACK:
+                                return None
+                            seq.append(iv)
+                            i, indent, stripped = next_significant(i + 1)
+                            if i is None:
+                                return None
+                else:
+                    sub_map = {}
+                    entry[fkey] = sub_map
+                    while i < n and indent == sub_indent:
+                        c2 = stripped.find(':')
+                        if c2 <= 0:
+                            return None
+                        sk = _parse_yaml_scalar(stripped[:c2])
+                        sv = _parse_yaml_scalar(stripped[c2 + 1:].strip())
+                        if sk is _FALLBACK or sv is _FALLBACK:
+                            return None
+                        if sk in sub_map:
+                            raise ValueError(f'Duplicate YAML key: {sk}')
+                        sub_map[sk] = sv
+                        i, indent, stripped = next_significant(i + 1)
+                        if i is None:
+                            return None
+            if i < n and indent > entry_indent:
+                return None
+    if 'motion_path' not in doc or not isinstance(doc.get('list'), dict):
+        return None
+    return doc
+
+
+def _build_anim_index(doc: dict) -> dict[int, list]:
+    index: dict[int, list] = {}
+    for key, motion in doc['list'].items():
+        for anim in motion['animations']:
+            h = hash40(anim['name'])
+            bucket = index.get(h)
+            if bucket is None:
+                index[h] = [key]
+            elif key not in bucket:
+                bucket.append(key)
+    return index
 
 
 def hash40(value):
@@ -121,32 +375,81 @@ def discover(animation_path):
     return []
 
 
-def load(path):
+def _load_cached(path, *, validate: bool = True):
+    """Parse and cache a motion list once per (path, mtime, size) -> (doc, index, validated)."""
     path = Path(path)
-    if path.suffix.lower() == '.bin':
-        return decode_binary(path.read_bytes())
-    if path.suffix.lower() not in ('.yml', '.yaml'):
-        raise ValueError('Choose a .bin, .yml, or .yaml motion list')
-    from ...dependencies import yaml
-    class UniqueKeyLoader(yaml.SafeLoader):
-        def construct_mapping(self, node, deep=False):
-            self.flatten_mapping(node)
-            mapping = {}
-            for key_node, value_node in node.value:
-                key = self.construct_object(key_node, deep=deep)
-                if key in mapping:
-                    raise ValueError(f'Duplicate YAML key: {key}')
-                mapping[key] = self.construct_object(value_node, deep=deep)
-            return mapping
+    resolved = str(path.resolve())
+    try:
+        st = path.stat()
+        cache_key = (resolved, st.st_mtime_ns, st.st_size)
+    except OSError:
+        cache_key = None
 
-    doc = yaml.load(path.read_text(encoding='utf-8-sig'), Loader=UniqueKeyLoader)
-    if not isinstance(doc, dict) or not isinstance(doc.get('list'), dict) or 'motion_path' not in doc:
-        raise ValueError('Expected a motion_path and list mapping')
-    # Validate the complete schema and byte ranges before offering edits.
-    encode_binary(doc)
-    from . import hash_labels
-    hash_labels.harvest(doc)
-    return doc
+    if cache_key is not None:
+        cached = _DOC_CACHE.get(cache_key)
+        if cached is not None:
+            doc, index, was_validated = cached
+            if validate and not was_validated:
+                encode_binary(doc)
+                _DOC_CACHE[cache_key] = (doc, index, True)
+            return doc, index
+
+    suffix = path.suffix.lower()
+    validated = False
+    if suffix == '.bin':
+        doc = decode_binary(path.read_bytes())
+        validated = True
+    elif suffix in ('.yml', '.yaml'):
+        text = path.read_text(encoding='utf-8-sig')
+        doc = _try_parse_motion_list_yaml(text)
+        if doc is not None and validate:
+            try:
+                encode_binary(doc)
+                validated = True
+            except Exception:
+                # Let PyYAML validate / raise the canonical error if fast parse disagreed.
+                doc = None
+        if doc is None:
+            from ...dependencies import yaml
+
+            class UniqueKeyLoader(yaml.SafeLoader):
+                def construct_mapping(self, node, deep=False):
+                    self.flatten_mapping(node)
+                    mapping = {}
+                    for key_node, value_node in node.value:
+                        key = self.construct_object(key_node, deep=deep)
+                        if key in mapping:
+                            raise ValueError(f'Duplicate YAML key: {key}')
+                        mapping[key] = self.construct_object(value_node, deep=deep)
+                    return mapping
+
+            doc = yaml.load(text, Loader=UniqueKeyLoader)
+            if not isinstance(doc, dict) or not isinstance(doc.get('list'), dict) or 'motion_path' not in doc:
+                raise ValueError('Expected a motion_path and list mapping')
+            # Validate the complete schema and byte ranges before offering edits.
+            encode_binary(doc)
+            validated = True
+        from . import hash_labels
+        hash_labels.harvest(doc)
+    else:
+        raise ValueError('Choose a .bin, .yml, or .yaml motion list')
+
+    index = _build_anim_index(doc)
+    if cache_key is not None:
+        if len(_DOC_CACHE) >= _DOC_CACHE_LIMIT:
+            _DOC_CACHE.pop(next(iter(_DOC_CACHE)))
+        _DOC_CACHE[cache_key] = (doc, index, validated)
+    return doc, index
+
+
+def load_readonly(path):
+    """Return the cached (doc, anim_hash_index) without copying. Callers MUST NOT mutate."""
+    return _load_cached(path, validate=False)
+
+
+def load(path):
+    doc, _index = _load_cached(path, validate=True)
+    return copy.deepcopy(doc)
 
 
 def matching_keys(doc, animation_name):

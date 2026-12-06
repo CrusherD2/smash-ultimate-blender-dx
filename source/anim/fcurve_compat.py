@@ -242,6 +242,7 @@ _VIS_VALUE_PATH = re.compile(
 _MAT_PATH = re.compile(r'^sub_anim_properties\.mat_tracks\[\d+\]')
 _IK_FK_PATH = re.compile(r'^sub_use_ik_(arms|legs)$')
 _EYE_CTRL_BONE = 'BL_EyeLook'
+_EYE_CTRL_BONES = ('BL_EyeLook', 'BL_EyeLookL', 'BL_EyeLookR')
 _EYE_OPT_PREFIX = 'BL_Eye_'
 
 VISIBILITY_GROUP = 'Visibility'
@@ -298,7 +299,7 @@ def _canonical_fcurve_bone_name(name):
 
 def is_eye_control_bone_name(name):
     base = _canonical_fcurve_bone_name(name)
-    return base == _EYE_CTRL_BONE or base.startswith(_EYE_OPT_PREFIX)
+    return base in _EYE_CTRL_BONES or base.startswith(_EYE_OPT_PREFIX)
 
 
 def is_eye_control_fcurve(fcurve):
@@ -306,6 +307,22 @@ def is_eye_control_fcurve(fcurve):
         return False
     match = _POSE_BONE_NAME.match(fcurve.data_path or '')
     return bool(match and is_eye_control_bone_name(match.group(1)))
+
+
+_KEYFRAME_ENUM_CACHE: dict[tuple[str, str], int | None] = {}
+
+
+def _keyframe_enum_value(prop_name: str, identifier: str):
+    key = (prop_name, identifier)
+    if key in _KEYFRAME_ENUM_CACHE:
+        return _KEYFRAME_ENUM_CACHE[key]
+    try:
+        prop = bpy.types.Keyframe.bl_rna.properties[prop_name]
+        val = prop.enum_items[identifier].value
+    except (AttributeError, KeyError, TypeError):
+        val = None
+    _KEYFRAME_ENUM_CACHE[key] = val
+    return val
 
 
 def _style_keyframe(keyframe, key_type=None, handle=None, interpolation=None):
@@ -332,7 +349,31 @@ def _style_keyframe(keyframe, key_type=None, handle=None, interpolation=None):
 def _style_fcurve_keys(fcurve, key_type=None, handle=None, interpolation=None, key_type_for_value=None):
     if fcurve is None:
         return
-    for keyframe in fcurve.keyframe_points:
+    points = fcurve.keyframe_points
+    count = len(points)
+    if not count:
+        return
+    if key_type_for_value is None and hasattr(points, 'foreach_set'):
+        try:
+            if interpolation is not None:
+                val = _keyframe_enum_value('interpolation', interpolation)
+                if val is not None:
+                    points.foreach_set('interpolation', [val] * count)
+            if key_type is not None:
+                val = _keyframe_enum_value('type', key_type)
+                if val is not None:
+                    points.foreach_set('type', [val] * count)
+            if handle is not None:
+                val_l = _keyframe_enum_value('handle_left_type', handle)
+                val_r = _keyframe_enum_value('handle_right_type', handle)
+                if val_l is not None:
+                    points.foreach_set('handle_left_type', [val_l] * count)
+                if val_r is not None:
+                    points.foreach_set('handle_right_type', [val_r] * count)
+            return
+        except (AttributeError, TypeError, RuntimeError):
+            pass
+    for keyframe in points:
         this_type = key_type
         this_handle = handle
         if key_type_for_value is not None:
@@ -623,18 +664,27 @@ def bone_names_from_action(action):
     return names
 
 
-def action_matches_armature(action, armature):
+def action_matches_armature(action, armature, *, armature_bones=None):
     """True when the action animates at least one bone on the armature."""
     if action is None or armature is None:
         return False
-    fcurves = get_all_action_fcurves(action)
-    if not fcurves:
+    if armature_bones is None:
+        armature_bones = {bone.name for bone in armature.data.bones}
+    non_pose_fcurves = []
+    has_any = False
+    for fc in _iter_action_fcurves_lazy(action):
+        has_any = True
+        dp = fc.data_path
+        if dp.startswith('pose.bones['):
+            match = _POSE_BONE_NAME.match(dp)
+            if match and match.group(1) in armature_bones:
+                return True
+        else:
+            non_pose_fcurves.append(fc)
+    if not has_any:
         return False
-    armature_bones = {bone.name for bone in armature.data.bones}
-    if bone_names_from_action(action) & armature_bones:
-        return True
     path_resolve = armature.path_resolve
-    for fc in fcurves:
+    for fc in non_pose_fcurves:
         try:
             _fcurve_resolves(path_resolve, fc)
             return True
@@ -692,6 +742,28 @@ def new_fcurve(
         return action.fcurves.new(data_path, index=index, action_group=action_group)
     channelbag = _get_or_create_channelbag(action, id_type, ensure=True, slot_name=slot_name)
     return channelbag.fcurves.new(data_path, index=index, group_name=action_group)
+
+
+def make_fcurve_creator(
+    action: bpy.types.Action,
+    id_type: str = 'OBJECT',
+    slot_name: str | None = None,
+):
+    """Return a fast callable ``(data_path, index=0, action_group='') -> FCurve``.
+
+    Resolves the legacy collection or Blender 5 channelbag once instead of on
+    every F-Curve creation (a full fighter animation creates 1,500+ curves).
+    """
+    if uses_legacy_action_fcurves(action):
+        fcurves = action.fcurves
+        def _create_legacy(data_path: str, index: int = 0, action_group: str = ''):
+            return fcurves.new(data_path, index=index, action_group=action_group)
+        return _create_legacy
+    channelbag = _get_or_create_channelbag(action, id_type, ensure=True, slot_name=slot_name)
+    fcurves = channelbag.fcurves
+    def _create_slotted(data_path: str, index: int = 0, action_group: str = ''):
+        return fcurves.new(data_path, index=index, group_name=action_group)
+    return _create_slotted
 
 
 def _ensure_accepts_group_name():
@@ -873,7 +945,73 @@ def action_frame_range_safe(action):
     return 1, 1
 
 
-def _expand_bake_armatures(armatures):
+def _build_sap_armature_map():
+    """Map ``bone_action_name -> armature_name`` from ``{armature} {action} SAP Data`` actions in O(N)."""
+    suffix = " SAP Data"
+    sap_map = {}
+    armature_names = {ob.name for ob in bpy.data.objects if getattr(ob, 'type', None) == 'ARMATURE'}
+    if not armature_names:
+        return sap_map
+    # Match longest armature name prefix first in case one armature name is a prefix of another.
+    sorted_armas = sorted(armature_names, key=len, reverse=True)
+    for action in bpy.data.actions:
+        aname = action.name
+        if not aname.endswith(suffix):
+            continue
+        stem = aname[:-len(suffix)]
+        for arma_name in sorted_armas:
+            prefix = arma_name + " "
+            if stem.startswith(prefix):
+                bone_action_name = stem[len(prefix):]
+                sap_map.setdefault(bone_action_name, arma_name)
+                break
+    return sap_map
+
+
+def _iter_action_fcurves_lazy(action):
+    """Yield F-curves without building intermediate lists or dedup sets."""
+    if action is None:
+        return
+    if uses_legacy_action_fcurves(action):
+        yield from action.fcurves
+        return
+    yielded = False
+    for channelbag in _iter_channelbags(action):
+        for fc in channelbag.fcurves:
+            yielded = True
+            yield fc
+    if not yielded:
+        for slot_type in ('ARMATURE', 'OBJECT'):
+            for fc in get_fcurves(action, id_type=slot_type):
+                yield fc
+
+
+def _action_matches_any_armature(action, armature_bone_sets, union_bones):
+    """Check if ``action`` resolves on any armature, exiting on the first hit."""
+    has_pose = False
+    non_pose_fcurves = []
+    for fc in _iter_action_fcurves_lazy(action):
+        dp = fc.data_path
+        if dp.startswith('pose.bones['):
+            has_pose = True
+            match = _POSE_BONE_NAME.match(dp)
+            if match and match.group(1) in union_bones:
+                return True, True
+        else:
+            non_pose_fcurves.append(fc)
+    if non_pose_fcurves:
+        for ob, _bones in armature_bone_sets:
+            path_resolve = ob.path_resolve
+            for fc in non_pose_fcurves:
+                try:
+                    _fcurve_resolves(path_resolve, fc)
+                    return True, has_pose
+                except ValueError:
+                    continue
+    return False, has_pose
+
+
+def _expand_bake_armatures(armatures, sap_map=None):
     """Include armatures referenced by SAP Data import pairs."""
     expanded = []
     seen = set()
@@ -886,13 +1024,19 @@ def _expand_bake_armatures(armatures):
     for ob in armatures:
         add_armature(ob)
 
+    if sap_map is None:
+        sap_map = _build_sap_armature_map()
+    if not sap_map:
+        return expanded
+
     for action in bpy.data.actions:
-        if _is_bake_backup_action(action) or not action_has_pose_fcurves(action):
+        if _is_bake_backup_action(action):
             continue
-        armature_name = sap_armature_name_for_action(action.name)
-        if not armature_name:
+        armature_name = sap_map.get(action.name)
+        if not armature_name or armature_name in seen:
             continue
-        add_armature(bpy.data.objects.get(armature_name))
+        if any(fc.data_path.startswith('pose.bones[') for fc in _iter_action_fcurves_lazy(action)):
+            add_armature(bpy.data.objects.get(armature_name))
 
     return expanded
 
@@ -902,24 +1046,28 @@ def collect_actions_for_armatures(armatures):
     Return actions that resolve on any of the given armatures and are eligible
     for retarget baking (skips SAP Data and _old backups).
     """
-    armatures = _expand_bake_armatures(armatures)
+    sap_map = _build_sap_armature_map()
+    armatures = _expand_bake_armatures(armatures, sap_map=sap_map)
     if not armatures:
         return []
 
     armature_names = {ob.name for ob in armatures}
+    armature_bone_sets = [(ob, {bone.name for bone in ob.data.bones}) for ob in armatures]
+    union_bones = set().union(*(bones for _, bones in armature_bone_sets))
     results = []
     seen = set()
     for action in bpy.data.actions:
         name = action.name
         if name in seen or _is_bake_backup_action(action):
             continue
-        if any(_action_valid_for_armature(action, ob) for ob in armatures):
+        matched, has_pose = _action_matches_any_armature(action, armature_bone_sets, union_bones)
+        if matched:
             seen.add(name)
             results.append(action)
             continue
-        if not action_has_pose_fcurves(action):
+        if not has_pose:
             continue
-        sap_armature = sap_armature_name_for_action(name)
+        sap_armature = sap_map.get(name)
         if sap_armature and sap_armature in armature_names:
             seen.add(name)
             results.append(action)

@@ -1,0 +1,59 @@
+name: Build pyprc for Intel macOS
+
+# pyprc only publishes arm64 macOS wheels. Intel Macs run Blender 4.x
+# (Python 3.10/3.11), so build the upstream abi3 module for x86_64 and ship it
+# at dependencies/pyprc/macos/x86/abi3/pyprc.so.
+
+on:
+  # workflow_dispatch only works once this file is on the default branch, so a
+  # change to it on dev also runs it.
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/build-pyprc-macos-intel.yml
+  workflow_dispatch:
+    inputs:
+      pyprc_ref:
+        description: BenHall-7/pyprc tag to build
+        default: "1.0.0"
+
+env:
+  PYPRC_REF: ${{ inputs.pyprc_ref || '1.0.0' }}
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build abi3 wheel
+        run: |
+          set -euo pipefail
+          python -m pip install maturin
+          git clone --depth 1 --branch "${{ env.PYPRC_REF }}" https://github.com/BenHall-7/pyprc "$RUNNER_TEMP/pyprc"
+          (cd "$RUNNER_TEMP/pyprc" && maturin build --release --target x86_64-apple-darwin -o "$RUNNER_TEMP/dist")
+          mkdir -p "$RUNNER_TEMP/wheel"
+          unzip -o "$RUNNER_TEMP"/dist/pyprc-*.whl -d "$RUNNER_TEMP/wheel"
+          so="$(find "$RUNNER_TEMP/wheel" -name 'pyprc*.so' | head -n 1)"
+          test -n "$so"
+          lipo -info "$so"
+          mkdir -p dependencies/pyprc/macos/x86/abi3
+          cp "$so" dependencies/pyprc/macos/x86/abi3/pyprc.so
+      - name: Commit module
+        run: |
+          git add dependencies/pyprc/macos/x86/abi3/pyprc.so
+          if ! git diff --cached --quiet; then
+            git -c user.name=github-actions -c user.email=github-actions@github.com \
+              commit -m "Add Intel macOS pyprc ${{ env.PYPRC_REF }} (abi3)"
+            git push origin HEAD:dev
+          fi

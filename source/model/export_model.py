@@ -388,8 +388,13 @@ class SUB_OP_model_exporter(Operator):
 
     # Initially set the filename field to be nothing
     def invoke(self, context, _event):
-        from ..core.addon_preferences import model_export_folder
-        configured = model_export_folder(context.scene.sub_scene_properties.model_export_arma, context)
+        from ..core.addon_preferences import configured_model_export_folder, model_export_folder
+        ssp = context.scene.sub_scene_properties
+        configured = (
+            configured_model_export_folder(ssp.model_export_arma, context)
+            or ssp.last_model_export_dir
+            or model_export_folder(ssp.model_export_arma, context)
+        )
         if configured:
             self.directory = os.path.join(configured, '')
         if context.scene.sub_scene_properties.vanilla_nusktb == '':
@@ -474,6 +479,7 @@ class SUB_OP_model_exporter(Operator):
             stats.print_stats()
         end = time.perf_counter()
         print(f"Model Export finished in {end - start} seconds!")
+        context.scene.sub_scene_properties.last_model_export_dir = self.directory
         return {'FINISHED'}
 
 def model_export_arma_update(self, context):

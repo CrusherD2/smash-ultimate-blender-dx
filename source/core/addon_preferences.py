@@ -1,5 +1,8 @@
 import bpy
 import os
+import json
+from pathlib import Path
+import tempfile
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatVectorProperty, IntProperty, StringProperty
 from bpy.types import AddonPreferences, PropertyGroup
 
@@ -299,7 +302,8 @@ def _auto_enable_smash_viewport_now():
 
 def get_addon_preferences(context=None):
     context = context or bpy.context
-    addon = context.preferences.addons.get(ADDON_MODULE_NAME)
+    preferences = getattr(context, "preferences", None) or bpy.context.preferences
+    addon = preferences.addons.get(ADDON_MODULE_NAME)
     return addon.preferences if addon is not None else None
 
 
@@ -309,7 +313,8 @@ def model_source_folder(obj):
     return obj.get('sub_smash_model_folder', '') or obj.data.get('sub_smash_model_folder', '')
 
 
-def model_export_folder(obj, context=None):
+def configured_model_export_folder(obj, context=None):
+    """Return an explicitly configured per-model export folder, or '' if none matches."""
     prefs = get_addon_preferences(context)
     if prefs is None:
         return ''
@@ -320,6 +325,16 @@ def model_export_folder(obj, context=None):
         for item in prefs.model_export_paths:
             if item.model_folder and item.export_folder and normalized(item.model_folder) == normalized(source):
                 return bpy.path.abspath(item.export_folder)
+    return ''
+
+
+def model_export_folder(obj, context=None):
+    per_model = configured_model_export_folder(obj, context)
+    if per_model:
+        return per_model
+    prefs = get_addon_preferences(context)
+    if prefs is None:
+        return ''
     return bpy.path.abspath(prefs.default_model_export_folder) if prefs.default_model_export_folder else ''
 
 
@@ -365,13 +380,82 @@ def auto_switch_control_tool(context=None):
     return False if prefs is None else prefs.auto_switch_control_tool
 
 
+def _toolbar_settings_path():
+    return Path(bpy.utils.user_resource('CONFIG')) / 'smash_ultimate_toolbar.json'
+
+
+def _save_toolbar_settings():
+    prefs = get_addon_preferences()
+    if prefs is None:
+        return
+    fields = SUB_PG_toolbar_button.__annotations__
+    entries = [{name: list(entry.color) if name == 'color' else getattr(entry, name)
+                for name in fields} for entry in prefs.toolbar_buttons]
+    path = _toolbar_settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    output = tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                         prefix=path.name, suffix='.tmp', delete=False)
+    try:
+        with output:
+            json.dump(entries, output, indent=2)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(output.name, path)
+    except BaseException:
+        Path(output.name).unlink(missing_ok=True)
+        raise
+
+
+def _valid_toolbar_value(name, value):
+    if name in {'show_icon', 'is_group', 'expanded'}:
+        return isinstance(value, bool)
+    if name == 'color':
+        return (isinstance(value, list) and len(value) == 3
+                and all(type(axis) in (int, float) and 0 <= axis <= 1 for axis in value))
+    return isinstance(value, str)
+
+
+def _restore_toolbar_settings():
+    prefs = get_addon_preferences()
+    if prefs is None or prefs.toolbar_buttons:
+        return
+    try:
+        entries = json.loads(_toolbar_settings_path().read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as error:
+        print(f'[Smash Toolbar] Could not restore settings: {error}')
+        return
+    fields = SUB_PG_toolbar_button.__annotations__
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        print('[Smash Toolbar] Invalid saved settings; file left unchanged')
+        return
+    # Fields renamed or removed in a later version are skipped instead of discarding every button.
+    entries = [{name: value for name, value in entry.items() if name in fields} for entry in entries]
+    if not all(_valid_toolbar_value(name, value) for entry in entries for name, value in entry.items()):
+        print('[Smash Toolbar] Invalid saved settings; file left unchanged')
+        return
+    for values in entries:
+        entry = prefs.toolbar_buttons.add()
+        for name, value in values.items():
+            setattr(entry, name, value)
+
+
 def register():
     for cls in CLASSES:
         if not cls.is_registered:
             bpy.utils.register_class(cls)
+    bpy.app.timers.register(_restore_toolbar_settings, first_interval=0.0)
 
 
 def unregister():
+    if bpy.app.timers.is_registered(_restore_toolbar_settings):
+        bpy.app.timers.unregister(_restore_toolbar_settings)
+    # A failed save (read-only or full config folder) must not stop the add-on from unregistering.
+    try:
+        _save_toolbar_settings()
+    except OSError as error:
+        print(f'[Smash Toolbar] Could not save settings: {error}')
     for cls in reversed(CLASSES):
         if cls.is_registered:
             bpy.utils.unregister_class(cls)

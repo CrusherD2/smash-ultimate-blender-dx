@@ -41,9 +41,7 @@ def animation_needs_ik_match(armature_obj):
 
 
 def has_eye_look(armature_obj):
-    if armature_obj is None or armature_obj.type != "ARMATURE":
-        return False
-    return armature_obj.pose.bones.get(eye_rig.EYE_CTRL_BONE) is not None
+    return eye_rig.has_eye_look_controls(armature_obj)
 
 
 def has_finger_controls(armature_obj):
@@ -96,8 +94,8 @@ def _draw_ik_stretch_rows(layout, arm, has_arms=None, has_legs=None):
                  if pole in arm.pose.bones]
         if poles:
             pulls = column.row(align=True)
-            # Pull only acts while Stretch and Chain are both on.
-            pulls.enabled = stretch and chain
+            # ArmIK Pull acts independently; KneeIK Pull stays gated on Stretch and Chain.
+            pulls.enabled = True if kind == 'ARMS' else (stretch and chain)
             for pole in poles:
                 pulls.prop(pole.bone, PULL_PROPERTIES[kind], text=_pull_label(pole.name), slider=True)
 

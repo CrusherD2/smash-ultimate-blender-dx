@@ -57,13 +57,16 @@ _reload_after_undo = False
 _pixels = bytearray()
 _float_pixels = None
 _blit_shader = None
+_blit_batch = None
 _blit_rect = None
 _presubmitted = False
+_gpu_presubmitted = False
 _pixel_size = (0, 0)
 _last_status = ""
 _last_error = ""
 _name_keep = []
 _name_arr_keep = None
+_bone_order_uploaded = None
 _vis_name_keep = []
 _cv_name_keep = []
 _timer_running = False
@@ -81,6 +84,8 @@ _last_vis_state = None
 _last_model_vis_state = None
 _last_mesh_transform_state = None
 _last_cv31_state = None
+_last_mat_anim_state = None
+_last_sap_state = None
 _last_cam_key = None
 _last_frame = None
 _last_draw_mono = 0.0
@@ -118,6 +123,10 @@ _bone_name_tuple = None
 _bone_selection_cache = {}
 _mod_show_saved = {}
 _in_mod_sync = False
+_fast_play_active = False
+_fast_play_saved_mods = []
+_fast_play_saved_drivers = []
+_fast_play_saved_mesh_vis = {}
 _saved_in_front = {}
 _saved_mesh_hide = {}
 _saved_mesh_select = {}
@@ -125,6 +134,10 @@ _saved_mesh_display = {}
 _numshb_folder_cache = {}
 _numshb_object_cache = {}
 _primary_arm_obj = None
+_primary_arm_cache = None
+_folder_arms_cache = None
+_native_plugin_path_cache = ""
+_presubmit_prepared = None
 # Lookups reused within one preview update; cleared at its start and end.
 _frame_memo = None
 # Mesh object pointer -> (name, (gpu name, subindex)); see smash_gpu_id_cached.
@@ -136,13 +149,29 @@ _last_mesh_transform_fp = None
 # playback, so per-frame visibility only changes through hide_viewport values.
 _scene_edit_serial = 0
 _vis_cache = {}
+_vis_hide_get_cache = {}
+_vis_plan_cache = {}
+_vis_ctypes_cache = None
+_nusktb_path_cache = {}
+_rest_correction_cache = {}
+_mat_anim_path_cache = {}
+_mesh_track_cache = {}
+_mesh_track_playback_cache = {}
+_Z_UP_TO_Y_UP_NP = None
+_Y_MAJOR_TO_X_MAJOR_NP = None
 _fill_batch = None
 _fill_batch_size = None
+_fill_shader = None
+_fill_proj = None
+_fill_proj_size = None
+_fill_identity = Matrix.Identity(4)
 
 
 def _clear_shade_caches():
     global _shade_merged, _shade_shader, _smash_arm_count
-    global _primary_arm_obj, _fill_batch, _fill_batch_size
+    global _primary_arm_obj, _primary_arm_cache, _folder_arms_cache, _presubmit_prepared, _vis_ctypes_cache
+    global _fill_batch, _fill_batch_size, _fill_shader, _fill_proj, _fill_proj_size
+    global _blit_batch
     _shade_cache.clear()
     _shade_image_cache.clear()
     _shade_look_cache.clear()
@@ -154,10 +183,25 @@ def _clear_shade_caches():
     _gpu_id_cache.clear()
     _folder_key_cache.clear()
     _vis_cache.clear()
+    _vis_hide_get_cache.clear()
+    _vis_plan_cache.clear()
+    _vis_ctypes_cache = None
+    _nusktb_path_cache.clear()
+    _rest_correction_cache.clear()
+    _mat_anim_path_cache.clear()
+    _mesh_track_cache.clear()
+    _mesh_track_playback_cache.clear()
     _smash_arm_count = None
     _primary_arm_obj = None
+    _primary_arm_cache = None
+    _folder_arms_cache = None
+    _presubmit_prepared = None
     _fill_batch = None
     _fill_batch_size = None
+    _fill_shader = None
+    _fill_proj = None
+    _fill_proj_size = None
+    _blit_batch = None
     _shade_merged = None
     _shade_shader = None
 
@@ -170,7 +214,7 @@ def _clear_undo_object_caches():
     shaders, batches, and the native wgpu preview remain valid and are expensive
     to recreate for every Ctrl+Z.
     """
-    global _smash_arm_count, _primary_arm_obj
+    global _smash_arm_count, _primary_arm_obj, _primary_arm_cache, _folder_arms_cache, _presubmit_prepared, _vis_ctypes_cache
     _shade_arm_cache.clear()
     _shade_mod_cache.clear()
     _smash_arm_cache.clear()
@@ -179,14 +223,30 @@ def _clear_undo_object_caches():
     _gpu_id_cache.clear()
     _folder_key_cache.clear()
     _vis_cache.clear()
+    _vis_hide_get_cache.clear()
+    _vis_plan_cache.clear()
+    _vis_ctypes_cache = None
+    _rest_correction_cache.clear()
+    _mat_anim_path_cache.clear()
+    _mesh_track_cache.clear()
+    _mesh_track_playback_cache.clear()
     _smash_arm_count = None
     _primary_arm_obj = None
+    _primary_arm_cache = None
+    _folder_arms_cache = None
+    _presubmit_prepared = None
 
 
 def _drop_viewport_object_maps():
     """Forget pointer-keyed viewport overrides. Undo replaces RNA pointers."""
-    global _mod_show_saved
+    global _mod_show_saved, _fast_play_active
     _mod_show_saved = {}
+    _fast_play_active = False
+    _fast_play_saved_mods.clear()
+    _fast_play_saved_drivers.clear()
+    if _fast_play_saved_mesh_vis:
+        _fast_play_saved_mesh_vis.clear()
+        _set_viewport_meshes_visible(True)
     _saved_mesh_hide.clear()
     _saved_mesh_select.clear()
     _saved_mesh_display.clear()
@@ -211,8 +271,9 @@ def invalidate_animation_state(redraw=True):
     """
     global _last_pose_fp, _last_pose_arm_fp, _last_synced_arm_fp
     global _last_vis_state, _last_model_vis_state, _last_cv31_state
-    global _last_frame, _primary_arm_obj, _smash_arm_count, _extra_fp
-    global _last_mesh_transform_state
+    global _last_mat_anim_state, _last_sap_state
+    global _last_frame, _primary_arm_obj, _primary_arm_cache, _smash_arm_count, _extra_fp
+    global _last_mesh_transform_state, _presubmit_prepared
     _last_mesh_transform_state = None
     globals()["_last_mesh_transform_fp"] = None
     _last_pose_fp = None
@@ -221,12 +282,26 @@ def invalidate_animation_state(redraw=True):
     _last_vis_state = None
     _last_model_vis_state = None
     _last_cv31_state = None
+    _last_mat_anim_state = None
+    _last_sap_state = None
+    _mat_anim_path_cache.clear()
     _last_frame = None
     _primary_arm_obj = None
+    _primary_arm_cache = None
+    _presubmit_prepared = None
     _smash_arm_count = None
     _extra_fp = None
     if redraw and _viewport_enabled():
         _schedule_mesh_draw_sync()
+        _tag_preview_redraw()
+
+
+def invalidate_pose_state(redraw=True):
+    """Invalidate only cached bone poses without triggering scene/modifier walks."""
+    global _last_pose_fp, _presubmit_prepared
+    _last_pose_fp = None
+    _presubmit_prepared = None
+    if redraw and _viewport_enabled():
         _tag_preview_redraw()
 
 
@@ -280,7 +355,10 @@ def _id_key(ob):
         return id(ob)
 
 
-def native_plugin_path():
+def native_plugin_path(refresh=False):
+    global _native_plugin_path_cache
+    if not refresh and _native_plugin_path_cache:
+        return _native_plugin_path_cache
     addon_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     native = os.path.join(addon_dir, "native")
     names = []
@@ -304,7 +382,8 @@ def native_plugin_path():
     if not found:
         return ""
     found.sort(key=lambda path: os.path.getmtime(path), reverse=True)
-    return found[0]
+    _native_plugin_path_cache = found[0]
+    return _native_plugin_path_cache
 
 
 def _bind_lib(lib):
@@ -405,6 +484,9 @@ def _bind_lib(lib):
         ("ssbh_preview_gif_cancel", c_int, []),
         ("ssbh_preview_render_float", c_int, [c_void_p, c_void_p, c_size_t, POINTER(c_uint)]),
         ("ssbh_preview_submit_readback", c_int, [c_void_p]),
+        ("ssbh_preview_submit_gpu", c_int, [c_void_p]),
+        ("ssbh_preview_set_bone_order", c_int, [c_void_p, POINTER(c_char_p), c_uint]),
+        ("ssbh_preview_set_world_transforms_fast", c_int, [c_void_p, POINTER(c_float), c_uint]),
         ("ssbh_preview_rest_mesh_transforms", c_int, []),
         ("ssbh_preview_collect_float", c_int, [c_void_p, c_void_p, c_size_t, POINTER(c_uint)]),
     )
@@ -479,14 +561,17 @@ def _ensure_preview():
 def shutdown_preview():
     global _preview, _loaded_folder, _loaded_arm_fp, _pixels, _float_pixels, _pixel_size
     global _last_tick_key, _last_pose_fp, _last_vis_state, _last_model_vis_state, _last_cv31_state
+    global _last_mat_anim_state, _last_sap_state
     global _last_cam_key, _last_frame, _last_status, _last_error
-    global _blit_tex, _blit_tex_key, _gpu_failed
+    global _blit_tex, _blit_tex_key, _gpu_failed, _gpu_presubmitted, _bone_order_uploaded
     global _applied_bg, _applied_light, _applied_light_frame, _bone_name_tuple, _name_arr_keep, _reload_after_undo
+    global _presubmit_prepared
     if _lib is not None and _preview:
         try:
             _lib.ssbh_preview_destroy(_preview)
         except Exception:
             pass
+    _fast_playback_restore(update_view_layer=False)
     global _last_mesh_transform_state
     _last_mesh_transform_state = None
     globals()["_last_mesh_transform_fp"] = None
@@ -502,12 +587,16 @@ def shutdown_preview():
     _last_vis_state = None
     _last_model_vis_state = None
     _last_cv31_state = None
+    _last_mat_anim_state = None
+    _last_sap_state = None
     _last_cam_key = None
     _last_frame = None
     _last_status = ""
     _blit_tex = None
     _blit_tex_key = None
     globals()['_presubmitted'] = False
+    _gpu_presubmitted = False
+    _presubmit_prepared = None
     _gpu_failed = False
     _applied_bg = None
     _applied_light = None
@@ -515,6 +604,7 @@ def shutdown_preview():
     _reset_stage_textures()
     _bone_name_tuple = None
     _name_arr_keep = None
+    _bone_order_uploaded = None
     _reset_extra_state()
     _clear_shade_caches()
 
@@ -947,8 +1037,9 @@ def _viewport_enabled(scene=None):
 
 def _reset_extra_state():
     global _extra_fp, _extra_mesh_map, _extra_ok, _extra_smash_arms, _extra_blender_smash, _extra_gpu_order
-    global _last_model_vis_state
+    global _last_model_vis_state, _bone_order_uploaded
     globals()["_last_bone_upload"] = None
+    _bone_order_uploaded = None
     _extra_fp = None
     _extra_mesh_map = {}
     _extra_ok = False
@@ -959,7 +1050,7 @@ def _reset_extra_state():
 
 
 def _refresh_smash_arm_cache(scene):
-    global _smash_arm_count
+    global _smash_arm_count, _primary_arm_cache
     count = 0
     objects = getattr(scene, "objects", None) if scene is not None else None
     if objects is not None:
@@ -971,6 +1062,7 @@ def _refresh_smash_arm_cache(scene):
         _smash_arm_cache.clear()
         # Added/removed objects can reuse freed pointers; drop stale mesh ids too.
         _gpu_id_cache.clear()
+        _primary_arm_cache = None
         _smash_arm_count = count
 
 
@@ -1067,6 +1159,7 @@ def _sync_gpu_model_visibility(context, force=False):
             return False
     if state != _last_model_vis_state:
         # A hidden model missed pose uploads and may have had Blender deform disabled.
+        globals()["_last_bone_upload"] = None
         _last_pose_fp = None
         _last_vis_state = None
         _schedule_mesh_draw_sync()
@@ -1138,14 +1231,40 @@ def _primary_smash_armature(scene=None):
 
 
 def _find_primary_smash_armature(scene):
-    global _primary_arm_obj
-    folder = _loaded_folder or _model_folder(scene)
-    if not _folder_has_numshb(folder):
-        _primary_arm_obj = None
-        return None
+    global _primary_arm_obj, _primary_arm_cache
     objects = getattr(scene, "objects", None) if scene is not None else None
     if not objects:
         _primary_arm_obj = None
+        _primary_arm_cache = None
+        return None
+    count = len(objects)
+    preferred = _context_armature(scene)
+    bind_active = bool(scene is not None and getattr(scene, "expykit_bind_is_active", False))
+    constrained = getattr(scene, "expykit_bound_source", None) if bind_active else None
+    driver = getattr(scene, "expykit_bound_target", None) if bind_active else None
+    cache_key = (
+        _id_key(scene),
+        _scene_edit_serial,
+        count,
+        _loaded_folder,
+        _id_key(preferred) if preferred is not None else 0,
+        bind_active,
+        _id_key(constrained) if constrained is not None else 0,
+        _id_key(driver) if driver is not None else 0,
+    )
+    if _primary_arm_cache is not None and _primary_arm_cache[0] == cache_key:
+        cached = _primary_arm_cache[1]
+        if cached is None:
+            return None
+        try:
+            _ = cached.name
+            return cached
+        except Exception:
+            _primary_arm_cache = None
+    folder = _loaded_folder or _model_folder(scene)
+    if not _folder_has_numshb(folder):
+        _primary_arm_obj = None
+        _primary_arm_cache = (cache_key, None)
         return None
     matches = []
     for arma in objects:
@@ -1159,29 +1278,31 @@ def _find_primary_smash_armature(scene):
         matches.append(arma)
     if not matches:
         _primary_arm_obj = None
+        _primary_arm_cache = (cache_key, None)
         return None
-    bind_active = bool(scene is not None and getattr(scene, "expykit_bind_is_active", False))
-    constrained = getattr(scene, "expykit_bound_source", None) if bind_active else None
-    driver = getattr(scene, "expykit_bound_target", None) if bind_active else None
     if constrained is not None:
         for obj in matches:
             if obj is constrained:
                 _primary_arm_obj = obj
+                _primary_arm_cache = (cache_key, obj)
                 return obj
     # Keep GPU model ownership stable when selecting another copy of the same fighter.
     if _primary_arm_obj in matches and _primary_arm_obj is not driver:
+        _primary_arm_cache = (cache_key, _primary_arm_obj)
         return _primary_arm_obj
-    preferred = _context_armature(scene)
     if preferred is not None and preferred is not driver:
         for obj in matches:
             if obj is preferred or getattr(obj, "parent", None) is preferred:
                 _primary_arm_obj = obj
+                _primary_arm_cache = (cache_key, obj)
                 return obj
             if _armature_constraint_targets(obj, preferred):
                 _primary_arm_obj = obj
+                _primary_arm_cache = (cache_key, obj)
                 return obj
         if preferred in matches:
             _primary_arm_obj = preferred
+            _primary_arm_cache = (cache_key, preferred)
             return preferred
     for arma in matches:
         if arma is driver:
@@ -1189,12 +1310,15 @@ def _find_primary_smash_armature(scene):
         ad = getattr(arma, "animation_data", None)
         if ad is not None and getattr(ad, "action", None) is not None:
             _primary_arm_obj = arma
+            _primary_arm_cache = (cache_key, arma)
             return arma
     _primary_arm_obj = matches[0]
     for arma in matches:
         if arma is not driver:
             _primary_arm_obj = arma
+            _primary_arm_cache = (cache_key, arma)
             return arma
+    _primary_arm_cache = (cache_key, matches[0])
     return matches[0]
 
 
@@ -1221,6 +1345,38 @@ def _preview_space(context=None):
     return found[2]
 
 
+def _space_mesh_hidden_by_fast_play(obj, space):
+    return (
+        bool(_fast_play_saved_mesh_vis)
+        and getattr(obj, "type", "") == "MESH"
+        and space is not None
+        and _id_key(space) in _fast_play_saved_mesh_vis
+    )
+
+
+def _visible_in_view_layer_safe(obj, view_layer=None):
+    """View-layer visibility immune to Fast Playback's temporary show_object_viewport_mesh=False.
+
+    Blender's Object.visible_get() implicitly inspects CTX_wm_space_view3d(C) when the mouse
+    hovers over a 3D Viewport, which returns False for every mesh while Fast Playback hides
+    the duplicate mesh overlay.
+    """
+    if bool(_fast_play_saved_mesh_vis) and getattr(obj, "type", "") == "MESH":
+        vl = view_layer or getattr(bpy.context, "view_layer", None)
+        if vl is None:
+            return True
+        col_visible = _memo(("col_vis", _id_key(vl)), lambda: _visible_collection_object_ptrs(vl))
+        if col_visible is not None:
+            return _id_key(obj) in col_visible
+        return True
+    try:
+        if view_layer is not None:
+            return bool(obj.visible_get(view_layer=view_layer))
+        return bool(obj.visible_get())
+    except Exception:
+        return True
+
+
 def _object_visible(obj, view_layer=None, space=None):
     """Outliner eye, view-layer restriction, collection, and this 3D View."""
     if obj is None:
@@ -1232,17 +1388,11 @@ def _object_visible(obj, view_layer=None, space=None):
         pass
     if bool(getattr(obj, "hide_viewport", False)):
         return False
-    try:
-        if view_layer is not None:
-            if not obj.visible_get(view_layer=view_layer):
-                return False
-        elif not obj.visible_get():
-            return False
-    except Exception:
-        pass
+    if not _visible_in_view_layer_safe(obj, view_layer):
+        return False
     if space is None:
         space = _preview_space()
-    if space is not None:
+    if space is not None and not _space_mesh_hidden_by_fast_play(obj, space):
         try:
             if not obj.visible_in_viewport_get(space):
                 return False
@@ -1372,6 +1522,9 @@ def _mesh_live_preview(obj, arm=None):
 
 
 def _has_live_edit_preview(context):
+    mode = getattr(context, 'mode', '') or getattr(bpy.context, 'mode', '')
+    if mode and mode not in {'EDIT_MESH', 'EDIT_ARMATURE'}:
+        return False
     scene = getattr(context, 'scene', None)
     if scene is None:
         return False
@@ -1517,6 +1670,8 @@ def _ensure_extra_models(context):
         _last_error = _native_error() or "Failed to clear extra models"
         _reset_extra_state()
         return False
+    # Clearing/loading extras drops the native bone order map; force a resend.
+    globals()["_bone_order_uploaded"] = None
     global _last_mesh_transform_state
     _last_mesh_transform_state = None
     globals()["_last_mesh_transform_fp"] = None
@@ -1667,6 +1822,11 @@ def _ensure_model(scene):
     _last_pose_fp = None
     _last_vis_state = None
     _last_cv31_state = None
+    globals()["_last_mat_anim_state"] = None
+    globals()["_last_sap_state"] = None
+    globals()["_bone_order_uploaded"] = None
+    _nusktb_path_cache.clear()
+    _mat_anim_path_cache.clear()
     _last_cam_key = None
     _last_frame = None
     _last_error = ""
@@ -1890,22 +2050,85 @@ def _source_rest_bones(path, modified):
 
 def _loaded_rest_bones(folder=None):
     folder = _loaded_folder if folder is None else folder
-    if not folder or not os.path.isdir(folder):
+    if not folder:
         return None
-    paths = sorted(
-        (os.path.join(folder, name) for name in os.listdir(folder)
-         if name.lower().endswith('.nusktb')),
-        key=lambda path: (os.path.basename(path).lower() != 'model.nusktb', path),
-    )
-    if not paths:
+    cached = _nusktb_path_cache.get(folder)
+    if cached is None:
+        if not os.path.isdir(folder):
+            _nusktb_path_cache[folder] = ("", 0)
+            return None
+        paths = sorted(
+            (os.path.join(folder, name) for name in os.listdir(folder)
+             if name.lower().endswith('.nusktb')),
+            key=lambda path: (os.path.basename(path).lower() != 'model.nusktb', path),
+        )
+        path = paths[0] if paths else ""
+        mtime = os.stat(path).st_mtime_ns if path else 0
+        cached = (path, mtime)
+        _nusktb_path_cache[folder] = cached
+    path, mtime = cached
+    if not path:
         return None
-    path = paths[0]
-    return _source_rest_bones(path, os.stat(path).st_mtime_ns)
+    return _source_rest_bones(path, mtime)
+
+
+def _rest_bone_corrections(arm, pose, count, source_rest):
+    """Cached per-bone rest corrections when Edit Mode shifted rest bones."""
+    import numpy as np
+    try:
+        arm_ptr = int(arm.as_pointer())
+    except Exception:
+        arm_ptr = id(arm)
+    cache_key = (arm_ptr, count, id(source_rest))
+    cached = _rest_correction_cache.get(cache_key)
+    if (
+        cached is not None
+        and _timer_running
+        and arm.mode != 'EDIT'
+        and cached[0] == _scene_edit_serial
+        and _animation_playing(bpy.context)
+    ):
+        return cached[3]
+    bones = arm.data.bones
+    rest_raw = None
+    bone_names = None
+    if arm.mode != 'EDIT' and len(bones) == count:
+        rest_raw = np.empty(count * 16, dtype=np.float32)
+        try:
+            bones.foreach_get("matrix_local", rest_raw)
+            bone_names = tuple(pose.bones.keys())
+        except Exception:
+            rest_raw = None
+    if rest_raw is not None:
+        if cached is not None and cached[1] == bone_names and np.array_equal(rest_raw, cached[2]):
+            if cached[0] != _scene_edit_serial:
+                _rest_correction_cache[cache_key] = (_scene_edit_serial, bone_names, rest_raw, cached[3])
+            return cached[3]
+    corrections = []
+    for index, pbone in enumerate(pose.bones):
+        original = source_rest.get(pbone.name)
+        if original is None:
+            continue
+        rest = pbone.bone.matrix_local
+        if any(abs(rest[r][c] - original[r][c]) > 1e-5
+               for r in range(4) for c in range(4)):
+            # Native skinning still uses the source file's inverse bind matrix.
+            corrections.append((index, np.array(rest.inverted_safe() @ original, dtype=np.float32)))
+    result = corrections or None
+    if rest_raw is not None:
+        if len(_rest_correction_cache) > 16:
+            _rest_correction_cache.clear()
+        _rest_correction_cache[cache_key] = (_scene_edit_serial, bone_names, rest_raw, result)
+    return result
 
 
 def smash_bone_matrices(pose, world, source_rest=None):
     """Column-major Smash-space world matrices for every bone, shape (n, 16)."""
     import numpy as np
+    global _Z_UP_TO_Y_UP_NP, _Y_MAJOR_TO_X_MAJOR_NP
+    if _Z_UP_TO_Y_UP_NP is None:
+        _Z_UP_TO_Y_UP_NP = np.array(_Z_UP_TO_Y_UP, dtype=np.float32)
+        _Y_MAJOR_TO_X_MAJOR_NP = np.array(_Y_MAJOR_TO_X_MAJOR, dtype=np.float32)
     count = len(pose.bones)
     # foreach_get flattens each 4x4 column by column.
     raw = np.empty(count * 16, dtype=np.float32)
@@ -1918,19 +2141,29 @@ def smash_bone_matrices(pose, world, source_rest=None):
         pose.bones.foreach_get("matrix", raw)
     local = raw.reshape(count, 4, 4).transpose(0, 2, 1)
     if source_rest:
-        local = local.copy()
-        for index, pbone in enumerate(pose.bones):
-            original = source_rest.get(pbone.name)
-            if original is None:
-                continue
-            rest = pbone.bone.matrix_local
-            if any(abs(rest[r][c] - original[r][c]) > 1e-5
-                   for r in range(4) for c in range(4)):
-                # Native skinning still uses the source file's inverse bind matrix.
-                local[index] = local[index] @ np.array(rest.inverted_safe() @ original, dtype=np.float32)
-    left = np.array(_Z_UP_TO_Y_UP @ world, dtype=np.float32)
-    right = np.array(_Y_MAJOR_TO_X_MAJOR, dtype=np.float32)
-    smash = left @ local @ right
+        corrections = _rest_bone_corrections(arm, pose, count, source_rest)
+        if corrections:
+            local = local.copy()
+            for index, corr in corrections:
+                local[index] = local[index] @ corr
+    left = _Z_UP_TO_Y_UP_NP @ np.array(world, dtype=np.float32)
+    smash = left @ local @ _Y_MAJOR_TO_X_MAJOR_NP
+    return smash.transpose(0, 2, 1).reshape(count, 16)
+
+
+def _extra_bone_matrices(pose, world, smash_bones=False):
+    """Vectorized column-major extra-armature matrices for every bone, shape (n, 16)."""
+    import numpy as np
+    global _Z_UP_TO_Y_UP_NP, _Y_MAJOR_TO_X_MAJOR_NP
+    if _Z_UP_TO_Y_UP_NP is None:
+        _Z_UP_TO_Y_UP_NP = np.array(_Z_UP_TO_Y_UP, dtype=np.float32)
+        _Y_MAJOR_TO_X_MAJOR_NP = np.array(_Y_MAJOR_TO_X_MAJOR, dtype=np.float32)
+    count = len(pose.bones)
+    raw = np.empty(count * 16, dtype=np.float32)
+    pose.bones.foreach_get("matrix", raw)
+    local = raw.reshape(count, 4, 4).transpose(0, 2, 1)
+    left = _Z_UP_TO_Y_UP_NP @ np.array(world, dtype=np.float32)
+    smash = left @ local @ _Y_MAJOR_TO_X_MAJOR_NP if smash_bones else left @ local
     return smash.transpose(0, 2, 1).reshape(count, 16)
 
 
@@ -1956,20 +2189,21 @@ def _collect_smash_bones(depsgraph, context):
 
 
 def _collect_extra_bones(context):
+    import numpy as np
     if not _extra_ok:
-        return [], []
+        return [], np.empty(0, dtype=np.float32)
     try:
-        from .smash_vp_extra import extra_bone_name, extra_gpu_matrix, iter_extra_armatures
+        from .smash_vp_extra import extra_bone_name, iter_extra_armatures
     except Exception:
-        return [], []
+        return [], np.empty(0, dtype=np.float32)
     names = []
-    matrices = []
+    chunks = []
     scene = getattr(context, "scene", None)
     if scene is None:
-        return names, matrices
+        return names, np.empty(0, dtype=np.float32)
     for arma in iter_extra_armatures(scene, _skip_extra_armature):
         pose = getattr(arma, "pose", None)
-        if pose is None:
+        if pose is None or not len(pose.bones):
             continue
         world = arma.matrix_world
         arm_name = arma.name
@@ -1979,29 +2213,22 @@ def _collect_extra_bones(context):
             arm_ptr = 0
         file_extra = arm_ptr in _extra_smash_arms
         blender_smash = arm_ptr in _extra_blender_smash
+        indices, selected = _smash_bone_selection(pose)
+        if not indices:
+            continue
         if file_extra:
-            indices, selected = _smash_bone_selection(pose)
             transformed = smash_bone_matrices(
                 pose, world, _loaded_rest_bones(_folder_from_armature(arma)),
             )
-            names.extend(extra_bone_name(arm_name, name) for name in selected)
-            matrices.extend(transformed[indices].ravel())
-            continue
-        for pbone in pose.bones:
-            if pbone.name.startswith(_EXTRA_BONE_PREFIX) or pbone.name.startswith("SUB_"):
-                continue
-            if _skip_smash_bone(pbone.name):
-                continue
-            bone = pbone.bone
-            if bone is not None and not bool(getattr(bone, "use_deform", True)):
-                continue
-            smash = extra_gpu_matrix(
-                world @ pbone.matrix,
-                smash_bones=file_extra or blender_smash,
+        else:
+            transformed = _extra_bone_matrices(
+                pose, world, smash_bones=blender_smash,
             )
-            names.append(extra_bone_name(arm_name, pbone.name))
-            matrices.extend(_mat4_col_major(smash))
-    return names, matrices
+        names.extend(extra_bone_name(arm_name, name) for name in selected)
+        chunks.append(transformed[indices].ravel())
+    if not chunks:
+        return names, np.empty(0, dtype=np.float32)
+    return names, np.concatenate(chunks)
 
 
 def _pose_fingerprint(depsgraph, context):
@@ -2061,7 +2288,7 @@ def _set_camera(preview, rv3d, region, width, height, scale, space=None):
 
 
 def _set_bones(preview, depsgraph, context):
-    global _name_keep, _name_arr_keep, _bone_name_tuple, _last_bone_upload
+    global _name_keep, _name_arr_keep, _bone_name_tuple, _last_bone_upload, _bone_order_uploaded
     import numpy as np
     names, matrices = _collect_smash_bones(depsgraph, context)
     extra_names, extra_matrices = _collect_extra_bones(context)
@@ -2083,6 +2310,21 @@ def _set_bones(preview, depsgraph, context):
     if upload_key == _last_bone_upload:
         return 0
     mat_arr = matrices.ctypes.data_as(POINTER(c_float))
+    set_order = getattr(_lib, "ssbh_preview_set_bone_order", None)
+    set_fast = getattr(_lib, "ssbh_preview_set_world_transforms_fast", None)
+    if set_order is not None and set_fast is not None:
+        order_key = (preview, key)
+        if _bone_order_uploaded != order_key:
+            if set_order(preview, name_arr, len(names)) == 0:
+                _bone_order_uploaded = order_key
+            else:
+                _bone_order_uploaded = None
+        if _bone_order_uploaded == order_key:
+            if set_fast(preview, mat_arr, len(names)) == 0:
+                _last_bone_upload = upload_key
+                return 0
+            # Native models changed since the order was sent; resend it next upload.
+            _bone_order_uploaded = None
     result = _lib.ssbh_preview_set_world_transforms(
         preview,
         name_arr,
@@ -2264,15 +2506,9 @@ def _mesh_hidden_now(obj, view_layer, space=None):
         pass
     if bool(getattr(obj, "hide_viewport", False)):
         return True
-    try:
-        if view_layer is not None:
-            if not obj.visible_get(view_layer=view_layer):
-                return True
-        elif not obj.visible_get():
-            return True
-    except Exception:
-        pass
-    if space is not None:
+    if not _visible_in_view_layer_safe(obj, view_layer):
+        return True
+    if space is not None and not _space_mesh_hidden_by_fast_play(obj, space):
         try:
             if not obj.visible_in_viewport_get(space):
                 return True
@@ -2335,7 +2571,33 @@ def _iter_folder_smash_armatures(scene):
     Same-folder copies are skipped as extras (one GPU model), but their Blender
     mesh hide state still drives shared numshb visibility ids.
     """
+    global _folder_arms_cache
+    primary = _primary_smash_armature(scene)
+    folder = _loaded_folder or _model_folder(scene)
+    objects = getattr(scene, "objects", None) if scene is not None else None
+    count = len(objects) if objects is not None else 0
+    cache_key = (
+        _id_key(scene),
+        _scene_edit_serial,
+        count,
+        folder,
+        _id_key(primary) if primary is not None else 0,
+        tuple(_extra_gpu_order),
+    )
+    cached = _folder_arms_cache
+    if cached is not None and cached[0] == cache_key:
+        valid = True
+        for arm in cached[1]:
+            try:
+                _ = arm.name
+            except Exception:
+                valid = False
+                break
+        if valid:
+            yield from cached[1]
+            return
     seen = set()
+    result = []
 
     def _take(arm):
         if arm is None or getattr(arm, "type", "") != "ARMATURE":
@@ -2349,12 +2611,9 @@ def _iter_folder_smash_armatures(scene):
         seen.add(key)
         return arm
 
-    primary = _primary_smash_armature(scene)
     arm = _take(primary)
     if arm is not None:
-        yield arm
-    folder = _loaded_folder or _model_folder(scene)
-    objects = getattr(scene, "objects", None) if scene is not None else None
+        result.append(arm)
     if objects and _folder_has_numshb(folder):
         for obj in objects:
             if getattr(obj, "type", "") != "ARMATURE" or not _is_smash_armature(obj):
@@ -2363,34 +2622,201 @@ def _iter_folder_smash_armatures(scene):
             if arm_folder and _folders_match(arm_folder, folder):
                 arm = _take(obj)
                 if arm is not None:
-                    yield arm
+                    result.append(arm)
     try:
         from .smash_vp_extra import iter_extra_armatures
         for obj in iter_extra_armatures(scene, _skip_extra_armature):
             arm = _take(obj)
             if arm is not None:
-                yield arm
+                result.append(arm)
     except Exception:
         pass
+    _folder_arms_cache = (cache_key, tuple(result))
+    yield from result
 
 
 def visibility_key(context, space):
     """Everything mesh visibility depends on during playback, or None if unreadable."""
+    if _frame_memo is not None:
+        memo_key = ("visibility_key", id(context), id(space))
+        if memo_key in _frame_memo:
+            return _frame_memo[memo_key]
+    key = _visibility_key_now(context, space)
+    if _frame_memo is not None:
+        _frame_memo[("visibility_key", id(context), id(space))] = key
+    return key
+
+
+def _visibility_key_now(context, space):
     import numpy as np
     scene = getattr(context, "scene", None)
     view_layer = getattr(context, "view_layer", None)
     try:
         objects = scene.objects
-        hidden = np.empty(len(objects), dtype=bool)
+        count = len(objects)
+        hidden = np.empty(count, dtype=bool)
         objects.foreach_get("hide_viewport", hidden)
         local = getattr(space, "local_view", None) is not None if space is not None else False
+        scene_id = _id_key(scene)
+        vl_id = _id_key(view_layer)
+        # Outliner eye (hide_get) cannot be animated; during playback it only changes on depsgraph edits.
+        if _animation_playing(context):
+            hg_key = (_scene_edit_serial, count, scene_id, vl_id)
+            hide_get_state = _vis_hide_get_cache.get(hg_key)
+            if hide_get_state is None:
+                hide_get_state = tuple(obj.hide_get(view_layer=view_layer) for obj in objects)
+                _vis_hide_get_cache.clear()
+                _vis_hide_get_cache[hg_key] = hide_get_state
+        else:
+            hide_get_state = tuple(obj.hide_get(view_layer=view_layer) for obj in objects)
+        if _frame_memo is not None:
+            _frame_memo["vis_hidden_arr"] = (scene_id, count, hidden, hide_get_state)
         return (
-            _scene_edit_serial, _id_key(scene), _id_key(view_layer), _id_key(space), local,
+            _scene_edit_serial, scene_id, vl_id, _id_key(space), local,
             _loaded_folder, len(_extra_mesh_map), tuple(_extra_gpu_order), hidden.tobytes(),
-            tuple(obj.hide_get(view_layer=view_layer) for obj in objects),
+            hide_get_state,
         )
     except Exception:
         return None
+
+
+def _visible_collection_object_ptrs(view_layer):
+    """Object pointers belonging to at least one visible LayerCollection."""
+    if view_layer is None:
+        return None
+    root = getattr(view_layer, "layer_collection", None)
+    if root is None:
+        return None
+    visible = set()
+    stack = [root]
+    while stack:
+        lc = stack.pop()
+        try:
+            if lc.exclude or lc.hide_viewport:
+                continue
+            col = lc.collection
+            if col is None or col.hide_viewport:
+                continue
+        except Exception:
+            continue
+        for obj in col.objects:
+            visible.add(_id_key(obj))
+        stack.extend(lc.children)
+    return visible
+
+
+def _build_playback_vis_plan(context, space, hide_get_state):
+    """Map each GPU (name, subindex) to the scene.objects indices that keep it visible."""
+    scene = getattr(context, "scene", None)
+    view_layer = getattr(context, "view_layer", None)
+    if scene is None:
+        return None
+    objects = getattr(scene, "objects", None)
+    if not objects or len(objects) != len(hide_get_state):
+        return None
+    col_visible = _visible_collection_object_ptrs(view_layer)
+    if col_visible is None:
+        return None
+    ptr_to_idx = {_id_key(obj): idx for idx, obj in enumerate(objects)}
+    seen = {}
+
+    def add_idx(key_name, sub, idx):
+        if not key_name:
+            return
+        key = (key_name, int(sub))
+        bucket = seen.get(key)
+        if bucket is None:
+            seen[key] = [idx] if idx is not None else []
+        elif idx is not None:
+            bucket.append(idx)
+
+    def add_obj(obj, arm):
+        raw = obj.name or ""
+        if raw.startswith("SUB_WGT_"):
+            return
+        ptr = _id_key(obj)
+        idx = ptr_to_idx.get(ptr)
+        static_hidden = (
+            idx is None
+            or hide_get_state[idx]
+            or ptr not in col_visible
+            or _mesh_live_preview(obj, arm)
+        )
+        live_idx = None if static_hidden else idx
+        extra = _extra_mesh_map.get(ptr)
+        if extra is not None:
+            add_idx(extra[0], extra[1], live_idx)
+            return
+        if not _is_smash_mesh(obj) and arm is None:
+            return
+        for key_name, sub in _smash_mesh_keys(obj):
+            add_idx(key_name, sub, live_idx)
+
+    for arm in _iter_folder_smash_armatures(scene):
+        for obj in _iter_armature_meshes(arm):
+            add_obj(obj, arm)
+    if seen and _loaded_folder:
+        for key in _folder_mesh_keys(_loaded_folder):
+            seen.setdefault(key, [])
+    if _extra_mesh_map:
+        for obj in objects:
+            if getattr(obj, "type", "") != "MESH":
+                continue
+            ptr = _id_key(obj)
+            if ptr not in _extra_mesh_map:
+                continue
+            arm = getattr(obj, "parent", None)
+            if arm is None or getattr(arm, "type", "") != "ARMATURE":
+                try:
+                    arm = obj.find_armature()
+                except Exception:
+                    arm = None
+            add_obj(obj, arm)
+    names = tuple(key[0] for key in seen)
+    subindices = tuple(key[1] for key in seen)
+    entries = tuple(tuple(idxs) for idxs in seen.values())
+    return names, subindices, entries
+
+
+def _collect_mesh_visibility_fast(context, space):
+    """Evaluate playback visibility from the bulk hide_viewport array without per-mesh RNA calls."""
+    if not _timer_running or _frame_memo is None or _has_live_edit_preview(context):
+        return None
+    if space is not None:
+        if getattr(space, "local_view", None) is not None:
+            return None
+        if not bool(getattr(space, "show_object_viewport_mesh", True)) and _id_key(space) not in _fast_play_saved_mesh_vis:
+            return None
+    memo_arr = _frame_memo.get("vis_hidden_arr")
+    if memo_arr is None:
+        return None
+    scene = getattr(context, "scene", None)
+    view_layer = getattr(context, "view_layer", None)
+    if scene is None:
+        return None
+    scene_id, count, hidden, hide_get_state = memo_arr
+    if scene_id != _id_key(scene):
+        return None
+    plan_key = (
+        _scene_edit_serial,
+        scene_id,
+        _id_key(view_layer),
+        _id_key(space),
+        _loaded_folder,
+        len(_extra_mesh_map),
+        tuple(_extra_gpu_order),
+        hide_get_state,
+    )
+    plan = _vis_plan_cache.get(plan_key)
+    if plan is None:
+        plan = _build_playback_vis_plan(context, space, hide_get_state)
+        if plan is None:
+            return None
+        _vis_plan_cache.clear()
+        _vis_plan_cache[plan_key] = plan
+    names, subindices, entries = plan
+    visibles = [1 if any(not hidden[i] for i in idxs) else 0 for idxs in entries]
+    return names, subindices, visibles
 
 
 def _collect_mesh_visibility(context, space=None):
@@ -2398,7 +2824,11 @@ def _collect_mesh_visibility(context, space=None):
     cached = _vis_cache.get("mesh")
     if key is not None and cached is not None and cached[0] == key:
         return cached[1]
-    result = _collect_mesh_visibility_now(context, space)
+    result = None
+    if key is not None and _animation_playing(context):
+        result = _collect_mesh_visibility_fast(context, space)
+    if result is None:
+        result = _collect_mesh_visibility_now(context, space)
     _vis_cache["mesh"] = (key, result)
     return result
 
@@ -2484,15 +2914,23 @@ def _collect_mesh_visibility_now(context, space=None):
 
 
 def _set_mesh_visibility_data(preview, names, subindices, visibles):
-    global _vis_name_keep
-    encoded = [n.encode("utf-8") for n in names]
-    _vis_name_keep = encoded
-    if not encoded:
+    global _vis_name_keep, _vis_ctypes_cache
+    if not names:
+        _vis_name_keep = []
         return _lib.ssbh_preview_set_mesh_visibility(
             preview, None, None, None, 0
         )
-    name_arr = (c_char_p * len(encoded))(*encoded)
-    sub_arr = (c_uint * len(subindices))(*subindices)
+    names_key = names if isinstance(names, tuple) else tuple(names)
+    subs_key = subindices if isinstance(subindices, tuple) else tuple(subindices)
+    cached = _vis_ctypes_cache
+    if cached is not None and cached[0] == names_key and cached[1] == subs_key:
+        encoded, name_arr, sub_arr = cached[2], cached[3], cached[4]
+    else:
+        encoded = [n.encode("utf-8") for n in names_key]
+        name_arr = (c_char_p * len(encoded))(*encoded)
+        sub_arr = (c_uint * len(subs_key))(*subs_key)
+        _vis_ctypes_cache = (names_key, subs_key, encoded, name_arr, sub_arr)
+    _vis_name_keep = encoded
     vis_arr = (c_ubyte * len(visibles))(*visibles)
     return _lib.ssbh_preview_set_mesh_visibility(
         preview,
@@ -2516,10 +2954,14 @@ def _sync_mesh_transforms(preview, context, depsgraph):
         return False
     rest_space = getattr(_lib, "ssbh_preview_rest_mesh_transforms", None) is not None
     primary = _primary_smash_armature(context.scene)
-    fingerprint = object_matrix_fingerprint(context.scene, (preview, _id_key(primary), tuple(_extra_gpu_order)))
+    model_indices = {ptr: i for i, ptr in enumerate(_extra_gpu_order, start=1 if _loaded_folder else 0)}
+    fingerprint = object_matrix_fingerprint(
+        context.scene,
+        (preview, _id_key(primary), tuple(_extra_gpu_order)),
+        tracked_filter=(primary, model_indices),
+    )
     if fingerprint is not None and fingerprint == _last_mesh_transform_fp:
         return False
-    model_indices = {ptr: i for i, ptr in enumerate(_extra_gpu_order, start=1 if _loaded_folder else 0)}
     previous = _last_mesh_transform_state or {}
     current = {}
     entries = []
@@ -2562,17 +3004,72 @@ def _sync_mesh_transforms(preview, context, depsgraph):
     return bool(entries)
 
 
-def object_matrix_fingerprint(scene, extra):
-    """Every object's world matrix in one bulk read; None if unavailable.
+def _tracked_mesh_transform_indices(scene, primary, model_indices, pointers):
+    """Indices in scene.objects of GPU-tracked meshes and their armatures."""
+    cache_key = (_id_key(scene), pointers, _id_key(primary), tuple(_extra_gpu_order))
+    cached = _mesh_track_cache.get(cache_key)
+    if cached is not None:
+        return cached
+    arm_ptrs = set(model_indices.keys())
+    if primary is not None:
+        arm_ptrs.add(_id_key(primary))
+    tracked = []
+    for idx, obj in enumerate(scene.objects):
+        obj_type = getattr(obj, "type", "")
+        if obj_type == "ARMATURE":
+            if _id_key(obj) in arm_ptrs:
+                tracked.append(idx)
+        elif obj_type == "MESH":
+            arm = _mesh_armature(obj)
+            if arm is not None and (arm is primary or _id_key(arm) in model_indices):
+                tracked.append(idx)
+    if len(_mesh_track_cache) > 8:
+        _mesh_track_cache.clear()
+    _mesh_track_cache[cache_key] = tracked
+    return tracked
 
-    Mesh offsets only change when some object moves, so an unchanged
-    fingerprint skips rebuilding ~200 mesh matrices every frame.
+
+def object_matrix_fingerprint(scene, extra, tracked_filter=None):
+    """Every tracked object's world matrix in one bulk read; None if unavailable.
+
+    Mesh offsets only change when a tracked mesh or armature moves, so ignoring
+    unrelated objects (animated cameras, lights, widgets) avoids rebuilding
+    ~200 mesh matrices every frame.
     """
     import numpy as np
     try:
         objects = scene.objects
-        raw = np.empty(len(objects) * 16, dtype=np.float32)
+        count = len(objects)
+        raw = np.empty(count * 16, dtype=np.float32)
         objects.foreach_get("matrix_world", raw)
+        if tracked_filter is not None and count:
+            primary, model_indices = tracked_filter
+            if _timer_running and _animation_playing(bpy.context):
+                pb_key = (
+                    _id_key(scene),
+                    _scene_edit_serial,
+                    count,
+                    objects[0].as_pointer(),
+                    objects[-1].as_pointer(),
+                    _id_key(primary),
+                    tuple(_extra_gpu_order),
+                )
+                cached = _mesh_track_playback_cache.get(pb_key)
+                if cached is None:
+                    pointers = tuple(obj.as_pointer() for obj in objects)
+                    tracked = _tracked_mesh_transform_indices(scene, primary, model_indices, pointers)
+                    _mesh_track_playback_cache.clear()
+                    _mesh_track_playback_cache[pb_key] = (pointers, tracked)
+                else:
+                    pointers, tracked = cached
+            else:
+                pointers = tuple(obj.as_pointer() for obj in objects)
+                tracked = _tracked_mesh_transform_indices(scene, primary, model_indices, pointers)
+            if tracked:
+                raw_bytes = raw.reshape(count, 16)[tracked].tobytes()
+            else:
+                raw_bytes = b""
+            return extra, pointers, raw_bytes
         pointers = tuple(obj.as_pointer() for obj in objects)
     except Exception:
         return None
@@ -2633,11 +3130,11 @@ def _collect_material_params(context, depsgraph=None):
     if scene is None:
         return []
     try:
-        from ..rig.facial.eye_rig import EYE_CTRL_BONE, EYE_TRACKS, compute_cv31
+        from ..rig.facial.eye_rig import EYE_TRACKS, compute_eyes_cv31, has_eye_look_controls
     except Exception:
-        EYE_CTRL_BONE = ""
         EYE_TRACKS = ()
-        compute_cv31 = None
+        compute_eyes_cv31 = None
+        has_eye_look_controls = None
     ssp = getattr(scene, "sub_scene_properties", None)
     live = bool(ssp is not None and getattr(ssp, "eye_look_live_preview", False))
     by_param = {}
@@ -2648,14 +3145,18 @@ def _collect_material_params(context, depsgraph=None):
         sap = getattr(data, "sub_anim_properties", None) if data else None
         if sap is None:
             continue
-        live_vals = None
-        pose = getattr(eval_obj, "pose", None) or getattr(obj, "pose", None)
-        pbone = pose.bones.get(EYE_CTRL_BONE) if (live and pose and EYE_CTRL_BONE) else None
-        if pbone is not None and compute_cv31 is not None and ssp is not None:
+        live_eyes = None
+        if (
+            live
+            and compute_eyes_cv31 is not None
+            and has_eye_look_controls is not None
+            and ssp is not None
+            and has_eye_look_controls(eval_obj)
+        ):
             try:
-                live_vals = compute_cv31(eval_obj, pbone, ssp)
+                live_eyes = compute_eyes_cv31(eval_obj, ssp)
             except Exception:
-                live_vals = None
+                live_eyes = None
         for track in getattr(sap, "mat_tracks", []) or []:
             label = track.name or ""
             if not label:
@@ -2670,12 +3171,11 @@ def _collect_material_params(context, depsgraph=None):
                     cv = prop.custom_vector
                     xyzw = (float(cv[0]), float(cv[1]), float(cv[2]), float(cv[3]))
                     if (
-                        live_vals is not None
+                        live_eyes is not None
                         and name == "CustomVector31"
                         and label in EYE_TRACKS
                     ):
-                        left_u, right_u, v, scale = live_vals
-                        u = left_u if label == "EyeL" else right_u
+                        u, v, scale = live_eyes[label]
                         sx, sy = xyzw[0], xyzw[1]
                         if scale is not None:
                             sx = sy = float(scale)
@@ -2737,6 +3237,44 @@ def _material_anim_path(context, arm=None):
         folder = (getattr(ssp, "animation_import_folder_path", "") or "").strip()
     if arm is None:
         arm = _primary_smash_armature(scene)
+
+    def _action_stamp(owner):
+        if owner is None:
+            return None
+        ad = getattr(owner, "animation_data", None)
+        action = getattr(ad, "action", None) if ad is not None else None
+        if action is None:
+            return None
+        getter = getattr(action, "get", None)
+        stored = getter("sub_anim_source_path", "") if getter is not None else ""
+        return (_id_key(action), action.name or "", stored)
+
+    idx = int(getattr(ssp, "animation_import_files_index", -1) or -1) if ssp is not None else -1
+    files = getattr(ssp, "animation_import_files", None) if ssp is not None else None
+    selected_file = ""
+    if files is not None and 0 <= idx < len(files):
+        selected_file = getattr(files[idx], "name", "") or ""
+    model_folder = (_folder_from_armature(arm) if arm is not None else "") or _loaded_folder
+    cache_key = (
+        _id_key(arm) if arm is not None else 0,
+        _action_stamp(arm),
+        _action_stamp(getattr(arm, "data", None) if arm is not None else None),
+        folder,
+        idx,
+        selected_file,
+        model_folder,
+    )
+    cached = _mat_anim_path_cache.get(cache_key)
+    if cached is not None:
+        return cached
+    resolved = _material_anim_path_uncached(arm, folder, selected_file, model_folder)
+    if len(_mat_anim_path_cache) > 16:
+        _mat_anim_path_cache.clear()
+    _mat_anim_path_cache[cache_key] = resolved
+    return resolved
+
+
+def _material_anim_path_uncached(arm, folder, selected_file, model_folder):
     action_names = []
     for obj in (arm, getattr(arm, "data", None) if arm is not None else None):
         if obj is None:
@@ -2750,29 +3288,24 @@ def _material_anim_path(context, arm=None):
         if stored and os.path.isfile(stored):
             return stored
         action_names.extend(_nuanmb_name_candidates(action.name or ""))
-    list_names = []
-    if ssp is not None:
-        idx = int(getattr(ssp, "animation_import_files_index", -1) or -1)
-        files = getattr(ssp, "animation_import_files", None)
-        if files is not None and 0 <= idx < len(files):
-            list_names.extend(_nuanmb_name_candidates(getattr(files[idx], "name", "") or ""))
+    list_names = _nuanmb_name_candidates(selected_file) if selected_file else []
     # Playing action first; importer highlight last.
     names = action_names + [n for n in list_names if n not in action_names]
+    if not names:
+        return ""
     folders = []
     if folder:
         folders.append(folder)
-    if arm is not None:
-        model = _folder_from_armature(arm) or _loaded_folder
-        if model:
-            # model/body/c80 -> motion/body/c80
-            guess = model.replace(os.sep + "model" + os.sep, os.sep + "motion" + os.sep)
-            if guess != model:
-                folders.append(guess)
-            parent = os.path.dirname(model.rstrip("\\/"))
-            body = os.path.join(os.path.dirname(parent), "motion", "body")
-            if os.path.isdir(body):
-                for name in os.listdir(body):
-                    folders.append(os.path.join(body, name))
+    if model_folder:
+        # model/body/c80 -> motion/body/c80
+        guess = model_folder.replace(os.sep + "model" + os.sep, os.sep + "motion" + os.sep)
+        if guess != model_folder:
+            folders.append(guess)
+        parent = os.path.dirname(model_folder.rstrip("\\/"))
+        body = os.path.join(os.path.dirname(parent), "motion", "body")
+        if os.path.isdir(body):
+            for name in os.listdir(body):
+                folders.append(os.path.join(body, name))
     seen = set()
     for fold in folders:
         fold = os.path.normpath(fold)
@@ -2787,12 +3320,13 @@ def _material_anim_path(context, arm=None):
     return ""
 
 
-def _apply_material_anim_file(preview, context, frame):
+def _apply_material_anim_file(preview, context, frame, path=None):
     """Drive GPU materials from the .nuanmb like SSBH Editor (not only Blender SAP)."""
     apply = getattr(_lib, "ssbh_preview_apply_material_anim", None) if _lib else None
     if apply is None:
         return False
-    path = _material_anim_path(context)
+    if path is None:
+        path = _material_anim_path(context)
     if not path:
         return False
     # Anim tracks are authored from frame 0; Blender keys sit on scene.frame_start+.
@@ -2887,13 +3421,44 @@ def _apply_engine(scene):
         return False
     key = _id_key(scene)
     current = scene.render.engine
-    if key not in _saved_engines and current != ENGINE_ID:
+    if current == ENGINE_ID:
+        return True
+    if key not in _saved_engines:
         _saved_engines[key] = current
     try:
         scene.render.engine = ENGINE_ID
         return scene.render.engine == ENGINE_ID
     except Exception:
         return False
+
+
+def _tag_ui_redraw():
+    wm = getattr(bpy.context, "window_manager", None)
+    if wm is None:
+        return
+    for window in wm.windows:
+        screen = getattr(window, "screen", None)
+        if screen is None:
+            continue
+        for area in screen.areas:
+            if area.type not in {"VIEW_3D", "PROPERTIES"}:
+                continue
+            for region in area.regions:
+                if region.type in {"UI", "WINDOW"}:
+                    try:
+                        region.tag_redraw()
+                    except Exception:
+                        pass
+
+
+def _disable_smash_viewport(scene, restore_engine=True):
+    _stop_timer()
+    if restore_engine and scene is not None and scene.render.engine == ENGINE_ID:
+        _restore_engine(scene)
+    _restore_armature_mod_viewport()
+    _set_smash_bones_in_front(False)
+    _set_viewport_meshes_visible(True)
+    shutdown_preview()
 
 
 def _sync_checkbox(scene):
@@ -2903,8 +3468,8 @@ def _sync_checkbox(scene):
     ssp = getattr(scene, "sub_scene_properties", None)
     if ssp is None:
         return
-    # Prefer the checkbox as source of truth. If the engine was left on Smash
-    # while the checkbox is off, restore EEVEE/Cycles instead of flipping the UI.
+    # Used on file load/startup: if a leftover SMASH_VIEWPORT engine was saved
+    # while the checkbox is off, restore EEVEE/Cycles instead of auto-enabling.
     want = bool(getattr(ssp, "smash_viewport", False))
     is_smash = _engine_is_smash(scene)
     if want == is_smash:
@@ -2916,21 +3481,51 @@ def _sync_checkbox(scene):
 
 
 def _on_engine_changed():
-    scene = getattr(bpy.context, "scene", None)
-    _sync_checkbox(scene)
-    if _engine_is_smash(scene):
-        _set_viewport_meshes_visible(True)
-        _set_smash_bones_in_front(True)
-        _use_rendered_shading()
-        _remove_draw_handler()
-        _ensure_timer()
-        _sync_armature_mod_viewport()
-        _tag_preview_redraw()
+    global _ignore_update, _last_error
+    if _ignore_update:
+        return
+    scene = getattr(bpy.context, "scene", None) or _first_scene()
+    if scene is None:
+        return
+    ssp = getattr(scene, "sub_scene_properties", None)
+    is_smash = _engine_is_smash(scene)
+    was_enabled = bool(getattr(ssp, "smash_viewport", False)) if ssp is not None else False
+    if is_smash:
+        if ssp is not None and not was_enabled:
+            _ignore_update = True
+            try:
+                ssp.smash_viewport = True
+            finally:
+                _ignore_update = False
+            if not native_plugin_path():
+                _last_error = (
+                    "Smash Viewport plugin not found. See native/README.md."
+                )
+            _enable_smash_viewport(scene)
+        else:
+            _set_viewport_meshes_visible(True)
+            _set_smash_bones_in_front(True)
+            _use_rendered_shading()
+            _remove_draw_handler()
+            _ensure_timer()
+            _sync_armature_mod_viewport()
+            _tag_preview_redraw()
+        _tag_ui_redraw()
     else:
-        _set_smash_bones_in_front(False)
-        _set_viewport_meshes_visible(True)
-        _stop_timer()
-        shutdown_preview()
+        try:
+            _saved_engines[_id_key(scene)] = scene.render.engine
+        except Exception:
+            pass
+        if ssp is not None and was_enabled:
+            _ignore_update = True
+            try:
+                ssp.smash_viewport = False
+            finally:
+                _ignore_update = False
+            _disable_smash_viewport(scene, restore_engine=False)
+            _tag_ui_redraw()
+        elif _timer_running or _preview is not None or _fast_play_active or _mod_show_saved or _saved_in_front:
+            _disable_smash_viewport(scene, restore_engine=False)
 
 
 def _subscribe_engine():
@@ -3140,6 +3735,7 @@ def _undo_old_mesh_filter():
 
 def _restore_armature_mod_viewport():
     global _mod_show_saved, _in_mod_sync
+    _fast_playback_restore(update_view_layer=False)
     _restore_gpu_mesh_draw()
     if not _mod_show_saved:
         return
@@ -3196,7 +3792,7 @@ def _sync_armature_mod_viewport(context=None):
     tracks, GPU duplicates) skip deform so playback stays cheap.
     """
     global _mod_show_saved, _in_mod_sync
-    if _in_mod_sync or _ignore_update:
+    if _in_mod_sync or _ignore_update or _fast_play_active:
         return
     context = context or bpy.context
     scene = getattr(context, "scene", None)
@@ -3682,27 +4278,37 @@ def _prepare_preview_now(context=None, depsgraph=None):
             _last_vis_state = vis_state
             needs_gpu = True
     if need_vis_mat:
+        global _last_mat_anim_state, _last_sap_state
         cv_batches = _collect_material_params(context, depsgraph)
         cv_state = tuple(
             (param, tuple((label, tuple(round(v, 5) for v in xyzw)) for label, xyzw in items))
             for param, items in cv_batches
         )
         anim_path = _material_anim_path(context)
-        mat_state = (anim_path, round(frame, 4), cv_state)
-        if mat_state != _last_cv31_state:
+        file_anim_state = (anim_path, round(frame, 4)) if anim_path else None
+        file_changed = file_anim_state != _last_mat_anim_state
+        sap_changed = cv_state != _last_sap_state
+        if file_changed or sap_changed or _last_cv31_state is None:
             # File anim matches SSBH Editor; SAP overlays keep Blender-evaluated
             # hair/eye CustomVectors after retarget bake relinks.
-            if anim_path:
-                _apply_material_anim_file(preview, context, frame)
-            if cv_batches:
+            if anim_path and file_changed:
+                _apply_material_anim_file(preview, context, frame, path=anim_path)
+            elif not anim_path and _last_mat_anim_state is not None:
+                apply_fn = getattr(_lib, "ssbh_preview_apply_material_anim", None)
+                if apply_fn is not None:
+                    apply_fn(preview, None, 0.0)
+                sap_changed = True
+            if cv_batches and (sap_changed or (anim_path and file_changed) or _last_cv31_state is None):
                 if _set_material_params(preview, cv_batches) != 0:
                     _last_error = _native_error() or "materials failed"
                     return None
-            elif not anim_path and _last_cv31_state is not None:
+            elif not cv_batches and not anim_path and _last_sap_state:
                 if _set_material_params(preview, []) != 0:
                     _last_error = _native_error() or "materials failed"
                     return None
-            _last_cv31_state = mat_state
+            _last_mat_anim_state = file_anim_state
+            _last_sap_state = cv_state
+            _last_cv31_state = (anim_path, round(frame, 4) if anim_path else 0.0, cv_state)
             needs_gpu = True
     _apply_viewport_look(preview, scene)
     if frame_changed:
@@ -3845,46 +4451,77 @@ def _preview_timer():
 @persistent
 def _on_scene_redraw(*args):
     global _scene_edit_serial
-    _scene_edit_serial += 1
     if _in_mod_sync or _ignore_update:
         return
-    if not _viewport_enabled():
+    from ..swing.live_physics import is_updating
+    if is_updating():
         return
-    # Inspect only Blender's already-prepared update list. A full scene walk on
-    # every depsgraph notification is much slower than SSBH Editor, while
-    # ignoring updates entirely leaves same-frame Action/constraint changes
-    # stale in the native renderer.
     depsgraph = next((arg for arg in reversed(args) if hasattr(arg, "updates")), None)
     if depsgraph is None:
+        _scene_edit_serial += 1
         return
-    pose_dirty = False
-    channels_dirty = False
     try:
         updates = depsgraph.updates
     except Exception:
+        _scene_edit_serial += 1
         return
+    in_pose_mode = getattr(bpy.context, "mode", "") == "POSE"
+    pose_only = in_pose_mode and bool(updates)
+    pose_dirty = False
+    vis_dirty = False
+    mat_dirty = False
+    eye_live = False
+    has_eye_controls = None
+    if in_pose_mode:
+        scene = getattr(bpy.context, "scene", None)
+        ssp = getattr(scene, "sub_scene_properties", None) if scene is not None else None
+        eye_live = bool(ssp is not None and getattr(ssp, "eye_look_live_preview", False))
+        if eye_live:
+            try:
+                from ..rig.facial import eye_rig
+                has_eye_controls = getattr(eye_rig, "has_eye_look_controls", None)
+                if has_eye_controls is None:
+                    ctrl_bone = getattr(eye_rig, "EYE_CTRL_BONE", "")
+                    if ctrl_bone:
+                        has_eye_controls = lambda arm, _b=ctrl_bone: bool(
+                            getattr(arm, "pose", None) and _b in arm.pose.bones
+                        )
+            except Exception:
+                has_eye_controls = None
     for update in updates:
         updated = getattr(update, "id", None)
         updated = getattr(updated, "original", updated)
         if updated is None:
             continue
         if isinstance(updated, bpy.types.Action):
+            pose_only = False
             pose_dirty = True
-            channels_dirty = True
+            vis_dirty = True
+            mat_dirty = True
             break
         if isinstance(updated, bpy.types.Armature):
+            pose_only = False
             pose_dirty = True
-            channels_dirty = True
+            vis_dirty = True
+            mat_dirty = True
             continue
         if isinstance(updated, bpy.types.Mesh):
-            channels_dirty = True
+            pose_only = False
+            vis_dirty = True
+            mat_dirty = True
             continue
         if isinstance(updated, bpy.types.Object):
             obj_type = getattr(updated, "type", "")
             if obj_type == "ARMATURE":
                 pose_dirty = True
-                channels_dirty = True
+                if not in_pose_mode or getattr(update, "is_updated_geometry", False):
+                    pose_only = False
+                    vis_dirty = True
+                    mat_dirty = True
+                elif eye_live and (has_eye_controls is None or has_eye_controls(updated)):
+                    mat_dirty = True
             elif obj_type == "MESH":
+                pose_only = False
                 if getattr(update, "is_updated_transform", False):
                     pose_dirty = True
                 else:
@@ -3898,30 +4535,469 @@ def _on_scene_redraw(*args):
                     # Vis drivers spam mesh updates every frame. Playback already
                     # refreshes vis on frame change; only dirty when paused.
                     if not playing:
-                        channels_dirty = True
+                        vis_dirty = True
+                        mat_dirty = True
+            else:
+                pose_only = False
             continue
-    if not pose_dirty and not channels_dirty:
+        pose_only = False
+    if not pose_only:
+        _scene_edit_serial += 1
+        globals()["_presubmit_prepared"] = None
+    if not _viewport_enabled():
+        if _fast_play_active:
+            _fast_playback_restore(update_view_layer=False)
         return
-    global _last_pose_fp, _last_vis_state, _last_cv31_state
+    if _fast_play_active and not pose_only:
+        _fast_playback_engage(bpy.context)
+    if not pose_dirty and not vis_dirty and not mat_dirty:
+        return
+    global _last_pose_fp, _last_vis_state, _last_cv31_state, _last_mat_anim_state, _last_sap_state, _presubmit_prepared
+    _presubmit_prepared = None
     if pose_dirty:
         _last_pose_fp = None
-    if channels_dirty:
+    if vis_dirty:
         _last_vis_state = None
+    if mat_dirty:
         _last_cv31_state = None
+        _last_mat_anim_state = None
+        _last_sap_state = None
     # Do NOT tag_redraw here. Mesh-modifier sync writes from view_draw already
     # fire depsgraph updates; tagging Rendered views turns that into an endless
     # sample-restart / flicker loop. Frame change and Blender's own redraws
     # are enough to refresh the Smash present.
 
 
+def _fast_playback_enabled(scene=None):
+    scene = scene or _first_scene()
+    ssp = getattr(scene, "sub_scene_properties", None) if scene is not None else None
+    return ssp is not None and bool(getattr(ssp, "smash_vp_fast_playback", True))
+
+
+def _all_views_pure_smash_rendered():
+    """True only when every open 3D View is in Rendered shading without wireframe overlay."""
+    wm = getattr(bpy.context, "window_manager", None)
+    if wm is None:
+        return False
+    found_view = False
+    for window in wm.windows:
+        screen = getattr(window, "screen", None)
+        if screen is None:
+            continue
+        for area in screen.areas:
+            if area.type != "VIEW_3D":
+                continue
+            space = area.spaces.active
+            if space is None or getattr(space, "type", "") != "VIEW_3D":
+                continue
+            shading = getattr(space, "shading", None)
+            if shading is None or getattr(shading, "type", "") != "RENDERED":
+                return False
+            overlay = getattr(space, "overlay", None)
+            if overlay is not None and bool(getattr(overlay, "show_wireframes", False)):
+                return False
+            found_view = True
+    return found_view
+
+
+def _mesh_referenced_by_constraints_or_modifiers(scene):
+    """Object pointers referenced as targets by constraints or non-Armature modifiers."""
+    refs = set()
+    objects = getattr(scene, "objects", None) if scene is not None else None
+    if not objects:
+        return refs
+
+    def _add(target):
+        if target is not None and getattr(target, "type", "") == "MESH":
+            refs.add(_id_key(target))
+
+    for obj in objects:
+        for con in getattr(obj, "constraints", ()) or ():
+            _add(getattr(con, "target", None))
+        pose = getattr(obj, "pose", None) if getattr(obj, "type", "") == "ARMATURE" else None
+        if pose is not None:
+            for pbone in pose.bones:
+                for con in getattr(pbone, "constraints", ()) or ():
+                    _add(getattr(con, "target", None))
+        for mod in getattr(obj, "modifiers", ()) or ():
+            if getattr(mod, "type", "") == "ARMATURE":
+                continue
+            for attr in ("target", "object", "auxiliary_target"):
+                _add(getattr(mod, attr, None))
+    return refs
+
+
+def _fast_playback_can_engage(context=None):
+    context = context or bpy.context
+    scene = getattr(context, "scene", None) or _first_scene()
+    if scene is None or not _viewport_enabled(scene) or not _fast_playback_enabled(scene):
+        return False
+    if not _gpu_covers_scene():
+        return False
+    if not _animation_playing(context):
+        return False
+    mode = getattr(context, "mode", "") or getattr(bpy.context, "mode", "")
+    if mode in {"EDIT_MESH", "EDIT_ARMATURE"}:
+        return False
+    return _all_views_pure_smash_rendered()
+
+
+def _fast_play_restore_mesh_vis():
+    if not _fast_play_saved_mesh_vis:
+        return
+    wm = getattr(bpy.context, "window_manager", None)
+    if wm is not None:
+        for window in wm.windows:
+            screen = getattr(window, "screen", None)
+            if screen is None:
+                continue
+            for area in screen.areas:
+                if area.type != "VIEW_3D":
+                    continue
+                space = area.spaces.active
+                if space is None or getattr(space, "type", "") != "VIEW_3D":
+                    continue
+                saved = _fast_play_saved_mesh_vis.pop(_id_key(space), None)
+                if saved is not None:
+                    try:
+                        if bool(space.show_object_viewport_mesh) != bool(saved):
+                            space.show_object_viewport_mesh = bool(saved)
+                    except Exception:
+                        pass
+    _fast_play_saved_mesh_vis.clear()
+
+
+def _fast_play_hide_mesh_vis():
+    wm = getattr(bpy.context, "window_manager", None)
+    if wm is None:
+        return
+    for window in wm.windows:
+        screen = getattr(window, "screen", None)
+        if screen is None:
+            continue
+        for area in screen.areas:
+            if area.type != "VIEW_3D":
+                continue
+            space = area.spaces.active
+            if space is None or getattr(space, "type", "") != "VIEW_3D":
+                continue
+            if getattr(space, "local_view", None) is not None:
+                continue
+            try:
+                if bool(space.show_object_viewport_mesh):
+                    _fast_play_saved_mesh_vis[_id_key(space)] = True
+                    space.show_object_viewport_mesh = False
+            except Exception:
+                pass
+
+
+# Fast Playback also records what it changed on the data itself, so undo steps,
+# autosaves, and crashes that capture the paused state can be put back later.
+_FP_MOD_MARK = "_smash_vp_fp_mods"
+_FP_DRIVER_MARK = "_smash_vp_fp_drivers"
+
+
+def _fp_driver_key(fcurve):
+    return f"{int(getattr(fcurve, 'array_index', 0))}:{getattr(fcurve, 'data_path', '')}"
+
+
+def _fp_marks(id_data, key):
+    try:
+        raw = id_data.get(key)
+    except Exception:
+        return []
+    return [item for item in str(raw).split("\n") if item] if raw else []
+
+
+def _fp_mark_add(id_data, key, value):
+    marks = _fp_marks(id_data, key)
+    if value in marks:
+        return
+    marks.append(value)
+    try:
+        id_data[key] = "\n".join(marks)
+    except Exception:
+        pass
+
+
+def _fp_mark_remove(id_data, key, value):
+    marks = _fp_marks(id_data, key)
+    if value not in marks:
+        return
+    marks.remove(value)
+    if not marks:
+        _fp_mark_clear(id_data, key)
+        return
+    try:
+        id_data[key] = "\n".join(marks)
+    except Exception:
+        pass
+
+
+def _fp_mark_clear(id_data, key):
+    try:
+        if key in id_data:
+            del id_data[key]
+    except Exception:
+        pass
+
+
+def _heal_fast_play_marks():
+    """Undo Fast Playback pauses that were captured by undo, autosave, or a saved file."""
+    global _in_mod_sync
+    healed = False
+    _in_mod_sync = True
+    try:
+        for obj in bpy.data.objects:
+            names = _fp_marks(obj, _FP_MOD_MARK)
+            if not names:
+                continue
+            for name in names:
+                mod = obj.modifiers.get(name)
+                if mod is not None and getattr(mod, "type", "") == "ARMATURE":
+                    try:
+                        if not bool(mod.show_viewport):
+                            mod.show_viewport = True
+                            healed = True
+                    except Exception:
+                        pass
+            _fp_mark_clear(obj, _FP_MOD_MARK)
+        for mat in bpy.data.materials:
+            tree = getattr(mat, "node_tree", None)
+            if tree is None:
+                continue
+            keys = _fp_marks(tree, _FP_DRIVER_MARK)
+            if not keys:
+                continue
+            ad = getattr(tree, "animation_data", None)
+            drivers = getattr(ad, "drivers", None) if ad is not None else None
+            for key in keys:
+                index, _sep, path = key.partition(":")
+                try:
+                    fcurve = drivers.find(path, index=int(index)) if drivers is not None else None
+                except Exception:
+                    fcurve = None
+                if fcurve is not None and bool(fcurve.mute):
+                    try:
+                        fcurve.mute = False
+                        healed = True
+                    except Exception:
+                        pass
+            _fp_mark_clear(tree, _FP_DRIVER_MARK)
+    finally:
+        _in_mod_sync = False
+    return healed
+
+
+def _fast_playback_engage(context=None):
+    """Pause duplicate Blender CPU skinning, unused EEVEE shader drivers, and unselected mesh overlay passes during playback."""
+    global _fast_play_active, _in_mod_sync
+    context = context or bpy.context
+    if not _fast_playback_can_engage(context):
+        if _fast_play_active:
+            _fast_playback_restore(context)
+        return False
+    if _fast_play_active:
+        # If a paused mesh got selected mid-playback, re-enable its CPU deform and mesh overlay so its outline matches.
+        re_enabled = False
+        kept = []
+        touched = []
+        any_sel_mesh = False
+        try:
+            selected = getattr(context, "selected_objects", None) or ()
+            any_sel_mesh = any(getattr(o, "type", "") == "MESH" for o in selected)
+        except Exception:
+            any_sel_mesh = False
+        _in_mod_sync = True
+        try:
+            for obj, mod, orig in _fast_play_saved_mods:
+                try:
+                    selected = bool(obj.select_get())
+                except Exception:
+                    selected = True
+                if selected:
+                    any_sel_mesh = True
+                    try:
+                        if bool(mod.show_viewport) != bool(orig):
+                            mod.show_viewport = bool(orig)
+                        touched.append(obj)
+                    except Exception:
+                        pass
+                    _fp_mark_remove(obj, _FP_MOD_MARK, getattr(mod, "name", ""))
+                    re_enabled = True
+                else:
+                    kept.append((obj, mod, orig))
+            if re_enabled:
+                _fast_play_saved_mods[:] = kept
+            if any_sel_mesh and _fast_play_saved_mesh_vis:
+                _fast_play_restore_mesh_vis()
+        finally:
+            _in_mod_sync = False
+        for obj in touched:
+            try:
+                obj.update_tag()
+            except Exception:
+                pass
+        return True
+    scene = getattr(context, "scene", None) or _first_scene()
+    objects = getattr(scene, "objects", None) if scene is not None else None
+    if not objects:
+        return False
+    view_layer = getattr(context, "view_layer", None)
+    active_obj = getattr(getattr(view_layer, "objects", None), "active", None)
+    referenced = _mesh_referenced_by_constraints_or_modifiers(scene)
+    smash_mats = set()
+    non_smash_mats = set()
+    any_selected_mesh = False
+    any_uncovered_visible_mesh = False
+    _in_mod_sync = True
+    try:
+        for obj in objects:
+            if getattr(obj, "type", "") != "MESH":
+                continue
+            try:
+                is_selected = bool(obj.select_get())
+            except Exception:
+                is_selected = True
+            if is_selected:
+                any_selected_mesh = True
+            arm = getattr(obj, "parent", None)
+            if arm is None or getattr(arm, "type", "") != "ARMATURE":
+                arm = _mesh_armature(obj)
+            covered = _gpu_covers_mesh(obj, arm)
+            data = getattr(obj, "data", None)
+            mats = getattr(data, "materials", None) if data is not None else None
+            if mats:
+                target_set = smash_mats if covered else non_smash_mats
+                for mat in mats:
+                    if mat is not None:
+                        target_set.add(mat)
+            if not covered:
+                if not _mesh_hidden(obj, view_layer, None):
+                    any_uncovered_visible_mesh = True
+                continue
+            if is_selected or obj is active_obj or _id_key(obj) in referenced:
+                continue
+            mods = getattr(obj, "modifiers", ()) or ()
+            if any(getattr(m, "type", "") != "ARMATURE" and bool(getattr(m, "show_viewport", False)) for m in mods):
+                continue
+            for mod in mods:
+                if getattr(mod, "type", "") != "ARMATURE":
+                    continue
+                if bool(getattr(mod, "show_viewport", False)):
+                    try:
+                        mod.show_viewport = False
+                        _fast_play_saved_mods.append((obj, mod, True))
+                        _fp_mark_add(obj, _FP_MOD_MARK, mod.name)
+                    except Exception:
+                        pass
+        for mat in smash_mats - non_smash_mats:
+            tree = getattr(mat, "node_tree", None)
+            ad = getattr(tree, "animation_data", None) if tree is not None else None
+            drivers = getattr(ad, "drivers", None) if ad is not None else None
+            if not drivers:
+                continue
+            for fcurve in drivers:
+                if not bool(getattr(fcurve, "mute", False)):
+                    try:
+                        fcurve.mute = True
+                        _fast_play_saved_drivers.append((tree, fcurve, False))
+                        _fp_mark_add(tree, _FP_DRIVER_MARK, _fp_driver_key(fcurve))
+                    except Exception:
+                        pass
+        if not any_selected_mesh and not any_uncovered_visible_mesh:
+            _fast_play_hide_mesh_vis()
+        _fast_play_active = True
+    finally:
+        _in_mod_sync = False
+    return True
+
+
+def _fast_playback_restore(context=None, update_view_layer=True):
+    """Restore any CPU armature modifiers, material drivers, and mesh overlays paused during playback."""
+    global _fast_play_active, _in_mod_sync
+    if (
+        not _fast_play_active
+        and not _fast_play_saved_mods
+        and not _fast_play_saved_drivers
+        and not _fast_play_saved_mesh_vis
+    ):
+        return False
+    touched = []
+    _in_mod_sync = True
+    try:
+        _fast_play_restore_mesh_vis()
+        for obj, mod, orig in reversed(_fast_play_saved_mods):
+            try:
+                if bool(mod.show_viewport) != bool(orig):
+                    mod.show_viewport = bool(orig)
+                touched.append(obj)
+            except Exception:
+                pass
+            _fp_mark_clear(obj, _FP_MOD_MARK)
+        for tree, fcurve, orig in reversed(_fast_play_saved_drivers):
+            try:
+                if bool(fcurve.mute) != bool(orig):
+                    fcurve.mute = bool(orig)
+            except Exception:
+                pass
+            _fp_mark_clear(tree, _FP_DRIVER_MARK)
+        _fast_play_saved_mods.clear()
+        _fast_play_saved_drivers.clear()
+        _fast_play_active = False
+    finally:
+        _in_mod_sync = False
+    if update_view_layer and touched:
+        for obj in touched:
+            try:
+                obj.update_tag()
+            except Exception:
+                pass
+        ctx = context or bpy.context
+        vl = getattr(ctx, "view_layer", None)
+        if vl is not None:
+            try:
+                vl.update()
+            except Exception:
+                pass
+    return True
+
+
+def update_smash_vp_fast_playback(self, context):
+    if _ignore_update:
+        return
+    if not bool(getattr(self, "smash_vp_fast_playback", True)):
+        _fast_playback_restore(context)
+    elif _viewport_enabled(getattr(context, "scene", None)):
+        _fast_playback_engage(context)
+
+
+@persistent
+def _on_playback_pre(*_args):
+    if _viewport_enabled():
+        _fast_playback_engage(bpy.context)
+
+
+@persistent
+def _on_playback_post(*_args):
+    _fast_playback_restore(bpy.context)
+
+
 @persistent
 def _on_frame_change(*args):
     global _last_error
     if not _viewport_enabled():
+        if _fast_play_active:
+            _fast_playback_restore(update_view_layer=False)
         return
-    from ..swing.live_physics import is_sampling
+    from ..swing.live_physics import is_sampling, sync_frame
     if is_sampling():
         return
+    if _fast_play_active or _animation_playing(bpy.context):
+        _fast_playback_engage(bpy.context)
+    scene = args[0] if args else getattr(bpy.context, "scene", None)
+    if scene is not None:
+        sync_frame(scene)
     depsgraph = next((arg for arg in reversed(args) if hasattr(arg, "updates")), None)
     try:
         presubmit_frame(bpy.context, depsgraph)
@@ -3940,18 +5016,27 @@ def _ensure_timer():
         bpy.app.handlers.depsgraph_update_post.append(_on_scene_redraw)
     if _on_frame_change not in bpy.app.handlers.frame_change_post:
         bpy.app.handlers.frame_change_post.append(_on_frame_change)
+    pb_pre = getattr(bpy.app.handlers, "animation_playback_pre", None)
+    if pb_pre is not None and _on_playback_pre not in pb_pre:
+        pb_pre.append(_on_playback_pre)
+    pb_post = getattr(bpy.app.handlers, "animation_playback_post", None)
+    if pb_post is not None and _on_playback_post not in pb_post:
+        pb_post.append(_on_playback_post)
     _timer_running = True
 
 
 def _stop_timer():
     global _timer_running
     _timer_running = False
+    _fast_playback_restore(update_view_layer=False)
     _vis_cache.clear()
     for coll in (
         bpy.app.handlers.depsgraph_update_post,
         bpy.app.handlers.frame_change_post,
+        getattr(bpy.app.handlers, "animation_playback_pre", ()),
+        getattr(bpy.app.handlers, "animation_playback_post", ()),
     ):
-        for fn in (_on_scene_redraw, _on_frame_change):
+        for fn in (_on_scene_redraw, _on_frame_change, _on_playback_pre, _on_playback_post):
             try:
                 coll.remove(fn)
             except Exception:
@@ -3968,7 +5053,8 @@ def _stop_timer():
 BLIT_VERTEX = """
 void main() {
     uv = texCoord;
-    gl_Position = vec4(pos, 0.0, 1.0);
+    vec2 p = mix(rect_ndc.xy, rect_ndc.zw, pos);
+    gl_Position = vec4(p, 0.0, 1.0);
 }
 """
 BLIT_FRAGMENT = """
@@ -3986,12 +5072,13 @@ void main() {
 
 
 def _blit_shader_get():
-    global _blit_shader
+    global _blit_shader, _blit_batch
     if _blit_shader is None:
         import gpu
         interface = gpu.types.GPUStageInterfaceInfo("sub_smash_blit_interface")
         interface.smooth("VEC2", "uv")
         info = gpu.types.GPUShaderCreateInfo()
+        info.push_constant("VEC4", "rect_ndc")
         info.sampler(0, "FLOAT_2D", "image")
         info.vertex_in(0, "VEC2", "pos")
         info.vertex_in(1, "VEC2", "texCoord")
@@ -4000,7 +5087,21 @@ def _blit_shader_get():
         info.vertex_source(BLIT_VERTEX)
         info.fragment_source(BLIT_FRAGMENT)
         _blit_shader = gpu.shader.create_from_info(info)
+        _blit_batch = None
     return _blit_shader
+
+
+def _blit_batch_get(shader):
+    global _blit_batch
+    if _blit_batch is None:
+        from gpu_extras.batch import batch_for_shader
+        # Unit quad mapped to rect_ndc in the vertex shader so redraws allocate no VBO.
+        # Row 0 of the readback is the top of the image.
+        _blit_batch = batch_for_shader(shader, "TRI_FAN", {
+            "pos": ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)),
+            "texCoord": ((0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)),
+        })
+    return _blit_batch
 
 
 def upload_readback(pixels, width, height):
@@ -4019,21 +5120,16 @@ def upload_readback(pixels, width, height):
 
 def draw_readback(texture, rect=None, size=None):
     """Draw readback pixels; `rect` is (x, y, w, h) top-down within a `size` (w, h) image."""
-    import gpu
-    from gpu_extras.batch import batch_for_shader
     shader = _blit_shader_get()
+    batch = _blit_batch_get(shader)
     left, right, top, bottom = -1.0, 1.0, 1.0, -1.0
     if rect is not None:
         x, y, w, h = rect
         full_w, full_h = size
-        left, right = x / full_w * 2 - 1, (x + w) / full_w * 2 - 1
-        top, bottom = 1 - y / full_h * 2, 1 - (y + h) / full_h * 2
-    # Row 0 of the readback is the top of the image.
-    batch = batch_for_shader(shader, "TRI_FAN", {
-        "pos": ((left, bottom), (right, bottom), (right, top), (left, top)),
-        "texCoord": ((0, 1), (1, 1), (1, 0), (0, 0)),
-    })
+        left, right = x / full_w * 2.0 - 1.0, (x + w) / full_w * 2.0 - 1.0
+        top, bottom = 1.0 - y / full_h * 2.0, 1.0 - (y + h) / full_h * 2.0
     shader.bind()
+    shader.uniform_float("rect_ndc", (left, bottom, right, top))
     shader.uniform_sampler("image", texture)
     batch.draw(shader)
 
@@ -4062,27 +5158,90 @@ def readback_mode():
             and (_gpu_failed or not gl_present_supported()))
 
 
+def _presubmit_stamp(context, cam_key=None):
+    scene = getattr(context, "scene", None)
+    if scene is None or _preview is None:
+        return None
+    found = _preview_view_from_context(context)
+    if found is None:
+        return None
+    _space, region, rv3d = found
+    if cam_key is None:
+        dest_w = max(int(region.width), 1)
+        dest_h = max(int(region.height), 1)
+        scale = 1.0
+        try:
+            scale = float(context.preferences.system.ui_scale)
+        except Exception:
+            pass
+        cam_key = _camera_key(rv3d, dest_w, dest_h, scale)
+    try:
+        frame = float(scene.frame_current_final)
+    except Exception:
+        frame = float(getattr(scene, "frame_current", 0))
+    try:
+        obj_count = len(scene.objects)
+    except Exception:
+        obj_count = 0
+    return (
+        _preview,
+        _id_key(scene),
+        _scene_edit_serial,
+        obj_count,
+        round(frame, 4),
+        _id_key(region),
+        cam_key,
+        _last_pose_fp is not None,
+        _last_vis_state is not None,
+        _last_cv31_state is not None,
+        _applied_light is not None,
+        _applied_cube is not None,
+        _applied_lut is not None,
+    )
+
+
 def presubmit_frame(context, depsgraph=None):
     """Start the Smash render as soon as a new frame is evaluated.
 
     The GPU then renders while Blender finishes the rest of the frame, and the
-    viewport draw only collects it. Changes after this point (camera, edits)
-    make the draw render again, so the image is never older than the draw.
+    viewport draw only collects/presents it. Changes after this point (camera,
+    edits) make the draw render again, so the image is never older than the draw.
     """
-    global _presubmitted, _last_error
-    if not readback_mode():
-        return False
+    global _presubmitted, _gpu_presubmitted, _last_error, _presubmit_prepared
+    _presubmit_prepared = None
+    is_readback = readback_mode()
+    submit_gpu = None
+    if not is_readback:
+        submit_gpu = getattr(_lib, "ssbh_preview_submit_gpu", None) if _lib is not None else None
+        if submit_gpu is None or _gpu_failed or not gl_present_supported():
+            return False
     prepared = _prepare_preview(context, depsgraph)
     if prepared is None:
         return False
-    preview, _width, _height, size_changed, _region, _rv3d, needs_gpu = prepared
-    if not (needs_gpu or size_changed or _blit_tex_key is None):
+    preview, width, height, size_changed, region, rv3d, needs_gpu = prepared
+    if is_readback:
+        if not (needs_gpu or size_changed or _blit_tex_key is None):
+            return False
+        if _lib.ssbh_preview_submit_readback(preview) != 0:
+            _last_error = _native_error() or "render failed"
+            _presubmitted = False
+            return False
+        _presubmitted = True
+        if not size_changed:
+            stamp = _presubmit_stamp(context, cam_key=_last_cam_key)
+            if stamp is not None:
+                _presubmit_prepared = (stamp, (preview, width, height, False, region, rv3d, False))
+        return True
+    if not (needs_gpu or size_changed):
         return False
-    if _lib.ssbh_preview_submit_readback(preview) != 0:
-        _last_error = _native_error() or "render failed"
-        _presubmitted = False
+    if submit_gpu(preview) != 0:
+        _gpu_presubmitted = False
         return False
-    _presubmitted = True
+    _gpu_presubmitted = True
+    if not size_changed:
+        stamp = _presubmit_stamp(context, cam_key=_last_cam_key)
+        if stamp is not None:
+            _presubmit_prepared = (stamp, (preview, width, height, False, region, rv3d, False))
     return True
 
 
@@ -4123,8 +5282,8 @@ def render_cropped(preview, width, height, force):
             _, _, w, h = _blit_rect
             if w and h:
                 buf = gpu.types.Buffer("FLOAT", w * h * 4, _float_pixels[:w * h * 4])
-                # Float data into a float texture skips Blender's CPU conversion (~2x faster on Vulkan).
-                _blit_tex = gpu.types.GPUTexture((w, h), format="RGBA32F", data=buf)
+                # Source pixels are 8-bit sRGB; RGBA8 uses 4x less VRAM and uploads >2x faster on Vulkan & OpenGL.
+                _blit_tex = gpu.types.GPUTexture((w, h), format="RGBA8", data=buf)
     if _blit_tex is not None:
         _draw_with_state(lambda: draw_readback(_blit_tex, _blit_rect, (width, height)))
     status = f"{width}x{height} ssbh_wgpu readback"
@@ -4162,13 +5321,7 @@ def update_smash_viewport(self, context):
         _enable_smash_viewport(scene)
         return
     # Fully tear down so EEVEE/Cycles Rendered shading can finish sampling.
-    _stop_timer()
-    if scene.render.engine == ENGINE_ID:
-        _restore_engine(scene)
-    _restore_armature_mod_viewport()
-    _set_smash_bones_in_front(False)
-    _set_viewport_meshes_visible(True)
-    shutdown_preview()
+    _disable_smash_viewport(scene, restore_engine=True)
 
 
 def update_smash_vp_background(self, context):
@@ -4225,6 +5378,7 @@ def draw_smash_viewport_ui(layout, context):
         return
     box = layout.column()
     box.prop(ssp, "smash_viewport", text="Smash Viewport Engine")
+    box.prop(ssp, "smash_vp_fast_playback", text="Fast Playback")
     if _has_live_edit_preview(context):
         box.label(text="Edit Mode temporarily uses a textured preview.", icon="INFO")
     try:
@@ -4435,7 +5589,7 @@ def _viewport_pixel_size(context=None):
 
 def _fill_viewport_color(dest_w=None, dest_h=None, color=None):
     """Paint the 3D region with the Background picker color."""
-    global _fill_batch, _fill_batch_size
+    global _fill_batch, _fill_batch_size, _fill_shader, _fill_proj, _fill_proj_size
     import gpu
     from gpu_extras.batch import batch_for_shader
 
@@ -4445,10 +5599,12 @@ def _fill_viewport_color(dest_w=None, dest_h=None, color=None):
     dest_h = max(int(dest_h), 1)
     if color is None:
         color = _bg_rgba()
-    try:
-        shader = gpu.shader.from_builtin("UNIFORM_COLOR")
-    except Exception:
-        shader = gpu.shader.from_builtin("2D_UNIFORM_COLOR")
+    if _fill_shader is None:
+        try:
+            _fill_shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+        except Exception:
+            _fill_shader = gpu.shader.from_builtin("2D_UNIFORM_COLOR")
+    shader = _fill_shader
     size = (dest_w, dest_h)
     if _fill_batch is None or _fill_batch_size != size:
         _fill_batch = batch_for_shader(
@@ -4464,7 +5620,16 @@ def _fill_viewport_color(dest_w=None, dest_h=None, color=None):
             },
         )
         _fill_batch_size = size
+    if _fill_proj is None or _fill_proj_size != size:
+        proj = Matrix.Identity(4)
+        proj[0][0] = 2.0 / float(dest_w)
+        proj[1][1] = -2.0 / float(dest_h)
+        proj[0][3] = -1.0
+        proj[1][3] = 1.0
+        _fill_proj = proj
+        _fill_proj_size = size
     batch = _fill_batch
+    proj = _fill_proj
     prev_blend = "NONE"
     prev_depth = "NONE"
     try:
@@ -4475,12 +5640,6 @@ def _fill_viewport_color(dest_w=None, dest_h=None, color=None):
         prev_depth = gpu.state.depth_test_get()
     except Exception:
         pass
-    identity = Matrix.Identity(4)
-    proj = Matrix.Identity(4)
-    proj[0][0] = 2.0 / float(dest_w)
-    proj[1][1] = -2.0 / float(dest_h)
-    proj[0][3] = -1.0
-    proj[1][3] = 1.0
     try:
         gpu.state.depth_test_set("NONE")
         try:
@@ -4491,7 +5650,7 @@ def _fill_viewport_color(dest_w=None, dest_h=None, color=None):
         with gpu.matrix.push_pop():
             gpu.matrix.load_projection_matrix(proj)
             try:
-                gpu.matrix.load_matrix(identity)
+                gpu.matrix.load_matrix(_fill_identity)
             except Exception:
                 gpu.matrix.load_identity()
             shader.bind()
@@ -5153,10 +6312,21 @@ def _shade_extract_edit_parts(obj):
     bm.normal_update()
     triangles = bm.calc_loop_triangles()
     looks = _material_looks_for_mesh(obj.data, obj)
+    max_slot = len(looks) - 1
+    by_slot = [[] for _ in looks]
+    for tri in triangles:
+        face = tri[0].face
+        if face.hide:
+            continue
+        slot = face.material_index
+        if slot > max_slot:
+            slot = max_slot
+        elif slot < 0:
+            slot = 0
+        by_slot[slot].extend(tri)
     parts = []
     for slot, look in enumerate(looks):
-        loops = [loop for tri in triangles if not tri[0].face.hide
-                 and min(tri[0].face.material_index, len(looks) - 1) == slot for loop in tri]
+        loops = by_slot[slot]
         if not loops:
             continue
         layer = bm.loops.layers.uv.get(look[1]) if look[1] else None
@@ -5164,7 +6334,10 @@ def _shade_extract_edit_parts(obj):
             layer = bm.loops.layers.uv.get('map1') or bm.loops.layers.uv.active
         positions = np.asarray([tuple(loop.vert.co) for loop in loops], dtype=np.float32)
         normals = np.asarray([tuple(loop.vert.normal) for loop in loops], dtype=np.float32)
-        uv = np.asarray([tuple(loop[layer].uv) if layer else (0.0, 0.0) for loop in loops], dtype=np.float32)
+        if layer:
+            uv = np.asarray([tuple(loop[layer].uv) for loop in loops], dtype=np.float32)
+        else:
+            uv = np.zeros((len(loops), 2), dtype=np.float32)
         parts.append((positions, normals, uv, look[2], look[0]))
     return parts
 
@@ -5416,11 +6589,20 @@ def _draw_smash_overlay(context=None, depsgraph=None):
 
 def _draw_smash_overlay_inner(context=None, depsgraph=None):
     global _last_error, _last_status, _last_draw_mono, _gpu_failed, _reload_after_undo
+    global _presubmit_prepared, _gpu_presubmitted
     if not _viewport_enabled():
         return
     context = context or bpy.context
     _last_draw_mono = time.monotonic()
-    prepared = _prepare_preview(context, depsgraph)
+    prepared = None
+    cached_pre = _presubmit_prepared
+    _presubmit_prepared = None
+    if cached_pre is not None and (_gpu_presubmitted or _presubmitted):
+        cur_stamp = _presubmit_stamp(context)
+        if cur_stamp is not None and cur_stamp == cached_pre[0]:
+            prepared = cached_pre[1]
+    if prepared is None:
+        prepared = _prepare_preview(context, depsgraph)
     dest_w, dest_h = _viewport_pixel_size(context)
     if prepared is not None:
         _gpu_preview, width, height, size_changed, region, rv3d, needs_gpu = prepared
@@ -5439,7 +6621,10 @@ def _draw_smash_overlay_inner(context=None, depsgraph=None):
     if size_changed:
         _gpu_failed = False
     gpu_rc = -2
-    flags = (1 if needs_gpu else 0) | 2
+    already_submitted = _gpu_presubmitted and not (needs_gpu or size_changed)
+    _gpu_presubmitted = False
+    # Bit 0: submit DX12 frame; Bit 1: cover_grid; Bit 2: wait/copy presubmitted frame.
+    flags = (1 if (needs_gpu or size_changed) else 0) | 2 | (4 if already_submitted else 0)
     use_shared_gpu = not _gpu_failed and gl_present_supported()
     draw_underlay = not gpu_cover and use_shared_gpu
     if draw_underlay:
@@ -5758,6 +6943,7 @@ class RENDER_PT_smash_viewport(bpy.types.Panel):
             return
         layout.use_property_split = True
         layout.use_property_decorate = False
+        layout.prop(ssp, "smash_vp_fast_playback", text="Fast Playback")
         layout.prop(ssp, "smash_vp_bg_color", text="Background")
         col = layout.column(align=True)
         col.prop(ssp, "smash_vp_light_path", text="Stage Lights")
@@ -5870,6 +7056,11 @@ def _resume_if_enabled():
     # Checkbox off: make sure a leftover Smash engine cannot keep sampling busy.
     if _engine_is_smash(scene):
         _restore_engine(scene)
+    else:
+        try:
+            _saved_engines[_id_key(scene)] = scene.render.engine
+        except Exception:
+            pass
     _stop_timer()
     _sync_checkbox(scene)
     _resume_attempts = 0
@@ -5912,11 +7103,14 @@ def _on_undo_redo(_dummy):
     global _reload_after_undo, _gpu_failed, _extra_fp
     if _ignore_update:
         return
+    # Undo can land on a step recorded mid-playback; the restored data still has
+    # Fast Playback's muted drivers / disabled modifiers but the pointer lists are stale.
+    _drop_viewport_object_maps()
+    _heal_fast_play_marks()
     scene = _first_scene()
     if scene is None or not _viewport_enabled(scene):
         return
     _gpu_failed = False
-    _drop_viewport_object_maps()
     _clear_undo_object_caches()
     extra_fp = _extra_fp
     invalidate_animation_state(redraw=False)
@@ -5978,6 +7172,7 @@ def _save_post(_dummy):
 def _load_post(_dummy):
     shutdown_preview()
     _heal_smash_file_viewport_state()
+    _heal_fast_play_marks()
     _subscribe_engine()
     _clear_shade_caches()
     _auto_enable_then_resume()

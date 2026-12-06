@@ -2,6 +2,7 @@ from ..model.tools import attribute_renamer
 from ..viewport import clipboard_image
 from ..rig import create_animation_rig
 from ..model.tools import create_meshes
+from ..rig.facial import eye_material_custom_vector_31_modal
 from ..rig.facial import eye_rig
 from ..viewport import smash_viewport
 from ..rig import finger_sliders

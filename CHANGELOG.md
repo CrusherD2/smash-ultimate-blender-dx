@@ -10,6 +10,31 @@ The updater shows every section newer than the user's installed version, and
 the "What's New" popup shows them once after the update installs. Sections
 that aren't headed by a version number (like "Unreleased") are never shown.
 
+## 0.9.1 - 2026-12-05
+
+- Auto Swing sets up swing chains in one click: it applies vanilla presets and fixes wherever the mesh clips into the body. Physics you've already tuned are kept.
+- Smash Viewport plays back about twice as fast on dense models (Fast Playback, on by default). Picking Smash Viewport as the Render Engine turns it on.
+- Texture conversion, the native IK accelerator and AI upscaling now work on Linux and macOS.
+- Ultimate Tex 0.4.0 encodes BC2 and odd-size BC textures, so Export Doctor now only warns about them.
+- Smart un-Exo removes Exo bones in four guided steps: cleanup, weight transfer, bone alignment and final removal.
+- Eye Look uses three bones: BL_EyeLook aims both eyes, and BL_EyeLookL and BL_EyeLookR offset each eye. With Auto Keying on, keying BL_EyeLook keys both.
+- GIF capture offers 60 FPS, and 30 FPS at half speed (like the 30 FPS timeline) or full speed. It defaults to the timeline's rate.
+- Pin in Place works backward: Pin Here on the frame to hold, then End Pin Here on an earlier frame, with Release Blend easing into the pin.
+- Model and animation imports and single and bulk retargeting bakes run faster. Bake Actions adds a Skip Unkeyed Bones option for sparse clips.
+- Animation export and rig import matching skip bones with no keyframes instead of treating them as keyed at rest.
+- FootRollIK and ToeIK store their solver keys on the controls, like the hand and foot controls (IK rig revision 5). Update IK Rig moves older leg rigs over without re-solving. ArmIK controls can be moved, rotated and scaled independently.
+- Animation Scroll switches actions faster, no longer forces Pose Mode, and only takes the mouse wheel over the Action Editor's Action selector. Picking an action from that dropdown while it's on updates the frame range.
+- Easy Facial Animation opens as a compact window beside the viewport and remembers its size and position between sessions. On Windows it stays above Blender without taking focus, with a Front toggle to unpin it.
+- Animation Exporter and Idle Pose Library each have their own Folder picker, defaulting to the importer's folder and remembered per armature.
+- Single-frame IK matching (FK to IK Match on the current frame, idle poses, new IK Tools controls) writes Bezier keys and leaves the interpolation of existing keys alone. Whole-animation matching stays Linear.
+- Armature Collection Presets restore each object's viewport and render visibility. Collapse Outliner After Apply is an optional setting.
+- Swing Data: Paste Collisions can apply to a whole chain, New Connection adds Recursive Creation and bone eyedroppers, and swing bone settings show tooltips. Live Swing Physics runs faster.
+- Smash Toolbar can add the Animation Importer, Panel Presets and Idle Pose Library lists from a right-click on their names, and keeps its settings when the add-on is disabled and re-enabled.
+- Model Tools adds Set Roll Values for Armature, and Remove Selected Bones works from Pose Mode. Model export remembers the last folder per scene.
+- Bake Constrained carries SAP visibility and material actions across more reliably.
+- Without eye look bones, the CustomVector31 mouse operator edits EyeL/EyeR directly again.
+- Fixes: the Retargeting panel no longer disappears when mapped bones are missing, Blender 5.2 no longer crashes while a live bake redraws its progress, Export Doctor no longer flags IK controls that are baked automatically, and visibility keys edited during playback are styled once playback stops.
+
 ## 0.9.0 - Pre-release (2026-12-01)
 
 - Pre-release of **Smash Ultimate Blender Deluxe** (`joobert/smash-ultimate-blender-dx`), building on the original `ssbucarlos/smash-ultimate-blender` and `CrusherD2/smash-ultimate-blender` projects ahead of the v1.0.0 stable release.

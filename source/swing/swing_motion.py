@@ -95,6 +95,41 @@ def _clip_timing(action, strip):
     return frame_in_clip, duration, timing
 
 
+def motion_cache_key(scene, armature, swing_path=None):
+    """Cheap in-memory key for motion_source inputs, performing no filesystem I/O."""
+    frame = float(scene.frame_current_final)
+    action, sources, strip = _playing_animation(armature, frame)
+    if action is not None:
+        origin, finish = action.frame_range
+        action_info = (
+            action.as_pointer(),
+            action.name,
+            action.get('sub_anim_source_path', ''),
+            float(origin),
+            float(finish),
+        )
+    else:
+        action_info = None
+    if strip is not None:
+        strip_info = (
+            strip.as_pointer(),
+            strip.frame_start,
+            strip.frame_end,
+            strip.action_frame_start,
+            strip.action_frame_end,
+            strip.scale,
+            strip.use_reverse,
+            strip.repeat,
+            strip.use_animated_time,
+            strip.use_animated_time_cyclic,
+        )
+    else:
+        strip_info = None
+    folder_prop = scene.sub_scene_properties.animation_import_folder_path
+    swing_src = str(swing_path) if swing_path is not None else armature.data.sub_swing_data.source_path
+    return (sources, action_info, strip_info, folder_prop, swing_src)
+
+
 def motion_source(scene, armature, swing_path=None):
     """Return motion hash, companion bytes, animation identity, frame mapping and clip duration."""
     frame = float(scene.frame_current_final)
@@ -138,6 +173,5 @@ def motion_source(scene, armature, swing_path=None):
             pass
 
     clip_frame, duration, timing = _clip_timing(action, strip)
-    fps = scene.render.fps / scene.render.fps_base
-    key = (key, str(action_path), str(folder), motion, timing, fps)
+    key = (key, str(action_path), str(folder), motion, timing)
     return motion, blend, key, clip_frame, duration

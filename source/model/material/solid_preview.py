@@ -169,12 +169,12 @@ def _eye_transform(material, arma, scene):
     from ...rig.facial import eye_rig
     if arma is not None:
         ssp = getattr(scene, 'sub_scene_properties', None)
-        control = arma.pose.bones.get(eye_rig.EYE_CTRL_BONE)
-        if control is not None and ssp and ssp.eye_look_live_preview:
-            left, right, v, scale = eye_rig.compute_cv31(arma, control, ssp)
-            scale = 1.0 if scale is None else float(scale)
+        if eye_rig.has_eye_look_controls(arma) and ssp and ssp.eye_look_live_preview:
+            eyes = eye_rig.compute_eyes_cv31(arma, ssp)
             side = 'EyeL' if material.name.startswith('EyeL') else 'EyeR'
-            return (scale, scale, left if side == 'EyeL' else right, v)
+            u, v, scale = eyes[side]
+            s = 1.0 if scale is None else float(scale)
+            return (s, s, u, v)
         value = eye_rig._cv31_for_eye_mesh(arma, material)
         if value is not None:
             return tuple(value)
@@ -341,6 +341,10 @@ def _inputs_unchanged(material, arma, scene):
     return transform == inputs[3]
 
 
+def _uv_key(meshes):
+    return frozenset(_mesh_uv_signature(obj.data, False) for obj in meshes)
+
+
 def _activate(material, node, meshes):
     nodes = material.node_tree.nodes
     if PREVIOUS not in material:
@@ -348,7 +352,7 @@ def _activate(material, node, meshes):
     if nodes.active != node:
         node.select = True
         nodes.active = node
-    _prepared[material.as_pointer()] = (node.name, tuple(obj.data.as_pointer() for obj in meshes))
+    _prepared[material.as_pointer()] = (node.name, _uv_key(meshes))
     for obj in meshes:
         mesh = obj.data
         base = mesh.uv_layers.get('map1')
@@ -439,7 +443,7 @@ def _animation_key(entries, scene):
                     len(animation.drivers) if animation else 0))
     from ...rig.facial import eye_rig
     key.append(bool(getattr(getattr(scene, 'sub_scene_properties', None), 'eye_look_live_preview', False)))
-    key.extend((entry['arma'].as_pointer(), eye_rig.EYE_CTRL_BONE in entry['arma'].pose.bones,
+    key.extend((entry['arma'].as_pointer(), eye_rig.has_eye_look_controls(entry['arma']),
                 eye_rig._cv31_indices_for_mat(entry['arma'], entry['material']))
                for entry in entries.values() if entry['eye'] and entry['arma'])
     return tuple(key)
@@ -466,7 +470,7 @@ def _classify(entries, scene):
     for entry in entries.values():
         arma = entry['arma']
         entry['poll'] = entry['live'] or bool(entry['eye'] and live and arma
-                                               and eye_rig.EYE_CTRL_BONE in arma.pose.bones)
+                                               and eye_rig.has_eye_look_controls(arma))
         entry['dynamic'] = entry['poll'] or any(animated(data, path) for data, path in entry['readers'])
 
 
@@ -583,8 +587,9 @@ def sync(scene, *, frame_changed=False):
                 if token not in activated:
                     continue
                 prepared = _prepared.get(token)
-                # A shared material can need different UVs as its visible meshes change.
-                if prepared and prepared[1] == tuple(obj.data.as_pointer() for obj in meshes):
+                # VIS switches reuse the warmed image; layered images bake each visible mesh's
+                # uvSet, so they are only reusable when those UVs match.
+                if prepared and prepared[1] == _uv_key(meshes):
                     node = material.node_tree.nodes.get(prepared[0])
                     if node is not None and node.image is not None:
                         _activate(material, node, meshes)
@@ -624,6 +629,9 @@ def _load(_dummy):
 def _changed(_scene, depsgraph):
     global _structure_dirty, _deferred_reindex
     if _busy:
+        return
+    from ...swing.live_physics import is_updating
+    if is_updating():
         return
     entries = _index['catalog'] if _index else {}
     trees = {entry['material'].node_tree.as_pointer(): token for token, entry in entries.items()}
