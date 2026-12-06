@@ -101,6 +101,9 @@ def sync_sap_action_handler(scene):
     """
     if not _sap_auto_sync_enabled:
         return
+    from ..swing.live_physics import is_sampling
+    if is_sampling():
+        return
     global _last_known_actions
     from .layers import anim_layers_compat, data_layers
     from . import data_overlay
@@ -182,7 +185,9 @@ def sync_sap_action_depsgraph_handler(scene, depsgraph):
     This catches more events including action changes.
     """
     try:
-        from .import_anim import sync_anim_importer_to_active
+        from .import_anim import is_importing_anim, sync_anim_importer_to_active
+        if is_importing_anim():
+            return
         sync_anim_importer_to_active(bpy.context)
     except Exception:
         pass
@@ -1372,7 +1377,15 @@ def dummy_update(self, context):
         bpy.app.timers.register(_style_visibility_soon, first_interval=0.05)
 
 
+def _is_playing_animation():
+    return any(window.screen is not None and window.screen.is_animation_playing
+               for window in bpy.context.window_manager.windows)
+
+
 def _style_visibility_soon():
+    # Styling during playback costs frames; wait for it to stop instead of dropping the edit.
+    if _is_playing_animation():
+        return 0.25
     try:
         apply_dopesheet_key_colors()
         for obj in bpy.data.objects:
@@ -1387,18 +1400,25 @@ def _style_visibility_soon():
             if obj_action is not None:
                 style_eye_control_action(obj_action)
             pose = getattr(obj, 'pose', None)
-            eye_bone = pose.bones.get('BL_EyeLook') if pose is not None else None
-            if eye_bone is not None:
-                try:
-                    # Only write when needed — assigning the same palette every
-                    # call still dirties the depsgraph and restarts viewport samples.
-                    if getattr(eye_bone.color, "palette", None) != "THEME03":
-                        eye_bone.color.palette = "THEME03"
-                    bone = getattr(eye_bone, "bone", None)
-                    if bone is not None and getattr(bone.color, "palette", None) != "THEME03":
-                        bone.color.palette = "THEME03"
-                except Exception:
-                    pass
+            if pose is not None:
+                for eye_name, palette in (
+                    ('BL_EyeLook', 'THEME03'),
+                    ('BL_EyeLookL', 'THEME04'),
+                    ('BL_EyeLookR', 'THEME01'),
+                ):
+                    eye_bone = pose.bones.get(eye_name)
+                    if eye_bone is None:
+                        continue
+                    try:
+                        # Only write when needed — assigning the same palette every
+                        # call still dirties the depsgraph and restarts viewport samples.
+                        if getattr(eye_bone.color, "palette", None) != palette:
+                            eye_bone.color.palette = palette
+                        bone = getattr(eye_bone, "bone", None)
+                        if bone is not None and getattr(bone.color, "palette", None) != palette:
+                            bone.color.palette = palette
+                    except Exception:
+                        pass
     except Exception:
         pass
     return None

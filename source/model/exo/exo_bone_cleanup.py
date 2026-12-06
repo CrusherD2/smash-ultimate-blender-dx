@@ -2,6 +2,8 @@ import bpy
 from bpy.types import Operator
 from bpy.props import BoolProperty, EnumProperty, FloatProperty
 
+from .weight_snapshot import armature_meshes, snapshot_weights
+
 class SUB_OP_cleanup_unused_exo_bones(Operator):
     bl_idname = "sub.cleanup_unused_exo_bones"
     bl_label = "Cleanup Unused Exo Bones"
@@ -98,10 +100,12 @@ class SUB_OP_cleanup_unused_exo_bones(Operator):
         # If there are no unused bones, report and exit
         if not unused_exo_bones:
             self.report({'INFO'}, "No unused exo bones found to clean up")
-            return {'CANCELLED'}
+            armature.data['sub_unexo_step'] = max(armature.data.get('sub_unexo_step', 0), 1)
+            return {'FINISHED'}
         
         # Track which bones to delete and process weights
-        bones_to_delete = []
+        bones_to_delete = set()
+        skipped_bones = set()
         weights_transferred = 0
         
         # Helper function to find the target bone for weight transfer
@@ -135,57 +139,55 @@ class SUB_OP_cleanup_unused_exo_bones(Operator):
             
             return None
         
-        # Process each mesh object parented to the armature to transfer weights
-        if armature.children:
-            for obj in armature.children:
-                if obj.type == 'MESH' and obj.vertex_groups:
+        transfer_targets = {name: find_target_bone_for_transfer(name) for name in unused_exo_bones}
+
+        # Include recursively parented meshes and unparented modifier-bound meshes consistently across all un-Exo steps.
+        meshes = armature_meshes(armature)
+        if meshes:
+            for obj in meshes:
+                if obj.vertex_groups:
+                    groups = {group.name: group for group in obj.vertex_groups}
+                    # Group removal changes shared mesh indices, so isolate each user's weights.
+                    if obj.data.users > 1 and any(name in groups for name in unused_exo_bones):
+                        obj.data = obj.data.copy()
+                        groups = {group.name: group for group in obj.vertex_groups}
+                    source_weights = snapshot_weights(
+                        obj, (name for name, target in transfer_targets.items() if target))
                     weights_modified = False
                     
                     # Process each unused exo bone
                     for bone_name in unused_exo_bones:
                         # Skip if the mesh doesn't have a vertex group for this bone
-                        if bone_name not in obj.vertex_groups:
+                        if bone_name not in groups:
                             continue
                         
                         # Get the source vertex group
-                        source_group = obj.vertex_groups[bone_name]
-                        source_group_index = source_group.index
+                        source_group = groups[bone_name]
                         
                         # Find the target bone using recursive parent search
-                        target_bone_name = find_target_bone_for_transfer(bone_name)
+                        target_bone_name = transfer_targets[bone_name]
                         
                         # If we don't have a target bone, skip this bone
                         if not target_bone_name:
-                            self.report({'WARNING'}, f"Could not find suitable target bone for {bone_name}")
+                            skipped_bones.add(bone_name)
                             continue
                         
                         # Create target vertex group if it doesn't exist
-                        if target_bone_name not in obj.vertex_groups:
-                            target_group = obj.vertex_groups.new(name=target_bone_name)
-                        else:
-                            target_group = obj.vertex_groups[target_bone_name]
+                        if target_bone_name not in groups:
+                            groups[target_bone_name] = obj.vertex_groups.new(name=target_bone_name)
+                        target_group = groups[target_bone_name]
                         
-                        # Transfer weights using the same method as Remove Selected Bones
-                        for v in obj.data.vertices:
-                            # Find weight in source group
-                            source_weight = 0
-                            for g in v.groups:
-                                if g.group == source_group_index:
-                                    source_weight = g.weight
-                                    break
-                            
-                            if source_weight > 0:
-                                # Use ADD mode like the Remove Selected Bones method
-                                target_group.add([v.index], source_weight, 'ADD')
-                        
+                        for vertex_index, source_weight in source_weights[bone_name]:
+                            target_group.add([vertex_index], source_weight, 'ADD')
+
                         # Remove the source vertex group after transfer
                         obj.vertex_groups.remove(source_group)
                         weights_transferred += 1
                         weights_modified = True
                         
                         # Add to the list of bones to delete
-                        if self.delete_bones and bone_name not in bones_to_delete:
-                            bones_to_delete.append(bone_name)
+                        if self.delete_bones:
+                            bones_to_delete.add(bone_name)
                     
                     # Update the mesh if weights were modified
                     if weights_modified:
@@ -198,7 +200,9 @@ class SUB_OP_cleanup_unused_exo_bones(Operator):
             bpy.ops.object.mode_set(mode='EDIT')
             
             # Delete the bones
-            for bone_name in bones_to_delete:
+            for bone_name in unused_exo_bones:
+                if bone_name not in bones_to_delete:
+                    continue
                 if bone_name in armature.data.edit_bones:
                     armature.data.edit_bones.remove(armature.data.edit_bones[bone_name])
                     deleted_bones += 1
@@ -206,6 +210,11 @@ class SUB_OP_cleanup_unused_exo_bones(Operator):
             # Switch back to object mode
             bpy.ops.object.mode_set(mode='OBJECT')
         
+        # One warning avoids flooding Blender's report UI for every mesh sharing these groups.
+        if skipped_bones:
+            self.report({'WARNING'}, f"Kept {len(skipped_bones)} Exo bones without a suitable transfer target: "
+                        + ", ".join(sorted(skipped_bones)))
+
         # Generate report
         if self.show_report:
             report_msg = f"Found {len(unused_exo_bones)} unused exo bones.\n"
@@ -216,12 +225,79 @@ class SUB_OP_cleanup_unused_exo_bones(Operator):
         else:
             self.report({'INFO'}, f"Processed {len(unused_exo_bones)} unused exo bones")
         
+        armature.data['sub_unexo_step'] = max(armature.data.get('sub_unexo_step', 0), 1)
         return {'FINISHED'}
+
+class SUB_OP_remove_remaining_exo_bones(Operator):
+    bl_idname = "sub.remove_remaining_exo_bones"
+    bl_label = "Remove remaining Exo bones"
+    bl_description = "Delete all remaining H_Exo_ bones and their helper-bone constraints; vertex groups are kept"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        armature = context.active_object
+        return bool(armature and armature.type == 'ARMATURE')
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def draw(self, context):
+        armature = context.active_object
+        bones = armature.data.edit_bones if context.mode == 'EDIT_ARMATURE' else armature.data.bones
+        count = sum("H_Exo_" in bone.name for bone in bones)
+        self.layout.label(text=f"Remove {count} remaining Exo bones?", icon='ERROR')
+        self.layout.label(text="Exo-only weights will lose their influence.")
+        self.layout.label(text="Vertex groups are kept. You can undo this step.")
+
+    def execute(self, context):
+        if not self.poll(context):
+            return {'CANCELLED'}
+        armature = context.active_object
+        if context.mode != 'EDIT_ARMATURE':
+            bpy.ops.object.mode_set(mode='EDIT')
+        names = sorted(bone.name for bone in armature.data.edit_bones if "H_Exo_" in bone.name)
+        removed = set(names)
+        for name in names:
+            armature.data.edit_bones.remove(armature.data.edit_bones[name])
+        bpy.ops.object.mode_set(mode='OBJECT')
+        removed_constraints = 0
+        shbd = getattr(armature.data, "sub_helper_bone_data", None)
+        if shbd is not None and removed:
+            for idx in range(len(shbd.orient_constraints) - 1, -1, -1):
+                c = shbd.orient_constraints[idx]
+                if any(
+                    getattr(c, attr, "") in removed
+                    for attr in ("parent_bone_name1", "parent_bone_name2", "source_bone_name", "target_bone_name")
+                ):
+                    shbd.orient_constraints.remove(idx)
+                    removed_constraints += 1
+            if shbd.active_orient_constraint_index >= len(shbd.orient_constraints):
+                shbd.active_orient_constraint_index = max(0, len(shbd.orient_constraints) - 1)
+            for idx in range(len(shbd.aim_constraints) - 1, -1, -1):
+                c = shbd.aim_constraints[idx]
+                if any(
+                    getattr(c, attr, "") in removed
+                    for attr in ("aim_bone_name1", "aim_bone_name2", "target_bone_name1", "target_bone_name2")
+                ):
+                    shbd.aim_constraints.remove(idx)
+                    removed_constraints += 1
+            if shbd.active_aim_constraint_index >= len(shbd.aim_constraints):
+                shbd.active_aim_constraint_index = max(0, len(shbd.aim_constraints) - 1)
+        armature.data["sub_unexo_step"] = max(armature.data.get("sub_unexo_step", 0), 4)
+        if removed_constraints:
+            self.report({'INFO'}, f"Removed {len(names)} remaining Exo bones and {removed_constraints} Exo helper constraints")
+        else:
+            self.report({'INFO'}, f"Removed {len(names)} remaining Exo bones")
+        return {'FINISHED'}
+
 
 def register():
     bpy.utils.register_class(SUB_OP_cleanup_unused_exo_bones)
+    bpy.utils.register_class(SUB_OP_remove_remaining_exo_bones)
 
 def unregister():
+    bpy.utils.unregister_class(SUB_OP_remove_remaining_exo_bones)
     bpy.utils.unregister_class(SUB_OP_cleanup_unused_exo_bones)
 
 if __name__ == "__main__":

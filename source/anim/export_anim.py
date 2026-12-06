@@ -11,7 +11,7 @@ import stat
 import tempfile
 
 from mathutils import Euler, Matrix, Quaternion
-from bpy.types import Operator, Panel, Context, UIList
+from bpy.types import Menu, Operator, Panel, Context, UIList
 from bpy.props import IntProperty, StringProperty, BoolProperty, CollectionProperty, PointerProperty, BoolVectorProperty
 
 from pathlib import Path
@@ -268,6 +268,86 @@ class SUB_OP_toggle_action_export_selection(Operator):
         ssp.action_export_list_index = self.index
         return {'FINISHED'}
 
+def effective_anim_export_folder(ssp) -> str:
+    """Return the active export folder, defaulting to the active import folder."""
+    if ssp is None:
+        return ""
+    for candidate in (
+        getattr(ssp, 'animation_export_folder_path', ''),
+        getattr(ssp, 'animation_import_folder_path', ''),
+        getattr(ssp, 'last_anim_import_dir', ''),
+        getattr(ssp, 'last_anim_export_dir', ''),
+    ):
+        if candidate:
+            return candidate
+    return ""
+
+
+def available_anim_export_folders(ssp) -> list[str]:
+    """Return all loaded animation folders available to pick for export."""
+    if ssp is None:
+        return []
+    paths = []
+    seen = set()
+
+    def _add(folder):
+        if not folder:
+            return
+        key = os.path.normcase(os.path.normpath(str(folder)))
+        if key not in seen:
+            seen.add(key)
+            paths.append(str(folder))
+
+    for item in getattr(ssp, 'animation_import_folders', ()):
+        _add(item.path)
+    _add(getattr(ssp, 'animation_import_folder_path', ''))
+    _add(getattr(ssp, 'animation_export_folder_path', ''))
+    return paths
+
+
+class SUB_MT_animation_export_folders(Menu):
+    bl_idname = 'SUB_MT_animation_export_folders'
+    bl_label = 'Animation Export Folders'
+
+    def draw(self, context):
+        ssp = context.scene.sub_scene_properties
+        active_export = effective_anim_export_folder(ssp)
+        active_key = os.path.normcase(os.path.normpath(active_export)) if active_export else ''
+        for path in available_anim_export_folders(ssp):
+            is_active = bool(active_key) and os.path.normcase(os.path.normpath(path)) == active_key
+            op = self.layout.operator(
+                SUB_OP_switch_animation_export_folder.bl_idname,
+                text=path,
+                icon='CHECKMARK' if is_active else 'FILE_FOLDER',
+            )
+            op.folder = path
+
+
+class SUB_OP_switch_animation_export_folder(Operator):
+    bl_description = 'Switch the default destination folder for Animation Exporter without changing Animation Importer'
+    bl_idname = 'sub.switch_animation_export_folder'
+    bl_label = 'Switch Animation Export Folder'
+    bl_options = {'UNDO'}
+
+    folder: StringProperty(subtype='DIR_PATH')
+
+    def execute(self, context):
+        from .import_anim import (
+            active_import_armature,
+            bind_anim_folder_to_armature,
+            remember_animation_folder,
+            sync_anim_importer_to_active,
+        )
+        sync_anim_importer_to_active(context)
+        ssp = context.scene.sub_scene_properties
+        folder = os.path.normpath(bpy.path.abspath(str(self.folder))) if self.folder else ''
+        ssp.animation_export_folder_path = folder
+        if folder:
+            remember_animation_folder(ssp, folder)
+        bind_anim_folder_to_armature(active_import_armature(context), ssp.animation_import_folder_path, ssp)
+        return {'FINISHED'}
+
+
 class SUB_PT_export_anim(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -300,6 +380,14 @@ class SUB_PT_export_anim(Panel):
             else:
                 ssp = context.scene.sub_scene_properties
                 row.operator(SUB_OP_anim_export.bl_idname, icon='EXPORT', text='Export Current Animation')
+
+                export_folder = effective_anim_export_folder(ssp)
+                if export_folder or len(ssp.animation_import_folders) > 0:
+                    folder_row = layout.row()
+                    folder_row.menu(
+                        SUB_MT_animation_export_folders.bl_idname,
+                        text=f"Folder: {export_folder}" if export_folder else "Folder: (Select)",
+                    )
                 
                 if obj.type == 'ARMATURE':
                     layout.prop(ssp, 'anim_include_raw_animation', text='Also Export Raw Animation')
@@ -536,13 +624,10 @@ class SUB_OP_batch_export_anim(AnimationExport, Operator):
         # Set initial values
         self.first_blender_frame = context.scene.frame_start
         
-        # Set initial directory, prefer the importer-discovered animation folder
-        if getattr(ssp, 'animation_import_folder_path', ''):
-            self.directory = ssp.animation_import_folder_path
-        elif ssp.last_anim_import_dir:
-            self.directory = ssp.last_anim_import_dir
-        elif ssp.last_anim_export_dir:
-            self.directory = ssp.last_anim_export_dir
+        # Set initial directory, preferring the selected export folder then importer folder
+        export_dir = effective_anim_export_folder(ssp)
+        if export_dir:
+            self.directory = export_dir
         
         # Ensure bone list populated for the active armature
         try:
@@ -1012,15 +1097,9 @@ class SUB_OP_anim_export(AnimationExport, Operator):
         self.first_blender_frame = context.scene.frame_start
         self.last_blender_frame = context.scene.frame_end
 
-        # Set initial directory from importer when available
+        # Set initial directory from exporter selection (or fall back to importer)
         ssp = context.scene.sub_scene_properties
-        base_dir = None
-        if getattr(ssp, 'animation_import_folder_path', ''):
-            base_dir = ssp.animation_import_folder_path
-        elif ssp.last_anim_import_dir:
-            base_dir = ssp.last_anim_import_dir
-        elif ssp.last_anim_export_dir:
-            base_dir = ssp.last_anim_export_dir
+        base_dir = effective_anim_export_folder(ssp)
         if base_dir:
             self.filepath = os.path.join(base_dir, safe_name)
         
@@ -1461,9 +1540,27 @@ def _export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: b
             bone_name_to_scale_values[bone_name] = [Scale(1.0, 1.0, 1.0) for _ in range(nframes)]
             operator.report({'INFO'}, f"Added missing bone '{bone_name}' to animation export data")
 
+        from ..rig.ik import ik_channels
+        stored_ik_paths = set()
+        for pose_bone in arma.pose.bones:
+            owner = ik_channels.store_owner(arma, pose_bone)
+            if owner is not None:
+                stored_ik_paths.update(
+                    owner.path_from_id() + '["' + bpy.utils.escape_identifier(prop) + '"]'
+                    for _attr, _size, prop in ik_channels.stored_channels(pose_bone))
+            if ik_channels.POLE_ANGLE_PROP in pose_bone:
+                stored_ik_paths.add(pose_bone.path_from_id() + '["' + ik_channels.POLE_ANGLE_PROP + '"]')
+
         object_level_transform_reported = False
         for fcurve in get_all_action_fcurves(arma.animation_data.action):
             yield
+            # Skip empty fcurves (no keyframes, sampled points, or modifiers) so
+            # bones without keyframes are never exported.
+            if not (len(fcurve.keyframe_points) or len(fcurve.sampled_points) or len(fcurve.modifiers)):
+                continue
+            # Stored IK channels already contribute through the visual FK bake.
+            if fcurve.data_path in stored_ik_paths:
+                continue
             regex = r'pose\.bones\[\"(.*)\"\]\.(.*)'
             matches = re.match(regex, fcurve.data_path)
             if matches is None: # A fcurve in the action that isn't a bone transform, such as the user keyframing the Armature Object itself.
@@ -1530,6 +1627,8 @@ def _export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: b
                         bone_name_to_scale_values[bone_name][index].y = fcurve.evaluate(frame)
                     elif fcurve.array_index == 2:
                         bone_name_to_scale_values[bone_name][index].z = fcurve.evaluate(frame)
+            else:
+                continue
             animated_pose_bone = arma.pose.bones.get(bone_name)
             if animated_pose_bone is not None:
                 animated_pose_bones.add(animated_pose_bone)

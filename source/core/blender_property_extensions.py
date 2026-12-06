@@ -52,6 +52,14 @@ def _update_smash_vp_lighting(self, context):
         pass
 
 
+def _update_smash_vp_fast_playback(self, context):
+    try:
+        from ..viewport.smash_viewport import update_smash_vp_fast_playback
+        update_smash_vp_fast_playback(self, context)
+    except Exception:
+        pass
+
+
 def _update_sap_auto_sync_enabled(self, context):
     try:
         from ..anim.anim_data import set_sap_auto_sync_enabled
@@ -442,6 +450,10 @@ class SubSceneProperties(PropertyGroup):
         subtype="DIR_PATH",
         default=""
     )
+    last_model_export_dir: StringProperty(
+        subtype="DIR_PATH",
+        default=""
+    )
     last_anim_export_dir: StringProperty(
         subtype="DIR_PATH",
         default=""
@@ -457,6 +469,17 @@ class SubSceneProperties(PropertyGroup):
     animation_import_folder_path: StringProperty(
         name="Animation Import Folder Path",
         description="Path to the folder containing animation files related to imported model",
+        default="",
+        update=_update_idle_pose_folder,
+    )
+    animation_export_folder_path: StringProperty(
+        name="Animation Export Folder Path",
+        description="Target folder for exporting animations (defaults to the active import folder until changed)",
+        default="",
+    )
+    idle_pose_folder_path: StringProperty(
+        name="Idle Pose Folder Path",
+        description="Folder used to load predefined idle poses (defaults to the active import folder until changed)",
         default="",
         update=_update_idle_pose_folder,
     )
@@ -638,6 +661,11 @@ class SubSceneProperties(PropertyGroup):
         type=Object,
         poll=poll_armature_object,
     )
+    armature_roll_selected_only: BoolProperty(
+        name="Just selected bones",
+        description="Only set roll values for selected bones on the active armature",
+        default=False,
+    )
     roll_copy_selected_only: BoolProperty(
         name="Selected Target Bones Only",
         description="Only copy rolls for bones currently selected on the target armature",
@@ -723,6 +751,17 @@ class SubSceneProperties(PropertyGroup):
         subtype="FILE_PATH",
         update=_update_smash_vp_lighting,
     )
+    smash_vp_fast_playback: BoolProperty(
+        name="Fast Playback",
+        description=(
+            "During active playback in pure Smash Viewport Rendered mode, pause "
+            "duplicate Blender CPU mesh skinning and unused EEVEE shader drivers "
+            "on unselected Smash meshes. Restores automatically on pause, selection, "
+            "Edit Mode, Solid/Material views, or file save"
+        ),
+        default=True,
+        update=_update_smash_vp_fast_playback,
+    )
     eye_look_live_preview: BoolProperty(
         name="Live Preview",
         description=(
@@ -799,6 +838,21 @@ class SubSceneProperties(PropertyGroup):
         name="Clamp",
         description="Largest UV offset allowed, so the pupil can't slide off the eye",
         default=0.5, min=0.0,
+    )
+    cv31_modal_last_mode: StringProperty(
+        name='Last Eye Material CV31 Modal Operator Mode',
+        description='the last used mode for this operator',
+        default='LEFT',
+    )
+    cv31_modal_use_auto_keyframe: BoolProperty(
+        name='Use Auto Keyframe',
+        description='True if a keyframe should be automatically inserted on confirm',
+        default=True,
+    )
+    cv31_modal_reset_on_mode_switch: BoolProperty(
+        name='Reset on Mode Switch',
+        description='If true, switching modes will "undo" the changes made while in that mode',
+        default=False,
     )
 
     # Transform override bone filtering (shared by exporters)

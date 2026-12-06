@@ -6,9 +6,10 @@ constraint per FK bone. Matching keys the solver with the FK rotations and puts
 the controls where FK puts them, so the solve starts already solved.
 
 The hidden bones are never keyed themselves: their channels are driven from
-hidden (``_IK ...``) properties on the hand/foot control, and the pole angle
-from one on the pole. Deleting or retiming a control's keys therefore takes
-the matching solver keys with it.
+hidden (``_IK ...``) properties on the hand/foot control (and on
+``FootRollIK`` / ``ToeIK`` for reverse-foot and articulated-toe helpers), and
+the pole angle from one on the pole. Deleting or retiming a control's keys
+therefore takes the matching solver keys with it.
 """
 import math
 import json
@@ -26,6 +27,8 @@ POSE_PREFIX = 'BL_SUB_IK_POSE_'
 OFFSET_PREFIX = 'BL_SUB_IK_OFS_'
 POSE_ROTATION = 'SUB IK Pose Rotation'
 POSE_SCALE = 'SUB IK Pose Scale'
+POLE_ROTATION = 'SUB IK Pole Rotation'
+POLE_SCALE = 'SUB IK Pole Scale'
 FITTED_KEY = 'sub_ik_pole_fitted'
 _MIN_UP = 0.35
 OUTPUT = 'SUB IK Blend'
@@ -790,6 +793,36 @@ def _ensure_prop(owner, prop, values):
         owner[prop] = [float(value) for value in values]
 
 
+def _foot_store_pairs(obj, kind, names):
+    """(hidden_pose_bone, owner_pose_bone) pairs for reverse-foot and toe helpers."""
+    if kind != 'LEGS':
+        return ()
+    controls = foot_controls(names, obj)
+    if not controls:
+        return ()
+    roll_name, toe_name, output_name, _original_toe = controls
+    pairs = []
+    output_pb = obj.pose.bones.get(output_name)
+    roll_pb = obj.pose.bones.get(roll_name)
+    if output_pb is not None and roll_pb is not None:
+        pairs.append((output_pb, roll_pb))
+    articulation = toe_articulation(obj, names)
+    if articulation:
+        _bend_name, basis_name, _root_toe = articulation
+        basis_pb = obj.pose.bones.get(basis_name)
+        toe_pb = obj.pose.bones.get(toe_name)
+        if basis_pb is not None and toe_pb is not None:
+            pairs.append((basis_pb, toe_pb))
+    return tuple(pairs)
+
+
+def has_unstored_foot_bones(obj):
+    """True when reverse-foot or toe helper bones are not yet driven from their controls."""
+    return any(pb.bone.get(STORE_KEY) != owner.name
+               for kind, names, _target, _pole in chains(obj, 'LEGS')
+               for pb, owner in _foot_store_pairs(obj, kind, names))
+
+
 def install_store(obj, jobs):
     """Drive each hidden limb bone from properties on its control; move old keys there.
 
@@ -801,7 +834,7 @@ def install_store(obj, jobs):
     if obj.animation_data is None:
         obj.animation_data_create()
     moves = {}
-    for _kind, names, target, pole in jobs:
+    for kind, names, target, pole in jobs:
         owner = obj.pose.bones.get(target)
         if owner is None:
             continue
@@ -821,6 +854,13 @@ def install_store(obj, jobs):
                         moves[pb.path_from_id(attr)] = None
                     pb.location, pb.scale = (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)
                 pb.bone[STORE_KEY] = target
+        for pb, foot_owner in _foot_store_pairs(obj, kind, names):
+            foot_owner_path = foot_owner.path_from_id()
+            for attr, size, prop in stored_channels(pb):
+                _ensure_prop(foot_owner, prop, list(getattr(pb, attr))[:size])
+                moves[pb.path_from_id(attr)] = _prop_path(foot_owner, prop)
+                _drive(obj, foot_owner_path, prop, pb, attr, size)
+            pb.bone[STORE_KEY] = foot_owner.name
         end = obj.pose.bones.get(PREFIX + limb_path(obj, names)[-1])
         solve = end.constraints.get('SUB IK Solve') if end else None
         pole_pb = obj.pose.bones.get(pole)
@@ -1011,7 +1051,7 @@ def wire(obj):
     for kind, names, target, pole in chains(obj):
         path = limb_path(obj, names)
         used = features(obj, kind, pole)
-        via_pull = used['stretch'] or used['scale']
+        via_pull = used['stretch'] or used['scale'] or used['pull']
         for name in path:
             solver = obj.pose.bones.get(PREFIX + name)
             if solver:
@@ -1049,6 +1089,26 @@ def wire(obj):
                 scale.target_space = scale.owner_space = 'POSE'
             else:
                 _remove_constraint(posed, POSE_SCALE)
+            if kind == 'ARMS' and name == bend and pole in obj.pose.bones:
+                pole_rot = posed.constraints.get(POLE_ROTATION) or posed.constraints.new('COPY_ROTATION')
+                pole_rot.name = POLE_ROTATION
+                pole_rot.target, pole_rot.subtarget = obj, pole
+                pole_rot.target_space, pole_rot.owner_space = 'LOCAL', 'POSE'
+                pole_rot.mix_mode = 'BEFORE'
+                pole_rot.influence = 1.0
+                rot_idx = list(posed.constraints).index(rotation)
+                pole_rot_idx = list(posed.constraints).index(pole_rot)
+                if pole_rot_idx < rot_idx:
+                    posed.constraints.move(pole_rot_idx, rot_idx)
+                pole_scale = posed.constraints.get(POLE_SCALE) or posed.constraints.new('COPY_SCALE')
+                pole_scale.name = POLE_SCALE
+                pole_scale.target, pole_scale.subtarget = obj, pole
+                pole_scale.target_space = pole_scale.owner_space = 'LOCAL'
+                pole_scale.use_offset = True
+                pole_scale.influence = 1.0
+            else:
+                _remove_constraint(posed, POLE_ROTATION)
+                _remove_constraint(posed, POLE_SCALE)
             if pull is not None and via_pull:
                 _drop_legacy_pull(pull)
                 base = pull.constraints.get(PULL_BASE) or pull.constraints.new('COPY_TRANSFORMS')
@@ -1073,7 +1133,11 @@ def wire(obj):
                 blend.subtarget = posed.name
             _ensure_constraint_influence_driver(obj, source, blend, _limb_switch_prop(kind))
             blend.mute = False
-        obj.pose.bones[pole].lock_rotation = (False, False, False)
+        pole_pb = obj.pose.bones[pole]
+        pole_pb.lock_rotation = (False, False, False)
+        if kind == 'ARMS':
+            pole_pb.lock_location = (False, False, False)
+            pole_pb.lock_scale = (False, False, False)
         if solve:
             solve.pole_subtarget = pole
     wire_arm_pulls(obj)
@@ -1107,7 +1171,7 @@ def features(obj, kind, pole):
     scale = _feature(obj, 'sub_ik_progressive_scale_' + k)
     pull = False
     prop = PULL_PROPERTIES.get(kind)
-    if prop and chain and pole in obj.data.bones:
+    if prop and (kind == 'ARMS' or chain) and pole in obj.data.bones:
         bone = obj.data.bones[pole]
         pull = (float(getattr(bone, prop, 0.0)) > 0.0
                 or _animated(obj.data, bone.path_from_id() + '.' + prop))
@@ -1539,7 +1603,7 @@ def _can_skip_refine(obj, plans, samples):
     return True
 
 
-def _refine_match_samples(context, obj, plans, samples, nudged_frames):
+def _refine_match_samples(context, obj, plans, samples, nudged_frames, interpolation='LINEAR'):
     """Select which frames actually need evaluated offset refinement, then refine."""
     from ...anim import fcurve_bulk
     if _can_skip_refine(obj, plans, samples):
@@ -1550,7 +1614,7 @@ def _refine_match_samples(context, obj, plans, samples, nudged_frames):
             return
     else:
         subset = samples
-    refined = _StoredSink(obj, fcurve_bulk.PoseKeyWriter(obj))
+    refined = _StoredSink(obj, fcurve_bulk.PoseKeyWriter(obj, interpolation=interpolation))
     _refine_offsets(context, obj, plans, subset, writer=refined)
     refined.flush()
 
@@ -1591,7 +1655,7 @@ def _owned_match_bones(plans):
     return owned
 
 
-def _linear_match_curves(obj, plans):
+def _linear_match_curves(obj, plans, relinearize=True):
     from ...anim import fcurve_bulk
     from ...anim.fcurve_compat import get_all_action_fcurves
     action = obj.animation_data.action if obj.animation_data else None
@@ -1604,16 +1668,26 @@ def _linear_match_curves(obj, plans):
               for plan in plans}
     for curve in get_all_action_fcurves(action, id_type='OBJECT'):
         if curve.data_path.startswith(stored):
-            fcurve_bulk.set_interpolation(curve, 'LINEAR')
+            if relinearize:
+                fcurve_bulk.set_interpolation(curve, 'LINEAR')
             # Kept out of the Graph Editor so they do not crowd the control's own curves.
             curve.hide = True
-        elif curve.data_path.startswith(paths) or curve.data_path in angles:
+        elif relinearize and (curve.data_path.startswith(paths) or curve.data_path in angles):
             fcurve_bulk.set_interpolation(curve, 'LINEAR')
+
+
+def _plan_store_owners(plan):
+    owners = [plan['target'], plan['pole']]
+    if plan['foot']:
+        owners.extend(plan['foot'][:2])
+    if plan['articulation']:
+        owners.append(plan['articulation'][0])
+    return owners
 
 
 def _stored_paths(obj, plans):
     return tuple(obj.pose.bones[name].path_from_id() + '["' + STORE_PROP_PREFIX
-                 for plan in plans for name in (plan['target'], plan['pole']) if name in obj.pose.bones)
+                 for plan in plans for name in _plan_store_owners(plan) if name in obj.pose.bones)
 
 
 class _StoredSink:
@@ -1734,15 +1808,18 @@ def _stretch_chain_driver(obj, constraint, kind, endpoint, weight_term=None):
         driver.expression = 'stretch * chain' if len(props) == 2 else '0'
 
 
-def _arm_pull_driver(obj, constraint, pole, position=None, kind='ARMS'):
+def _arm_pull_driver(obj, constraint, pole, position=None, kind='ARMS', require_stretch=True):
     driver = constraint.driver_add('influence').driver
     driver.type = 'SCRIPTED'
     for variable in list(driver.variables):
         driver.variables.remove(variable)
     k = kind.lower()
-    inputs = [('pull', obj.data.bones[pole].path_from_id() + '.' + PULL_PROPERTIES[kind]),
-              ('stretch', 'sub_ik_stretch_' + k),
-              ('chain', 'sub_ik_stretch_chain_' + k)]
+    inputs = [('pull', obj.data.bones[pole].path_from_id() + '.' + PULL_PROPERTIES[kind])]
+    if require_stretch:
+        inputs.extend((
+            ('stretch', 'sub_ik_stretch_' + k),
+            ('chain', 'sub_ik_stretch_chain_' + k),
+        ))
     if position is not None:
         inputs.append(('follow', FOLLOW_PROPERTY + k))
     for variable_name, data_path in inputs:
@@ -1751,7 +1828,8 @@ def _arm_pull_driver(obj, constraint, pole, position=None, kind='ARMS'):
         variable.targets[0].id_type = 'ARMATURE'
         variable.targets[0].id = obj.data
         variable.targets[0].data_path = data_path
-    driver.expression = 'pull * stretch * chain' + (' * ' + position if position else '')
+    base = 'pull * stretch * chain' if require_stretch else 'pull'
+    driver.expression = base + (' * ' + position if position else '')
 
 
 def _wire_pull_aims(obj, path, bend_index, pole, kind='ARMS'):
@@ -1774,7 +1852,7 @@ def _wire_pull_aims(obj, path, bend_index, pole, kind='ARMS'):
         con.track_axis = 'TRACK_Y'
         pull.constraints.move(list(pull.constraints).index(con), len(pull.constraints) - 1)
         # Scales with the pull, so a zero pull leaves the matched pose untouched.
-        _arm_pull_driver(obj, con, pole, kind=kind)
+        _arm_pull_driver(obj, con, pole, kind=kind, require_stretch=(kind != 'ARMS'))
         con.mute = False
 
 
@@ -1818,12 +1896,12 @@ def wire_arm_pulls(obj):
             # The stretch moved the bend by its follow share of (Hand - End); undo exactly that.
             share = 1.0 if position else bend_fraction
             terms = (
-                ('Pole', pole, weight, None),
-                ('Bend', PREFIX + middle, -weight, None),
-                ('Hand', endpoint_target(obj, names, target), -weight * share, position),
-                ('End', PREFIX + path[-1], weight * share, position),
+                ('Pole', pole, weight, None, kind != 'ARMS'),
+                ('Bend', PREFIX + middle, -weight, None, kind != 'ARMS'),
+                ('Hand', endpoint_target(obj, names, target), -weight * share, position, True),
+                ('End', PREFIX + path[-1], weight * share, position, True),
             )
-            for suffix, subtarget, factor, scale in terms:
+            for suffix, subtarget, factor, scale, require_stretch in terms:
                 label = pull_label + suffix
                 if abs(factor) < 1e-8:
                     old = pull.constraints.get(label)
@@ -1843,7 +1921,7 @@ def wire_arm_pulls(obj):
                     setattr(con, 'from_max_' + axis, 1.0)
                     setattr(con, 'to_min_' + axis, 0.0)
                     setattr(con, 'to_max_' + axis, factor)
-                _arm_pull_driver(obj, con, pole, scale, kind=kind)
+                _arm_pull_driver(obj, con, pole, scale, kind=kind, require_stretch=require_stretch)
                 con.mute = False
 
 
@@ -1900,23 +1978,27 @@ def clean_animation(obj, limbs='BOTH', tolerance=1e-4):
     if action is None:
         return 0
     names = set()
-    for _, group, target, pole in chains(obj, limbs):
+    store_owners = []
+    for kind, group, target, pole in chains(obj, limbs):
         names.update(limb_path(obj, group))
         names.update(prefix + n for n in limb_path(obj, group) for prefix in (PREFIX, POSE_PREFIX, OFFSET_PREFIX))
         names.update((target, pole))
-        controls = foot_controls(group, obj)
+        store_owners.extend((target, pole))
+        controls = foot_controls(group, obj) if kind == 'LEGS' else None
         if controls:
             names.update(controls[:3])
+            store_owners.extend(controls[:2])
             articulation = toe_articulation(obj, group)
             if articulation:
                 names.update(articulation[:2])
+                store_owners.append(articulation[0])
     paths = {obj.pose.bones[n].path_from_id() for n in names if n in obj.pose.bones}
     allowed = {path + '.' + channel for path in paths for channel in
                ('location', 'rotation_euler', 'rotation_quaternion', 'rotation_axis_angle', 'scale')}
     allowed.update(solve_bone(obj, group).constraints['SUB IK Solve'].path_from_id() + '.pole_angle'
                    for _, group, _, _ in chains(obj, limbs))
     stored = tuple(obj.pose.bones[name].path_from_id() + '["' + STORE_PROP_PREFIX
-                   for _, _, target, pole in chains(obj, limbs) for name in (target, pole))
+                   for name in dict.fromkeys(store_owners) if name in obj.pose.bones)
     removed = 0
     for fc in get_all_action_fcurves(action, id_type='OBJECT'):
         points = fc.keyframe_points
@@ -1978,12 +2060,13 @@ def clean_animation(obj, limbs='BOTH', tolerance=1e-4):
 
 
 def match(context, obj, limbs='BOTH', entire=True, key=True, clean=False, _batch=False,
-          _fast=True, _targets=None):
+          _fast=True, _targets=None, interpolation=None):
     """Match IK to FK 1:1: FK rotations on the solver, controls where FK puts them."""
     from .. import create_animation_rig as rig
     from ...anim.layers import anim_layers_compat
     from . import ik_match_fast
     from ...anim import fcurve_bulk
+    mode = interpolation or ('LINEAR' if entire else 'BEZIER')
     ensure(obj, context, limbs)
     jobs = [job for job in chains(obj, limbs) if _targets is None or job[2] in _targets]
     if not jobs:
@@ -2016,11 +2099,11 @@ def match(context, obj, limbs='BOTH', entire=True, key=True, clean=False, _batch
                     context.view_layer.update()
                     samples[frame] = {name: obj.pose.bones[name].matrix.copy() for name in names}
             if key:
-                writer = _StoredSink(obj, fcurve_bulk.PoseKeyWriter(obj))
+                writer = _StoredSink(obj, fcurve_bulk.PoseKeyWriter(obj, interpolation=mode))
                 nudged_frames = _write_match(obj, plans, samples, writer)
                 writer.flush()
-                _refine_match_samples(context, obj, plans, samples, nudged_frames)
-                _linear_match_curves(obj, plans)
+                _refine_match_samples(context, obj, plans, samples, nudged_frames, interpolation=mode)
+                _linear_match_curves(obj, plans, relinearize=(entire and mode == 'LINEAR'))
             else:
                 _write_match(obj, plans, {original: samples[original]}, _StoredSink(obj))
                 _refine_offsets(context, obj, plans, {original: samples[original]})

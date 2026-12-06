@@ -49,3 +49,5 @@ native/bin/*.dylib
 !native/bin/libsub_swing_physics.so
 !native/bin/libsub_swing_physics.dylib
 !native/bin/sub_ik_match_native.dll
+!native/bin/libsub_ik_match_native.so
+!native/bin/libsub_ik_match_native.dylib

@@ -6,6 +6,7 @@ from pathlib import Path
 import zlib
 
 _CACHE = None
+_HARVESTED = {}
 
 
 def csv_path():
@@ -41,13 +42,25 @@ def label(value):
     """Readable name for a hash40 integer; strings pass through unchanged."""
     if isinstance(value, str):
         return value
+    name = _HARVESTED.get(value)
+    if name is not None:
+        return name
     return labels().get(value, '0x%x' % value)
 
 
 def harvest(doc):
     """Record names a YAML document spells out, which the CSV may not list."""
-    known = labels()
+    target = _CACHE if _CACHE is not None else None
     for key, motion in (doc.get('list') or {}).items():
-        for name in (key, *(a.get('name') for a in motion.get('animations') or [])):
+        if isinstance(key, str):
+            h = _hash40(key)
+            _HARVESTED[h] = key
+            if target is not None:
+                target[h] = key
+        for anim in motion.get('animations') or ():
+            name = anim.get('name')
             if isinstance(name, str):
-                known[_hash40(name)] = name
+                h = _hash40(name)
+                _HARVESTED[h] = name
+                if target is not None:
+                    target[h] = name

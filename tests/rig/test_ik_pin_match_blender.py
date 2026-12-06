@@ -146,6 +146,20 @@ bpy.context.view_layer.update()
 assert pin._source(arm, 'FootL') == 'BL_SUB_IK_POSE_FootL'
 check_planted('with stretch disabled', raw[5])
 
+# Backward: Pin Here on 12, then End Pin Here on 5, holds frame 12's foot for 5-12.
+pin.remove(arm, arm.pose.bones['FootIKL'], bpy.context)
+later = world('FootL', 12)
+free = {f: world('FootL', f) for f in (4, 13)}
+assert (later.translation - world('FootL', 5).translation).length > 0.02
+scene.frame_set(12)
+pin.pin(bpy.context, arm, arm.pose.bones['FootIKL'], 12)
+pin.end(bpy.context, arm, arm.pose.bones['FootIKL'], 5)
+assert pin.segments(arm, arm.pose.bones['FootIKL']) == [(5, 12, 13)]
+assert not pin.reach_errors(bpy.context, arm, arm.pose.bones['FootIKL'])
+check_planted('backward', later)
+for f, m in free.items():
+    assert (world('FootL', f).translation - m.translation).length < 1e-4, ('backward unpinned', f)
+
 # Removing the IK limb removes the helper chain and its constraints.
 ik = importlib.import_module(MODULE + '.source.rig.ik.ik_channels')
 ik.remove(bpy.context, arm, 'LEGS')

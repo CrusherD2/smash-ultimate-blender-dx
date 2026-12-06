@@ -13,12 +13,26 @@ from ....dependencies import ssbh_data_py
 from .matl_params import param_id_to_ui_name, texture_param_name_to_socket_params, vec4_param_name_to_socket_params
 from . import matl_enums, matl_params
 
+_suppress_material_updates_depth = 0
+
+
+def suppress_material_updates(enabled: bool):
+    global _suppress_material_updates_depth
+    if enabled:
+        _suppress_material_updates_depth += 1
+    else:
+        _suppress_material_updates_depth = max(0, _suppress_material_updates_depth - 1)
+
+
 def update_active_material(self, context):
     '''
     Manually setting the PointerProperties, such as during model import, will call
     this update method, so the None check is necesary.
     '''
-    active_mat:bpy.types.Material = bpy.context.object.active_material
+    if _suppress_material_updates_depth > 0:
+        return
+    obj = getattr(bpy.context, "object", None)
+    active_mat: bpy.types.Material = obj.active_material if obj is not None else None
     if active_mat is None:
         return
     sub_matl_data: SUB_PG_sub_matl_data = active_mat.sub_matl_data

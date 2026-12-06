@@ -22,14 +22,16 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
 };
-use windows::Win32::Graphics::Direct3D12::{ID3D12CommandQueue, ID3D12Fence, ID3D12Resource};
+use windows::Win32::Graphics::Direct3D12::{
+    ID3D12CommandQueue, ID3D12Device, ID3D12Fence, ID3D12Resource,
+};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     IDXGIAdapter, IDXGIResource1, DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE,
 };
-use windows::Win32::Graphics::OpenGL::wglGetProcAddress;
+use windows::Win32::Graphics::OpenGL::{wglGetCurrentContext, wglGetProcAddress};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 use windows::Win32::System::Threading::{CreateEventA, GetCurrentProcess, WaitForSingleObject};
 
@@ -105,10 +107,24 @@ struct GlFns {
     get_integerv: unsafe extern "system" fn(u32, *mut i32),
     get_floatv: unsafe extern "system" fn(u32, *mut f32),
     delete_shader: unsafe extern "system" fn(u32),
+    delete_textures: unsafe extern "system" fn(i32, *const u32),
+    delete_program: unsafe extern "system" fn(u32),
+    delete_vertex_arrays: unsafe extern "system" fn(i32, *const u32),
+    delete_buffers: unsafe extern "system" fn(i32, *const u32),
     get_error: unsafe extern "system" fn() -> u32,
     depth_mask: unsafe extern "system" fn(u8),
     color_mask: unsafe extern "system" fn(u8, u8, u8, u8),
     get_booleanv: unsafe extern "system" fn(u32, *mut u8),
+}
+
+struct PendingGlTex {
+    dx_device: HANDLE,
+    dx_object: HANDLE,
+    gl_tex: u32,
+    mem_object: u32,
+    // Keep old D3D11 textures alive until WGL unregisters them in the GL context.
+    _d3d11_tex: ID3D11Texture2D,
+    _d3d11_tex_gl: ID3D11Texture2D,
 }
 
 struct GlBlit {
@@ -122,9 +138,14 @@ struct GlBlit {
     vbo: u32,
     uses_wgl: bool,
     needs_copy: bool,
+    tex_registered: bool,
     mem_object: u32,
     wgl_lock: Option<WglDxLockObjectsNv>,
     wgl_unlock: Option<WglDxUnlockObjectsNv>,
+    wgl_register: Option<WglDxRegisterObjectNv>,
+    wgl_unreg: Option<WglDxUnregisterObjectNv>,
+    wgl_close: Option<WglDxCloseDeviceNv>,
+    delete_mem: Option<GlDeleteMemoryObjectsExt>,
     tex_loc: i32,
     depth_loc: i32,
     cover_loc: i32,
@@ -132,6 +153,7 @@ struct GlBlit {
 }
 
 pub struct GpuShare {
+    d3d12_device: ID3D12Device,
     d3d11_device: ID3D11Device,
     d3d11_context: ID3D11DeviceContext,
     d3d11_tex: ID3D11Texture2D,
@@ -143,8 +165,10 @@ pub struct GpuShare {
     nt_handle: HANDLE,
     alloc_size: u64,
     gl: Option<GlBlit>,
+    pending_gl_cleanup: Vec<PendingGlTex>,
     width: u32,
     height: u32,
+    dxgi_format: DXGI_FORMAT,
     wgpu_format: wgpu::TextureFormat,
 }
 
@@ -284,6 +308,63 @@ impl GpuShare {
             .GetImmediateContext()
             .map_err(|e| format!("D3D11 GetImmediateContext failed: {e}"))?;
 
+        let (d3d11_tex, d3d11_tex_gl, nt_handle, alloc_size, wgpu_texture) =
+            Self::create_shared_textures(
+                &d3d11_device,
+                &d3d12_device,
+                device,
+                width,
+                height,
+                format,
+            )?;
+
+        let fence = d3d12_device
+            .CreateFence(0, windows::Win32::Graphics::Direct3D12::D3D12_FENCE_FLAG_NONE)
+            .map_err(|e| format!("CreateFence failed: {e}"))?;
+        let fence_event = CreateEventA(None, false, false, PCSTR::null())
+            .map_err(|e| format!("CreateEventA failed: {e}"))?;
+
+        Ok((
+            wgpu_texture,
+            Self {
+                d3d12_device,
+                d3d11_device,
+                d3d11_context,
+                d3d11_tex,
+                d3d11_tex_gl,
+                d3d12_queue,
+                fence,
+                fence_event,
+                fence_value: 0,
+                nt_handle,
+                alloc_size,
+                gl: None,
+                pending_gl_cleanup: Vec::new(),
+                width,
+                height,
+                dxgi_format: format,
+                wgpu_format: wgpu_format(format),
+            },
+        ))
+    }
+
+    unsafe fn create_shared_textures(
+        d3d11_device: &ID3D11Device,
+        d3d12_device: &ID3D12Device,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        format: DXGI_FORMAT,
+    ) -> Result<
+        (
+            ID3D11Texture2D,
+            ID3D11Texture2D,
+            HANDLE,
+            u64,
+            wgpu::Texture,
+        ),
+        String,
+    > {
         let gpu_desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
@@ -339,7 +420,7 @@ impl GpuShare {
             .SizeInBytes
             .max(1);
 
-        let wgpu_format = wgpu_format(format);
+        let wgpu_fmt = wgpu_format(format);
         let wgpu_desc = wgpu::TextureDescriptor {
             label: Some("ssbh_blender_gpu_share"),
             size: wgpu::Extent3d {
@@ -350,7 +431,7 @@ impl GpuShare {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu_format,
+            format: wgpu_fmt,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         };
@@ -363,32 +444,61 @@ impl GpuShare {
             1,
         );
         let wgpu_texture = device.create_texture_from_hal::<Dx12>(hal_tex, &wgpu_desc);
+        Ok((d3d11_tex, d3d11_tex_gl, nt_handle, alloc_size, wgpu_texture))
+    }
 
-        let fence = d3d12_device
-            .CreateFence(0, windows::Win32::Graphics::Direct3D12::D3D12_FENCE_FLAG_NONE)
-            .map_err(|e| format!("CreateFence failed: {e}"))?;
-        let fence_event = CreateEventA(None, false, false, PCSTR::null())
-            .map_err(|e| format!("CreateEventA failed: {e}"))?;
+    /// Resize only the shared textures while keeping D3D11 device, WGL interop
+    /// device, GL shader program, VAO, and VBO alive across drags.
+    pub fn resize(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> Result<wgpu::Texture, String> {
+        if self.width == width && self.height == height {
+            return Err("Unchanged size".into());
+        }
+        let _ = self.wait_gpu();
+        unsafe {
+            let (new_tex, new_tex_gl, new_nt_handle, new_alloc_size, wgpu_texture) =
+                Self::create_shared_textures(
+                    &self.d3d11_device,
+                    &self.d3d12_device,
+                    device,
+                    width,
+                    height,
+                    self.dxgi_format,
+                )?;
+            let old_tex = std::mem::replace(&mut self.d3d11_tex, new_tex);
+            let old_tex_gl = std::mem::replace(&mut self.d3d11_tex_gl, new_tex_gl);
+            let old_nt = std::mem::replace(&mut self.nt_handle, new_nt_handle);
+            if !old_nt.is_invalid() {
+                let _ = CloseHandle(old_nt);
+            }
+            self.alloc_size = new_alloc_size;
+            self.width = width;
+            self.height = height;
 
-        Ok((
-            wgpu_texture,
-            Self {
-                d3d11_device,
-                d3d11_context,
-                d3d11_tex,
-                d3d11_tex_gl,
-                d3d12_queue,
-                fence,
-                fence_event,
-                fence_value: 0,
-                nt_handle,
-                alloc_size,
-                gl: None,
-                width,
-                height,
-                wgpu_format,
-            },
-        ))
+            if let Some(gl) = self.gl.as_mut() {
+                if gl.tex_registered || gl.gl_tex != 0 {
+                    let pending = PendingGlTex {
+                        dx_device: gl.dx_device,
+                        dx_object: std::mem::replace(&mut gl.dx_object, HANDLE::default()),
+                        gl_tex: std::mem::replace(&mut gl.gl_tex, 0),
+                        mem_object: std::mem::replace(&mut gl.mem_object, 0),
+                        _d3d11_tex: old_tex,
+                        _d3d11_tex_gl: old_tex_gl,
+                    };
+                    gl.tex_registered = false;
+                    if !wglGetCurrentContext().is_invalid() {
+                        cleanup_pending_gl_tex(gl, pending);
+                    } else {
+                        self.pending_gl_cleanup.push(pending);
+                    }
+                }
+            }
+            Ok(wgpu_texture)
+        }
     }
 
     pub fn signal(&mut self) -> Result<(), String> {
@@ -457,9 +567,72 @@ impl GpuShare {
 
     pub fn ensure_gl(&mut self) -> Result<(), String> {
         unsafe {
-            if self.gl.is_none() {
-                self.gl = Some(self.create_gl_blit()?);
+            if let Some(gl) = self.gl.as_mut() {
+                for pending in self.pending_gl_cleanup.drain(..) {
+                    cleanup_pending_gl_tex(gl, pending);
+                }
+                if !gl.tex_registered {
+                    let fns = gl.fns;
+                    let mut gl_tex = 0u32;
+                    (fns.gen_textures)(1, &mut gl_tex);
+                    if gl.uses_wgl {
+                        let register = gl
+                            .wgl_register
+                            .ok_or_else(|| "wglDXRegisterObjectNV missing".to_string())?;
+                        let tex = if gl.needs_copy {
+                            &self.d3d11_tex_gl
+                        } else {
+                            &self.d3d11_tex
+                        };
+                        let mut dx_object = HANDLE::default();
+                        for acc in [WGL_ACCESS_READ_ONLY_NV, WGL_ACCESS_READ_WRITE_NV] {
+                            let _ = (fns.get_error)();
+                            SetLastError(windows::Win32::Foundation::WIN32_ERROR(0));
+                            let candidate = register(
+                                gl.dx_device,
+                                tex.as_raw() as *mut c_void,
+                                gl_tex,
+                                gl.tex_target,
+                                acc,
+                            );
+                            if !candidate.is_invalid() {
+                                dx_object = candidate;
+                                break;
+                            }
+                        }
+                        if dx_object.is_invalid() {
+                            (fns.delete_textures)(1, &gl_tex);
+                            return Err("wglDXRegisterObjectNV failed on resize".into());
+                        }
+                        gl.dx_object = dx_object;
+                    } else {
+                        match import_ext_memory(
+                            self.nt_handle,
+                            self.alloc_size,
+                            self.width,
+                            self.height,
+                            &fns,
+                            gl_tex,
+                        ) {
+                            Ok(mem) => gl.mem_object = mem,
+                            Err(err) => {
+                                (fns.delete_textures)(1, &gl_tex);
+                                return Err(err);
+                            }
+                        }
+                    }
+                    const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
+                    const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
+                    const GL_NEAREST: i32 = 0x2600;
+                    (fns.bind_texture)(gl.tex_target, gl_tex);
+                    (fns.tex_parameteri)(gl.tex_target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                    (fns.tex_parameteri)(gl.tex_target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                    gl.gl_tex = gl_tex;
+                    gl.tex_registered = true;
+                }
+                return Ok(());
             }
+            self.gl = Some(self.create_gl_blit()?);
         }
         Ok(())
     }
@@ -487,13 +660,12 @@ impl GpuShare {
                 return Err("wglDXLockObjectsNV failed".into());
             }
             restore_gl_target(gl.fns, &saved);
-            let result = draw_textured_quad(gl, cover_grid, clear_rgb);
+            let result = draw_textured_quad(gl, saved.viewport, cover_grid, clear_rgb);
             let _ = unlock(gl.dx_device, 1, &mut handle);
             restore_gl_target(gl.fns, &saved);
             result
         } else {
-            restore_gl_target(gl.fns, &saved);
-            let result = draw_textured_quad(gl, cover_grid, clear_rgb);
+            let result = draw_textured_quad(gl, saved.viewport, cover_grid, clear_rgb);
             restore_gl_target(gl.fns, &saved);
             result
         }
@@ -582,75 +754,93 @@ impl GpuShare {
     }
 
     unsafe fn try_ext_memory(&self, fns: &GlFns, gl_tex: u32) -> Result<u32, String> {
-        let import: GlImportMemoryWin32HandleExt = match load_fn("glImportMemoryWin32HandleEXT") {
-            Ok(f) => f,
-            Err(_) => {
-                return Err(
-                    "GL_EXT_memory_object_win32 missing; GPU present needs WGL or this extension"
-                        .into(),
-                );
-            }
-        };
-        let create_mem: GlCreateMemoryObjectsExt = load_fn("glCreateMemoryObjectsEXT")?;
-        let storage: GlTexStorageMem2DExt = load_fn("glTexStorageMem2DEXT")?;
+        import_ext_memory(
+            self.nt_handle,
+            self.alloc_size,
+            self.width,
+            self.height,
+            fns,
+            gl_tex,
+        )
+    }
+}
 
-        let handle_types = [
-            GL_HANDLE_TYPE_D3D11_IMAGE_EXT,
-            GL_HANDLE_TYPE_D3D12_RESOURCE_EXT,
-        ];
-        let internals = [GL_RGBA8, GL_SRGB8_ALPHA8];
-        for handle_type in handle_types {
-            let mut dup = HANDLE::default();
-            if DuplicateHandle(
-                GetCurrentProcess(),
-                self.nt_handle,
-                GetCurrentProcess(),
-                &mut dup,
-                0,
-                false,
-                DUPLICATE_SAME_ACCESS,
-            )
-            .is_err()
-            {
-                continue;
-            }
-            let mut mem = 0u32;
-            create_mem(1, &mut mem);
-            if mem == 0 {
-                let _ = CloseHandle(dup);
-                continue;
-            }
-            let _ = (fns.get_error)();
-            import(mem, self.alloc_size, handle_type, dup.0);
-            if (fns.get_error)() != 0 {
-                if let Ok(delete) = load_fn::<GlDeleteMemoryObjectsExt>("glDeleteMemoryObjectsEXT") {
-                    delete(1, &mem);
-                }
-                continue;
-            }
-            for internal in internals {
-                (fns.bind_texture)(GL_TEXTURE_2D, gl_tex);
-                let _ = (fns.get_error)();
-                storage(
-                    GL_TEXTURE_2D,
-                    1,
-                    internal,
-                    self.width as i32,
-                    self.height as i32,
-                    mem,
-                    0,
-                );
-                if (fns.get_error)() == 0 {
-                    (fns.bind_texture)(GL_TEXTURE_2D, 0);
-                    return Ok(mem);
-                }
-            }
+unsafe fn import_ext_memory(
+    nt_handle: HANDLE,
+    alloc_size: u64,
+    width: u32,
+    height: u32,
+    fns: &GlFns,
+    gl_tex: u32,
+) -> Result<u32, String> {
+    let import: GlImportMemoryWin32HandleExt = match load_fn("glImportMemoryWin32HandleEXT") {
+        Ok(f) => f,
+        Err(_) => {
+            return Err(
+                "GL_EXT_memory_object_win32 missing; GPU present needs WGL or this extension"
+                    .into(),
+            );
+        }
+    };
+    let create_mem: GlCreateMemoryObjectsExt = load_fn("glCreateMemoryObjectsEXT")?;
+    let storage: GlTexStorageMem2DExt = load_fn("glTexStorageMem2DEXT")?;
+
+    let handle_types = [
+        GL_HANDLE_TYPE_D3D11_IMAGE_EXT,
+        GL_HANDLE_TYPE_D3D12_RESOURCE_EXT,
+    ];
+    let internals = [GL_RGBA8, GL_SRGB8_ALPHA8];
+    for handle_type in handle_types {
+        let mut dup = HANDLE::default();
+        if DuplicateHandle(
+            GetCurrentProcess(),
+            nt_handle,
+            GetCurrentProcess(),
+            &mut dup,
+            0,
+            false,
+            DUPLICATE_SAME_ACCESS,
+        )
+        .is_err()
+        {
+            continue;
+        }
+        let mut mem = 0u32;
+        create_mem(1, &mut mem);
+        if mem == 0 {
+            let _ = CloseHandle(dup);
+            continue;
+        }
+        let _ = (fns.get_error)();
+        import(mem, alloc_size, handle_type, dup.0);
+        if (fns.get_error)() != 0 {
             if let Ok(delete) = load_fn::<GlDeleteMemoryObjectsExt>("glDeleteMemoryObjectsEXT") {
                 delete(1, &mem);
             }
+            continue;
         }
-        Err("glImportMemoryWin32HandleEXT / glTexStorageMem2DEXT failed".into())
+        for internal in internals {
+            (fns.bind_texture)(GL_TEXTURE_2D, gl_tex);
+            let _ = (fns.get_error)();
+            storage(
+                GL_TEXTURE_2D,
+                1,
+                internal,
+                width as i32,
+                height as i32,
+                mem,
+                0,
+            );
+            if (fns.get_error)() == 0 {
+                (fns.bind_texture)(GL_TEXTURE_2D, 0);
+                return Ok(mem);
+            }
+        }
+        if let Ok(delete) = load_fn::<GlDeleteMemoryObjectsExt>("glDeleteMemoryObjectsEXT") {
+            delete(1, &mem);
+        }
     }
+    Err("glImportMemoryWin32HandleEXT / glTexStorageMem2DEXT failed".into())
 }
 
 unsafe fn load_gl_fns() -> Result<GlFns, String> {
@@ -692,6 +882,10 @@ unsafe fn load_gl_fns() -> Result<GlFns, String> {
         get_integerv: load_fn("glGetIntegerv")?,
         get_floatv: load_fn("glGetFloatv")?,
         delete_shader: load_fn("glDeleteShader")?,
+        delete_textures: load_fn("glDeleteTextures")?,
+        delete_program: load_fn("glDeleteProgram")?,
+        delete_vertex_arrays: load_fn("glDeleteVertexArrays")?,
+        delete_buffers: load_fn("glDeleteBuffers")?,
         get_error: load_fn("glGetError")?,
         depth_mask: load_fn("glDepthMask")?,
         color_mask: load_fn("glColorMask")?,
@@ -724,13 +918,21 @@ unsafe fn finish_gl_blit(
     let depth_loc = (fns.get_uniform_location)(program, depth_name.as_ptr());
     let cover_loc = (fns.get_uniform_location)(program, cover_name.as_ptr());
     let clear_loc = (fns.get_uniform_location)(program, clear_name.as_ptr());
-    let (wgl_lock, wgl_unlock) = if uses_wgl {
+    let (wgl_lock, wgl_unlock, wgl_register, wgl_unreg, wgl_close) = if uses_wgl {
         (
             Some(load_fn("wglDXLockObjectsNV")?),
             Some(load_fn("wglDXUnlockObjectsNV")?),
+            Some(load_fn("wglDXRegisterObjectNV")?),
+            load_fn("wglDXUnregisterObjectNV").ok(),
+            load_fn("wglDXCloseDeviceNV").ok(),
         )
     } else {
-        (None, None)
+        (None, None, None, None, None)
+    };
+    let delete_mem = if mem_object != 0 {
+        load_fn("glDeleteMemoryObjectsEXT").ok()
+    } else {
+        None
     };
     Ok(GlBlit {
         fns,
@@ -743,14 +945,35 @@ unsafe fn finish_gl_blit(
         vbo,
         uses_wgl,
         needs_copy,
+        tex_registered: true,
         mem_object,
         wgl_lock,
         wgl_unlock,
+        wgl_register,
+        wgl_unreg,
+        wgl_close,
+        delete_mem,
         tex_loc,
         depth_loc,
         cover_loc,
         clear_loc,
     })
+}
+
+unsafe fn cleanup_pending_gl_tex(gl: &GlBlit, pending: PendingGlTex) {
+    if gl.uses_wgl && !pending.dx_object.is_invalid() {
+        if let Some(unreg) = gl.wgl_unreg {
+            unreg(pending.dx_device, pending.dx_object);
+        }
+    }
+    if pending.gl_tex != 0 {
+        (gl.fns.delete_textures)(1, &pending.gl_tex);
+    }
+    if pending.mem_object != 0 {
+        if let Some(del) = gl.delete_mem {
+            del(1, &pending.mem_object);
+        }
+    }
 }
 
 unsafe fn compile_shader(fns: &GlFns, kind: u32, src: &[u8]) -> Result<u32, String> {
@@ -896,6 +1119,7 @@ struct GlTarget {
 
 unsafe fn draw_textured_quad(
     blit: &GlBlit,
+    viewport: [i32; 4],
     cover_grid: bool,
     clear_rgb: [f32; 3],
 ) -> Result<(), String> {
@@ -915,12 +1139,10 @@ unsafe fn draw_textured_quad(
     const GL_BLEND_DST_RGB: u32 = 0x80C8;
     const GL_BLEND_SRC_ALPHA: u32 = 0x80CB;
     const GL_BLEND_DST_ALPHA: u32 = 0x80CA;
-    const GL_VIEWPORT: u32 = 0x0BA2;
     const GL_SCISSOR_TEST: u32 = 0x0C11;
     const GL_ALWAYS: u32 = 0x0207;
     const GL_ONE: u32 = 1;
     const GL_ZERO: u32 = 0;
-    const GL_ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
     const GL_SAMPLE_ALPHA_TO_COVERAGE: u32 = 0x809E;
     const GL_FRAMEBUFFER_SRGB: u32 = 0x8DB9;
 
@@ -934,7 +1156,6 @@ unsafe fn draw_textured_quad(
     let mut prev_color_mask = [1u8, 1, 1, 1];
     let mut prev_blend = [1i32, 0, 1, 0];
     let mut clear_z = 1.0f32;
-    let mut viewport = [0i32; 4];
     (fns.get_integerv)(GL_CURRENT_PROGRAM, &mut prev_program);
     (fns.get_integerv)(GL_VERTEX_ARRAY_BINDING, &mut prev_vao);
     (fns.get_integerv)(GL_ARRAY_BUFFER_BINDING, &mut prev_vbo);
@@ -953,7 +1174,6 @@ unsafe fn draw_textured_quad(
     (fns.get_integerv)(GL_BLEND_SRC_ALPHA, &mut prev_blend[2]);
     (fns.get_integerv)(GL_BLEND_DST_ALPHA, &mut prev_blend[3]);
     (fns.get_floatv)(GL_DEPTH_CLEAR_VALUE, &mut clear_z);
-    (fns.get_integerv)(GL_VIEWPORT, viewport.as_mut_ptr());
     let depth_on = (fns.is_enabled)(GL_DEPTH_TEST) != 0;
     let blend_on = (fns.is_enabled)(GL_BLEND) != 0;
     let a2c_on = (fns.is_enabled)(GL_SAMPLE_ALPHA_TO_COVERAGE) != 0;
@@ -1038,27 +1258,64 @@ unsafe fn draw_textured_quad(
 
 impl Drop for GpuShare {
     fn drop(&mut self) {
+        let _ = self.wait_gpu();
         if let Some(gl) = self.gl.take() {
             unsafe {
+                // Always release the WGL/D3D interop link (as before), even without a
+                // current GL context; GL object deletes still need one.
                 if gl.uses_wgl {
-                    if let Ok(unreg) =
-                        load_fn::<WglDxUnregisterObjectNv>("wglDXUnregisterObjectNV")
-                    {
-                        unreg(gl.dx_device, gl.dx_object);
+                    if let Some(unreg) = gl.wgl_unreg {
+                        // Pending (pre-resize) objects belong to the same interop device.
+                        for pending in &self.pending_gl_cleanup {
+                            if !pending.dx_object.is_invalid() {
+                                unreg(pending.dx_device, pending.dx_object);
+                            }
+                        }
                     }
-                    if let Ok(close) = load_fn::<WglDxCloseDeviceNv>("wglDXCloseDeviceNV") {
-                        close(gl.dx_device);
+                    if !gl.dx_object.is_invalid() {
+                        if let Some(unreg) = gl.wgl_unreg {
+                            unreg(gl.dx_device, gl.dx_object);
+                        }
+                    }
+                    if !gl.dx_device.is_invalid() {
+                        if let Some(close) = gl.wgl_close {
+                            close(gl.dx_device);
+                        }
                     }
                 }
-                if gl.mem_object != 0 {
-                    if let Ok(delete) =
-                        load_fn::<GlDeleteMemoryObjectsExt>("glDeleteMemoryObjectsEXT")
-                    {
-                        delete(1, &gl.mem_object);
+                let has_gl = !wglGetCurrentContext().is_invalid();
+                if has_gl {
+                    for pending in self.pending_gl_cleanup.drain(..) {
+                        if pending.gl_tex != 0 {
+                            (gl.fns.delete_textures)(1, &pending.gl_tex);
+                        }
+                        if pending.mem_object != 0 {
+                            if let Some(del) = gl.delete_mem {
+                                del(1, &pending.mem_object);
+                            }
+                        }
+                    }
+                    if gl.gl_tex != 0 {
+                        (gl.fns.delete_textures)(1, &gl.gl_tex);
+                    }
+                    if gl.mem_object != 0 {
+                        if let Some(delete) = gl.delete_mem {
+                            delete(1, &gl.mem_object);
+                        }
+                    }
+                    if gl.program != 0 {
+                        (gl.fns.delete_program)(gl.program);
+                    }
+                    if gl.vao != 0 {
+                        (gl.fns.delete_vertex_arrays)(1, &gl.vao);
+                    }
+                    if gl.vbo != 0 {
+                        (gl.fns.delete_buffers)(1, &gl.vbo);
                     }
                 }
             }
         }
+        self.pending_gl_cleanup.clear();
         unsafe {
             if !self.nt_handle.is_invalid() {
                 let _ = CloseHandle(self.nt_handle);

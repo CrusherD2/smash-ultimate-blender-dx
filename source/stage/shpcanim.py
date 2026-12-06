@@ -452,6 +452,9 @@ class SUB_OP_bake_shpc_multipliers(Operator):
 
 @persistent
 def shpc_frame_change(scene):
+    from ..swing.live_physics import is_sampling
+    if is_sampling():
+        return
     for obj in scene.objects:
         if not obj.get(ROOT_MARKER):
             continue

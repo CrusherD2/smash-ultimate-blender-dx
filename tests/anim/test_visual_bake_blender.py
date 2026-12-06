@@ -168,4 +168,108 @@ def check_same_armature_and_rollback():
 
 
 check_same_armature_and_rollback()
+
+
+def check_live_samples_no_temp_scene_override_leak():
+    """Yielding from _live_samples must not leave a temp scene override active.
+
+    Otherwise progress redraws (or any bpy.ops call with a window override)
+    crash Blender 5.2 in deg_update_eval_copy_datablock when the destination
+    armature is in POSE mode and extra objects exist in the scene.
+    """
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    source, dest = rig('Source'), rig('Destination')
+    # Add an unrelated object so _evaluation_scene allocates __ultimate_bake_eval.
+    extra = bpy.data.objects.new('Mesh', bpy.data.meshes.new('Mesh'))
+    bpy.context.collection.objects.link(extra)
+    c = dest.pose.bones['root'].constraints.new('COPY_TRANSFORMS')
+    c.target, c.subtarget = source, 'root'
+    actions = [clip(source, 'ClipA'), clip(source, 'ClipB')]
+
+    bpy.context.view_layer.objects.active = dest
+    dest.select_set(True)
+    bpy.ops.object.mode_set(mode='POSE')
+
+    orig_scene = bpy.context.scene
+    orig_vl = bpy.context.view_layer
+    names = [b.name for b in dest.pose.bones]
+    bases = [list(map(list, obj.matrix_basis)) for obj in (source, dest)]
+    slots = [None] * len(actions)
+
+    yielded = 0
+    for _index, _result in baker._live_samples(bpy.context, source, dest, actions, names, bases, slots):
+        yielded += 1
+        assert bpy.context.scene == orig_scene, 'temp eval scene leaked across yield'
+        assert bpy.context.view_layer == orig_vl, 'temp eval view_layer leaked across yield'
+        # Exact pattern that crashed Blender 5.2 when temp_override(scene=tmp) leaked.
+        with bpy.context.temp_override(window=bpy.context.window):
+            bpy.ops.pose.select_all(action='DESELECT')
+    assert yielded == len(actions)
+    print('PASS live_samples does not leak temp_override across yields (Blender 5.2 crash guard)')
+
+
+check_live_samples_no_temp_scene_override_leak()
+
+
+def check_unkeyed_bones_skipped_in_retarget_bake():
+    """Retarget bake must not write keyframes for unmapped or unkeyed bones."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    source, dest = rig('Source'), rig('Destination')
+    # Only root and child are mapped; rest and helper_RET are unmapped.
+    for name in ('root', 'child'):
+        c = dest.pose.bones[name].constraints.new('COPY_TRANSFORMS')
+        c.target, c.subtarget = source, name
+    # Dense clip keys root + child; sparse clip keys only root.
+    dense = clip(source, 'Dense', sparse=False)
+    sparse = clip(source, 'SparseOnlyRoot', sparse=True)
+    # Rest-keyed clip explicitly keys child at exact rest pose.
+    baker.assign_action(source.animation_data, None)
+    baker._reset_pose(source)
+    rest_keyed = bpy.data.actions.new('RestKeyedChild')
+    baker.assign_action(source.animation_data, rest_keyed)
+    source.pose.bones['child'].location = (0.0, 0.0, 0.0)
+    source.pose.bones['child'].keyframe_insert('location', frame=1)
+
+    pairs = baker.bake_visual_actions(
+        bpy.context, source, dest, [dense, sparse, rest_keyed], parallel=False,
+        skip_unkeyed=True,
+    )
+    from _ultimate_bake_worker.source.anim.fcurve_compat import get_all_action_fcurves
+
+    def keyed_bones(act):
+        out = set()
+        obj_keys = False
+        for fc in get_all_action_fcurves(act, id_type='OBJECT'):
+            if fc.data_path.startswith('pose.bones["'):
+                out.add(fc.data_path.split('pose.bones["', 1)[1].split('"]', 1)[0])
+            elif fc.data_path in {'location', 'rotation_quaternion', 'rotation_euler', 'rotation_axis_angle', 'scale'}:
+                obj_keys = True
+        return out, obj_keys
+
+    dense_bones, dense_obj = keyed_bones(pairs[0][1])
+    sparse_bones, sparse_obj = keyed_bones(pairs[1][1])
+    rest_bones, rest_obj = keyed_bones(pairs[2][1])
+
+    assert dense_bones == {'root', 'child'} and not dense_obj, (dense_bones, dense_obj)
+    assert sparse_bones == {'root'} and not sparse_obj, (sparse_bones, sparse_obj)
+    assert rest_bones == {'child'} and not rest_obj, (rest_bones, rest_obj)
+
+    # Switching Dense -> Sparse via load_baked_action resets unkeyed child to rest.
+    baker.load_baked_action(dest, pairs[0][1])
+    bpy.context.scene.frame_set(3)
+    bpy.context.view_layer.update()
+    assert abs(dest.pose.bones['child'].location.x - 1.2) < 1e-4
+    baker.load_baked_action(dest, pairs[1][1])
+    bpy.context.scene.frame_set(3)
+    bpy.context.view_layer.update()
+    assert abs(dest.pose.bones['child'].location.x) < 1e-5
+    # Off by default: every bone is written, rest keys included, as before PR #5.
+    sparse_again = clip(source, 'SparseDefault', sparse=True)
+    full = baker.bake_visual_actions(bpy.context, source, dest, [sparse_again], parallel=False)
+    full_bones, _ = keyed_bones(full[0][1])
+    assert full_bones == {pb.name for pb in dest.pose.bones}, full_bones
+    print('PASS retarget bake skips unmapped/unkeyed bones and resets pose on action switch')
+
+
+check_unkeyed_bones_skipped_in_retarget_bake()
 print('ALL VISUAL BAKE TESTS PASSED')

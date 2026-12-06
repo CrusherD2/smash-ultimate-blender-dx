@@ -24,9 +24,21 @@ import zipfile
 import bpy
 import numpy as np
 
-URL = ("https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/"
-       "realesrgan-ncnn-vulkan-20220424-windows.zip")
-HASH = "abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d"
+from ....core.bundled_tools import ensure_runnable
+
+_RELEASE = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/"
+# Official portable builds (the macOS one is a universal arm64 + x86_64 binary).
+PACKAGES = {
+    'win32': ("realesrgan-ncnn-vulkan-20220424-windows.zip",
+              "abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d"),
+    'linux': ("realesrgan-ncnn-vulkan-20220424-ubuntu.zip",
+              "e5aa6eb131234b87c0c51f82b89390f5e3e642b7b70f2b9bbe95b6a285a40c96"),
+    'darwin': ("realesrgan-ncnn-vulkan-20220424-macos.zip",
+               "e0ad05580abfeb25f8d8fb55aaf7bedf552c375b5b4d9bd3c8d59764d2cc333a"),
+}
+_PACKAGE = PACKAGES.get(sys.platform)
+URL = _RELEASE + _PACKAGE[0] if _PACKAGE else ""
+HASH = _PACKAGE[1] if _PACKAGE else ""
 MAX_DOWNLOAD = 128 * 1024 * 1024
 MAX_SIZE = 16384
 WRAP_PAD = 16
@@ -39,8 +51,16 @@ MODELS = (
 COLOR, NORMAL, DATA = 'COLOR', 'NORMAL', 'DATA'
 
 
+def _data_home() -> Path:
+    if sys.platform == 'win32':
+        return Path(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir())
+    if sys.platform == 'darwin':
+        return Path.home() / 'Library' / 'Application Support'
+    return Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share')
+
+
 def runtime_dir() -> Path:
-    base = os.environ.get('LOCALAPPDATA') or tempfile.gettempdir()
+    base = _data_home()
     return Path(base) / 'Smash Ultimate Blender Deluxe' / 'upscalers' / 'realesrgan-20220424'
 
 
@@ -60,8 +80,8 @@ def installed(folder: Path | None = None) -> bool:
 
 
 def install_unavailable_reason() -> str:
-    if sys.platform != 'win32':
-        return "Automatic install is Windows only; place realesrgan-ncnn-vulkan and its models in " + str(runtime_dir())
+    if not URL:
+        return "No official upscaler build for this platform; place realesrgan-ncnn-vulkan and its models in " + str(runtime_dir())
     if not getattr(bpy.app, 'online_access', True):
         return "Enable Allow Online Access in Preferences > System to download the upscaler"
     return ""
@@ -99,6 +119,7 @@ def extract(data: bytes, folder: Path):
                 shutil.copyfileobj(source, destination)
     if not installed(folder):
         raise RuntimeError("Upscaler package is missing required files")
+    ensure_runnable(executable(folder))
 
 
 def install(progress=None, folder: Path | None = None):
@@ -205,6 +226,7 @@ def infer(rgb: np.ndarray, model: str, wrap: bool, folder: Path | None = None) -
     folder = folder or runtime_dir()
     if not installed(folder):
         raise RuntimeError("Install the AI upscaler first")
+    ensure_runnable(executable(folder))
     height, width = rgb.shape[:2]
     pad = WRAP_PAD if wrap else 0
     if pad:

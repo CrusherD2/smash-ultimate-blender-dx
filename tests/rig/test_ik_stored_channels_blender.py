@@ -176,4 +176,139 @@ assert not [g.name for g in old.animation_data.action.layers[0].strips[0].channe
             if g.name.startswith('BL_SUB_IK_') and not g.channels]
 assert keys_before > 0
 assert not ik.unmatched(old, old.animation_data.action)
+# Arms-only rev-4 rigs have no unstored foot/toe bones and should not prompt for rev-5 upgrade.
+old.data[upgrade.REVISION_KEY] = 4
+assert not upgrade.needs_update(old)
+
+
+def build_legs(name, split_toes=True):
+    data = bpy.data.armatures.new(name)
+    obj = bpy.data.objects.new(name, data)
+    bpy.context.scene.collection.objects.link(obj)
+    for other in bpy.context.selected_objects:
+        other.select_set(False)
+    bpy.context.view_layer.objects.active = obj
+    obj.select_set(True)
+    bpy.ops.object.mode_set(mode='EDIT')
+    hip = data.edit_bones.new('Hip')
+    hip.head, hip.tail = (0, 0, 4), (0, 0, 5)
+    for side, x in (('L', 1), ('R', -1)):
+        parent = hip
+        specs = [
+            ('Leg', (x * 0.6, 0, 3.8), (x * 0.6, -0.2, 2.0)),
+            ('Knee', (x * 0.6, -0.2, 2.0), (x * 0.6, 0.0, 0.2)),
+            ('Foot', (x * 0.6, 0.0, 0.2), (x * 0.6, -0.6, 0.0)),
+        ]
+        if split_toes:
+            specs.extend([
+                ('Toe1', (x * 0.6, -0.6, 0.0), (x * 0.6, -0.9, 0.0)),
+                ('Toe2', (x * 0.6, -0.9, 0.0), (x * 0.6, -1.2, 0.0)),
+            ])
+        else:
+            specs.append(('Toe', (x * 0.6, -0.6, 0.0), (x * 0.6, -1.0, 0.0)))
+        for bone_name, head, tail in specs:
+            bone = data.edit_bones.new(bone_name + side)
+            bone.head, bone.tail, bone.parent = head, tail, parent
+            parent = bone
+    bpy.ops.object.mode_set(mode='POSE')
+    pb = obj.pose.bones
+    toe_parts = ('Toe1', 'Toe2') if split_toes else ('Toe',)
+    for frame in (1, 5, 10, 15, 20):
+        t = frame / 20
+        swing = 0.8 if frame == 10 else 0.0
+        for side in SIDES:
+            for bone_name in ('Leg', 'Knee', 'Foot', *toe_parts):
+                pb[bone_name + side].rotation_mode = 'XYZ'
+            pb['Leg' + side].rotation_euler = (-0.25 * t, 0.1, 0.05 * t)
+            pb['Knee' + side].rotation_euler = (0.4 + 0.2 * t, 0.0, 0.0)
+            pb['Foot' + side].rotation_euler = (-0.15 * t, 0.05, 0.0)
+            for idx, bone_name in enumerate(toe_parts):
+                pb[bone_name + side].rotation_euler = (0.2 * t + swing * (1.0 - 0.2 * idx), 0.05 * t, 0.0)
+            for bone_name in ('Leg', 'Knee', 'Foot', *toe_parts):
+                pb[bone_name + side].keyframe_insert('rotation_euler', frame=frame)
+    return obj
+
+
+# Legs with split toes: BL_SUB_IK_FootTarget* lives on FootRollIK* and BL_SUB_IK_ToeBasis* lives on ToeIK*.
+bpy.data.objects.remove(old)
+leg_watch = [name + side for side in SIDES for name in ('Leg', 'Knee', 'Foot', 'Toe1', 'Toe2')]
+legs = build_legs('StoredLegRig', split_toes=True)
+leg_fk = matrices(legs, leg_watch)
+ik.create_controls(bpy.context, legs, 'LEGS')
+rig._set_ik_enabled(bpy.context, legs, True, limbs='LEGS')
+ik.match(bpy.context, legs, 'LEGS', entire=True, key=True)
+leg_error = worst(legs, leg_fk)
+assert leg_error < 2e-4, ('leg match', leg_error)
+leg_hidden = stored_hidden(legs)
+for side in SIDES:
+    assert {ik.PREFIX + 'FootTarget' + side, ik.PREFIX + 'ToeBasis' + side} <= leg_hidden, leg_hidden
+    roll_path = legs.pose.bones['FootRollIK' + side].path_from_id()
+    toe_path = legs.pose.bones['ToeIK' + side].path_from_id()
+    roll_owned = [fc for fc in curves(legs) if fc.data_path.startswith(roll_path + '["_IK ')]
+    toe_owned = [fc for fc in curves(legs) if fc.data_path.startswith(toe_path + '["_IK ')]
+    assert roll_owned and all(fc.group and fc.group.name == 'FootRollIK' + side and fc.hide for fc in roll_owned)
+    assert toe_owned and all(fc.group and fc.group.name == 'ToeIK' + side and fc.hide for fc in toe_owned)
+assert not any(fc.data_path.startswith('pose.bones["BL_SUB_IK_') for fc in curves(legs))
+
+# Deleting FootRollIK* and ToeIK* keys on 6-14 deletes the stored FootTarget/ToeBasis keys too.
+scene.frame_set(10)
+bpy.context.view_layer.update()
+toe1_before_delete = legs.pose.bones['Toe1L'].matrix.copy()
+foot_controls = tuple(legs.pose.bones[name + side].path_from_id()
+                      for side in SIDES for name in ('FootRollIK', 'ToeIK'))
+for fc in curves(legs):
+    if fc.data_path.startswith(foot_controls):
+        for key in reversed(list(fc.keyframe_points)):
+            if 6 <= key.co.x <= 14:
+                fc.keyframe_points.remove(key, fast=True)
+        fc.update()
+scene.frame_set(10)
+bpy.context.view_layer.update()
+toe_basis_rot = next(fc for fc in curves(legs)
+                     if fc.data_path.endswith('["_IK Solve ToeBasisL Rotation"]') and fc.array_index == 1)
+foot_target_rot = next(fc for fc in curves(legs)
+                       if fc.data_path.endswith('["_IK Solve FootTargetL Rotation"]') and fc.array_index == 0)
+assert not any(6 <= key.co.x <= 14 for key in toe_basis_rot.keyframe_points)
+assert not any(6 <= key.co.x <= 14 for key in foot_target_rot.keyframe_points)
+basis_pb = legs.pose.bones[ik.PREFIX + 'ToeBasisL']
+assert abs(basis_pb.rotation_quaternion[1] - toe_basis_rot.evaluate(10)) < 1e-6
+toe1_diff = max(abs(a - b) for r1, r2 in zip(legs.pose.bones['Toe1L'].matrix, toe1_before_delete)
+                for a, b in zip(r1, r2))
+assert toe1_diff > 0.2, ('Toe1L kept stale frame-10 basis key after ToeIK delete', toe1_diff)
+
+ik.remove(bpy.context, legs, 'LEGS')
+assert not [d.data_path for d in legs.animation_data.drivers if 'BL_SUB_IK_' in d.data_path]
+assert not any('["_IK ' in fc.data_path for fc in curves(legs))
+
+# Rev-4 leg rig (limb stored on FootIK, but FootTarget/ToeBasis still directly keyed): Update IK Rig moves them cleanly.
+bpy.data.objects.remove(legs)
+rev4_legs = build_legs('Rev4LegRig', split_toes=True)
+rev4_fk = matrices(rev4_legs, leg_watch)
+orig_foot_pairs = ik._foot_store_pairs
+ik._foot_store_pairs = lambda *_args: ()
+try:
+    ik.create_controls(bpy.context, rev4_legs, 'LEGS')
+    rig._set_ik_enabled(bpy.context, rev4_legs, True, limbs='LEGS')
+    ik.match(bpy.context, rev4_legs, 'LEGS', entire=True, key=True)
+finally:
+    ik._foot_store_pairs = orig_foot_pairs
+assert any(fc.data_path.startswith('pose.bones["BL_SUB_IK_FootTargetL"]') for fc in curves(rev4_legs))
+assert any(fc.data_path.startswith('pose.bones["BL_SUB_IK_ToeBasisL"]') for fc in curves(rev4_legs))
+rev4_legs.data[upgrade.REVISION_KEY] = 4
+rev4_before = matrices(rev4_legs, leg_watch)
+assert upgrade.needs_update(rev4_legs)
+upgrade.update_in_place(bpy.context, rev4_legs)
+assert not upgrade.needs_update(rev4_legs)
+assert rev4_legs.data[upgrade.REVISION_KEY] == upgrade.CURRENT_REVISION
+assert worst(rev4_legs, rev4_before) < 1e-6, worst(rev4_legs, rev4_before)
+assert worst(rev4_legs, rev4_fk) < 2e-4
+assert not any(fc.data_path.startswith('pose.bones["BL_SUB_IK_') for fc in curves(rev4_legs))
+for side in SIDES:
+    roll_path = rev4_legs.pose.bones['FootRollIK' + side].path_from_id()
+    toe_path = rev4_legs.pose.bones['ToeIK' + side].path_from_id()
+    moved_roll = [fc for fc in curves(rev4_legs) if fc.data_path.startswith(roll_path + '["_IK ')]
+    moved_toe = [fc for fc in curves(rev4_legs) if fc.data_path.startswith(toe_path + '["_IK ')]
+    assert moved_roll and all(fc.hide for fc in moved_roll)
+    assert moved_toe and all(fc.hide for fc in moved_toe)
+assert not ik.unmatched(rev4_legs, rev4_legs.animation_data.action)
 print('IK STORED CHANNELS PASSED')

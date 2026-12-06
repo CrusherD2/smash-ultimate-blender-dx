@@ -194,7 +194,19 @@ with tempfile.TemporaryDirectory() as folder:
     )
     anim = addon.dependencies.ssbh_data_py.anim_data.read_anim(file)
     nodes = next(g.nodes for g in anim.groups if g.group_type.name == 'Transform')
-    assert set(n.name for n in nodes) == set(names)
+    exported = set(n.name for n in nodes)
+    assert exported <= set(names), exported - set(names)
+    # Rig export writes only animated bones; any bone left out must stay at rest.
+    for name in set(names) - exported:
+        bone = obj.pose.bones[name]
+        rest = (
+            export.get_smash_transform(
+                bone.parent.bone.matrix_local.inverted_safe() @ bone.bone.matrix_local)
+            if bone.parent else export.get_smash_root_matrix(bone.bone.matrix_local)
+        )
+        for frame, mats in frames.items():
+            error = max(abs(mats[name][i][j] - rest[i][j]) for i in range(4) for j in range(4))
+            assert error < 0.0003, ('unexported bone moved', name, frame, error)
     worst = 0
     for node in nodes:
         for index, value in enumerate(node.tracks[0].values):

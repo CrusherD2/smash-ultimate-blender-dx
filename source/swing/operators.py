@@ -15,6 +15,7 @@ from ..model.tools import create_meshes
 from ..core.blender_compat import ensure_bone_collection
 from ..core.param_labels import add_hash_label, batch_add_hash_labels, deferred_hash_labels, load_param_labels
 from .sub_swing_data import *
+from .sub_swing_data import _active_chain_and_bone, _BONE_VALUE_PROPS, _BONE_ARRAY_PROPS
 import os
 import importlib.util
 import re
@@ -90,18 +91,20 @@ def fill_armature_swing_bones(context):
 def fill_armature_swing_bone_children(context: Context, swing_bone_name: str):
     ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
     ssd.armature_swing_bone_children.clear()
+    arma_data: bpy.types.Armature = context.object.data
+    start_bone = arma_data.bones.get(swing_bone_name)
+    if start_bone is None:
+        return
     # Re-add the original back into the list, since a chain of 1 is valid.
     swing_bone_child = ssd.armature_swing_bone_children.add()
     swing_bone_child.name = swing_bone_name
-    arma_data: bpy.types.Armature = context.object.data
-    bone: bpy.types.Bone
-    for bone in arma_data.bones[swing_bone_name].children_recursive:
+    for bone in start_bone.children_recursive:
         if bone.name.startswith('S_') and not bone.name.endswith('_null'):
             swing_bone_child = ssd.armature_swing_bone_children.add()
             swing_bone_child.name = bone.name
 
 def start_bone_name_update(self, context):
-    if self.start_bone_name != '':
+    if self.start_bone_name != '' and context.object and context.object.type == 'ARMATURE':
         fill_armature_swing_bone_children(context, self.start_bone_name)
 
 def is_one_child_only_chain(bone: bpy.types.Bone) -> tuple[bool, bpy.types.Bone]:
@@ -124,8 +127,12 @@ class SUB_OP_add_null_swing_bones(Operator):
     @classmethod
     def poll(cls, context):
         armature = context.object
-        return (armature is not None and armature.type == 'ARMATURE' and armature.data.is_editable
-                and context.mode in {'EDIT_ARMATURE', 'POSE'})
+        if armature is None or armature.type != 'ARMATURE' or not armature.data.is_editable:
+            return False
+        if context.mode not in {'EDIT_ARMATURE', 'POSE'}:
+            cls.poll_message_set('Switch to Edit or Pose Mode to add null swing bones')
+            return False
+        return True
 
     def execute(self, context):
         armature = context.object.data
@@ -191,6 +198,10 @@ class SUB_OP_swing_bone_chain_add(Operator):
 
     start_bone_name: StringProperty(name='Start Bone Name', default='', update=start_bone_name_update)
     end_bone_name: StringProperty(name='End Bone Name', default='')
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.object and context.object.type == 'ARMATURE')
 
     def invoke(self, context: Context, event):
         wm = context.window_manager
@@ -480,6 +491,35 @@ class SUB_OP_swing_bone_chain_auto_detect(Operator):
         
         return (start_bone, end_bone, bones_in_chain)
 
+def _remove_preview_object(obj):
+    if obj is None:
+        return
+    try:
+        mesh = obj.data if obj.type == 'MESH' else None
+        bpy.data.objects.remove(obj, do_unlink=True)
+        if mesh is not None and mesh.users == 0:
+            bpy.data.meshes.remove(mesh)
+    except (ReferenceError, RuntimeError):
+        pass
+
+
+def _sync_linked_chain_indices(ssd: SUB_PG_sub_swing_data):
+    for ci, chain in enumerate(ssd.swing_bone_chains):
+        for bi, sb in enumerate(chain.swing_bones):
+            obj = sb.blender_object
+            if obj is not None and obj.data is not None:
+                linked = obj.data.sub_swing_data_linked_mesh
+                linked.swing_chain_index = ci
+                linked.swing_bone_index = bi
+
+
+def _sync_linked_shape_indices(collection):
+    for idx, item in enumerate(collection):
+        obj = getattr(item, 'blender_object', None)
+        if obj is not None and obj.data is not None:
+            obj.data.sub_swing_data_linked_mesh.collision_collection_index = idx
+
+
 class SUB_OP_swing_bone_chain_remove(Operator):
     bl_description = 'Delete the selected physics chain from the swing data'
     bl_idname = 'sub.swing_bone_chain_remove'
@@ -490,27 +530,32 @@ class SUB_OP_swing_bone_chain_remove(Operator):
     def poll(cls, context):
         try:
             sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        except:
+        except Exception:
             return False
-        
-        return len(sub_swing_data.swing_bone_chains) > 0
-    
+        return 0 <= sub_swing_data.active_swing_bone_chain_index < len(sub_swing_data.swing_bone_chains)
+
     def execute(self, context):
         arma_data: bpy.types.Armature = context.object.data
         sub_swing_data: SUB_PG_sub_swing_data = arma_data.sub_swing_data
-        active_swing_bone_chain_index = sub_swing_data.active_swing_bone_chain_index
+        active_index = sub_swing_data.active_swing_bone_chain_index
+        if not (0 <= active_index < len(sub_swing_data.swing_bone_chains)):
+            return {'CANCELLED'}
+        chain = sub_swing_data.swing_bone_chains[active_index]
+        for swing_bone in chain.swing_bones:
+            _remove_preview_object(swing_bone.blender_object)
         for bone in arma_data.bones:
             sub_blender_bone_data: SUB_PG_blender_bone_data = bone.sub_swing_blender_bone_data
-            if sub_blender_bone_data.swing_bone_chain_index == active_swing_bone_chain_index:
+            if sub_blender_bone_data.swing_bone_chain_index == active_index:
                 sub_blender_bone_data.swing_bone_chain_index = -1
                 sub_blender_bone_data.swing_bone_index = -1
-            if sub_blender_bone_data.swing_bone_chain_index > active_swing_bone_chain_index:
+            elif sub_blender_bone_data.swing_bone_chain_index > active_index:
                 sub_blender_bone_data.swing_bone_chain_index -= 1
 
-        sub_swing_data.swing_bone_chains.remove(active_swing_bone_chain_index)
-        sub_swing_data.active_swing_bone_chain_index = min(active_swing_bone_chain_index, len(sub_swing_data.swing_bone_chains)-1)
-        
+        sub_swing_data.swing_bone_chains.remove(active_index)
+        _sync_linked_chain_indices(sub_swing_data)
+        sub_swing_data.active_swing_bone_chain_index = max(0, min(active_index, len(sub_swing_data.swing_bone_chains) - 1))
         return {'FINISHED'}
+
 
 class SUB_OP_swing_bone_chain_length_edit(Operator):
     bl_description = 'Change the start and end bones of the selected physics chain'
@@ -518,16 +563,184 @@ class SUB_OP_swing_bone_chain_length_edit(Operator):
     bl_label = 'Edit Start/End of Swing Bone Chain'
     bl_options = {'REGISTER', 'UNDO'}
 
+    start_bone_name: StringProperty(name='Start Bone Name', default='', update=start_bone_name_update)
+    end_bone_name: StringProperty(name='End Bone Name', default='')
+
+    @classmethod
+    def poll(cls, context):
+        obj = getattr(context, 'object', None)
+        if obj is None or obj.type != 'ARMATURE':
+            return False
+        ssd = obj.data.sub_swing_data
+        return 0 <= ssd.active_swing_bone_chain_index < len(ssd.swing_bone_chains)
+
+    def invoke(self, context: Context, event):
+        ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
+        chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
+        fill_armature_swing_bones(context)
+        self.start_bone_name = chain.start_bone_name
+        if self.start_bone_name:
+            fill_armature_swing_bone_children(context, self.start_bone_name)
+        self.end_bone_name = chain.end_bone_name
+        return context.window_manager.invoke_props_dialog(self)
+
+    def draw(self, context):
+        ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
+        layout = self.layout
+        row = layout.row()
+        row.prop_search(self, 'start_bone_name', ssd, 'armature_swing_bones', text='Start Bone', icon='BONE_DATA')
+        row = layout.row()
+        if not self.start_bone_name:
+            row.enabled = False
+        row.prop_search(self, 'end_bone_name', ssd, 'armature_swing_bone_children', text='End Bone', icon='BONE_DATA')
+
     def execute(self, context):
-        return {'FINISHED'}  
-    
+        if not self.start_bone_name or not self.end_bone_name:
+            self.report({'ERROR'}, 'Start Bone or End Bone not specified.')
+            return {'CANCELLED'}
+        arma_obj = context.object
+        arma_data: bpy.types.Armature = arma_obj.data
+        ssd: SUB_PG_sub_swing_data = arma_data.sub_swing_data
+        chain_index = ssd.active_swing_bone_chain_index
+        if not (0 <= chain_index < len(ssd.swing_bone_chains)):
+            return {'CANCELLED'}
+        chain = ssd.swing_bone_chains[chain_index]
+
+        start_bone = arma_data.bones.get(self.start_bone_name)
+        end_bone = arma_data.bones.get(self.end_bone_name)
+        if start_bone is None or end_bone is None:
+            self.report({'ERROR'}, 'Start Bone or End Bone was not found in the armature.')
+            return {'CANCELLED'}
+        is_valid_chain, problematic_bone = is_one_child_only_chain(start_bone)
+        if not is_valid_chain:
+            self.report({'ERROR'}, f"Chain can't start at {start_bone.name}, the bone {problematic_bone.name} has multiple children!")
+            return {'CANCELLED'}
+        if not is_end_bone_valid(end_bone):
+            self.report({'ERROR'}, f"Chain can't end at {end_bone.name}, that bone has no child! (Add a '_null' swing bone if it's the last bone in the chain)")
+            return {'CANCELLED'}
+
+        bones_in_chain: list[bpy.types.Bone] = []
+        for blender_bone in [start_bone] + start_bone.children_recursive:
+            if blender_bone.name == end_bone.children[0].name:
+                break
+            bones_in_chain.append(blender_bone)
+        if end_bone not in bones_in_chain:
+            self.report({'ERROR'}, f'End bone {end_bone.name} is not a descendant of {start_bone.name}.')
+            return {'CANCELLED'}
+
+        for blender_bone in bones_in_chain:
+            other_idx = blender_bone.sub_swing_blender_bone_data.swing_bone_chain_index
+            if other_idx != -1 and other_idx != chain_index:
+                other_name = ssd.swing_bone_chains[other_idx].name if 0 <= other_idx < len(ssd.swing_bone_chains) else str(other_idx)
+                self.report({'ERROR'}, f"Chain can't contain {blender_bone.name}, that bone is already in chain '{other_name}'.")
+                return {'CANCELLED'}
+
+        # Preserve existing physics settings & collisions by bone name.
+        saved = {}
+        for old_bone in chain.swing_bones:
+            saved[old_bone.name] = (
+                {
+                    prop: tuple(getattr(old_bone, prop)) if prop in _BONE_ARRAY_PROPS else getattr(old_bone, prop)
+                    for prop in _BONE_VALUE_PROPS
+                },
+                [(c.collision_type, c.collision_index) for c in old_bone.collisions],
+            )
+            _remove_preview_object(old_bone.blender_object)
+
+        for bone in arma_data.bones:
+            if bone.sub_swing_blender_bone_data.swing_bone_chain_index == chain_index:
+                bone.sub_swing_blender_bone_data.swing_bone_chain_index = -1
+                bone.sub_swing_blender_bone_data.swing_bone_index = -1
+
+        chain.swing_bones.clear()
+        chain.start_bone_name = self.start_bone_name
+        chain.end_bone_name = self.end_bone_name
+
+        master_collection = get_swing_mesh_master_collection(context, arma_obj)
+        master_props = master_collection.sub_swing_collection_props
+        target_coll = master_props.swing_chains_collection
+        for child_coll in target_coll.children:
+            if child_coll.name == chain.name:
+                for sub_coll in child_coll.children:
+                    if sub_coll.name.endswith('swing bones'):
+                        target_coll = sub_coll
+                        break
+                break
+
+        for bone_index, blender_bone in enumerate(bones_in_chain):
+            new_bone = chain.swing_bones.add()
+            new_bone.name = blender_bone.name
+            if blender_bone.name in saved:
+                vals, cols = saved[blender_bone.name]
+                for prop, val in vals.items():
+                    setattr(new_bone, prop, val)
+                for ctype, cidx in cols:
+                    entry = new_bone.collisions.add()
+                    entry.collision_type = ctype
+                    entry.collision_index = cidx
+            blender_bone.sub_swing_blender_bone_data.swing_bone_chain_index = chain_index
+            blender_bone.sub_swing_blender_bone_data.swing_bone_index = bone_index
+            cap = create_meshes.make_capsule_object(
+                new_bone.name,
+                new_bone.collision_size[0],
+                new_bone.collision_size[1],
+                (0, 0, 0),
+                (0, 0, 0),
+                blender_bone,
+                blender_bone.children[0],
+            )
+            new_bone.blender_object = cap
+            parent_swing_bone_collision(arma_obj, cap, chain_index, bone_index)
+            target_coll.objects.link(cap)
+
+        chain.active_swing_bone_index = max(0, min(chain.active_swing_bone_index, len(chain.swing_bones) - 1))
+        save_swing_bone_chain_hashes(chain.name, chain.start_bone_name, chain.end_bone_name, [b.name for b in bones_in_chain])
+        self.report({'INFO'}, f"Updated chain '{chain.name}' ({len(bones_in_chain)} bone(s))")
+        return {'FINISHED'}
+
+
+def _unassigned_collisions_enum(context, collision_type: str, collection_attr: str):
+    ssd, _, active_bone = _active_chain_and_bone(context)
+    if ssd is None or active_bone is None:
+        return []
+    existing_indices = {c.collision_index for c in active_bone.collisions if c.collision_type == collision_type}
+    return [(s.name, s.name, s.name) for index, s in enumerate(getattr(ssd, collection_attr)) if index not in existing_indices]
+
+
+def _can_add_collision_type(cls, context, collision_type: str, collection_attr: str, label: str) -> bool:
+    ssd, _, active_bone = _active_chain_and_bone(context)
+    if ssd is None or active_bone is None:
+        return False
+    shapes = getattr(ssd, collection_attr)
+    if len(shapes) == 0:
+        cls.poll_message_set(f'No {label} collision shapes exist yet')
+        return False
+    existing_indices = {c.collision_index for c in active_bone.collisions if c.collision_type == collision_type}
+    if len(existing_indices) >= len(shapes):
+        cls.poll_message_set(f'All {label} collision shapes are already assigned to this bone')
+        return False
+    return True
+
+
+def _assign_collision_by_name(operator, context, collision_type: str, collection_attr: str, name: str):
+    ssd, _, active_bone = _active_chain_and_bone(context)
+    if ssd is None or active_bone is None:
+        return {'CANCELLED'}
+    index = getattr(ssd, collection_attr).find(name)
+    if index < 0:
+        operator.report({'WARNING'}, f'Collision shape "{name}" was not found')
+        return {'CANCELLED'}
+    if any(c.collision_type == collision_type and c.collision_index == index for c in active_bone.collisions):
+        return {'CANCELLED'}
+    new_collision: SUB_PG_swing_bone_collision = active_bone.collisions.add()
+    new_collision.collision_type = collision_type
+    new_collision.collision_index = index
+    active_bone.active_collision_index = len(active_bone.collisions) - 1
+    return {'FINISHED'}
+
 
 def get_spheres_enum(self, context):
-    ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-    active_swing_bone_chain: SUB_PG_swing_bone_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-    active_swing_bone: SUB_PG_swing_bone = active_swing_bone_chain.swing_bones[active_swing_bone_chain.active_swing_bone_index]
-    existing_indices = {c.collision_index for c in active_swing_bone.collisions if c.collision_type == 'SPHERE'}
-    return [(s.name, s.name, s.name) for index, s in enumerate(ssd.spheres) if index not in existing_indices]
+    return _unassigned_collisions_enum(context, 'SPHERE', 'spheres')
 
 class SUB_OP_swing_bone_collision_add_sphere(Operator):
     bl_description = 'Assign a sphere collision to the selected swing bone'
@@ -540,38 +753,20 @@ class SUB_OP_swing_bone_collision_add_sphere(Operator):
 
     @classmethod
     def poll(cls, context):
-        try:
-            sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        except:
-            return False
-        else:
-            return len(sub_swing_data.spheres) > 0
-        
+        return _can_add_collision_type(cls, context, 'SPHERE', 'spheres', 'sphere')
 
     def invoke(self, context: Context, event):
-        wm = context.window_manager
-        wm.invoke_search_popup(self)
+        context.window_manager.invoke_search_popup(self)
         return {'FINISHED'}
 
     def execute(self, context):
-        ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        active_swing_bone_chain: SUB_PG_swing_bone_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        active_swing_bone: SUB_PG_swing_bone = active_swing_bone_chain.swing_bones[active_swing_bone_chain.active_swing_bone_index]
-        sphere_index = ssd.spheres.find(self.sphere)
-        new_collision: SUB_PG_swing_bone_collision = active_swing_bone.collisions.add()
-        new_collision.collision_type = 'SPHERE'
-        new_collision.collision_index = sphere_index
-        return {'FINISHED'}
+        return _assign_collision_by_name(self, context, 'SPHERE', 'spheres', self.sphere)
 
 def get_ovals_enum(self, context):
-    ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-    active_swing_bone_chain: SUB_PG_swing_bone_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-    active_swing_bone: SUB_PG_swing_bone = active_swing_bone_chain.swing_bones[active_swing_bone_chain.active_swing_bone_index]
-    existing_indices = {c.collision_index for c in active_swing_bone.collisions if c.collision_type == 'OVAL'}
-    return [(s.name, s.name, s.name) for index, s in enumerate(ssd.ovals) if index not in existing_indices]
+    return _unassigned_collisions_enum(context, 'OVAL', 'ovals')
 
 class SUB_OP_swing_bone_collision_add_oval(Operator):
-    bl_description = 'Assign a oval collision to the selected swing bone'
+    bl_description = 'Assign an oval collision to the selected swing bone'
     bl_idname = 'sub.swing_bone_collision_add_oval'
     bl_label = 'Add Swing Bone Oval Collision'
     bl_options = {'REGISTER', 'UNDO'}
@@ -581,37 +776,20 @@ class SUB_OP_swing_bone_collision_add_oval(Operator):
 
     @classmethod
     def poll(cls, context):
-        try:
-            sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        except:
-            return False
-        else:
-            return len(sub_swing_data.ovals) > 0
+        return _can_add_collision_type(cls, context, 'OVAL', 'ovals', 'oval')
         
     def invoke(self, context: Context, event):
-        wm = context.window_manager
-        wm.invoke_search_popup(self)
+        context.window_manager.invoke_search_popup(self)
         return {'FINISHED'}
 
     def execute(self, context):
-        ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        active_swing_bone_chain: SUB_PG_swing_bone_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        active_swing_bone: SUB_PG_swing_bone = active_swing_bone_chain.swing_bones[active_swing_bone_chain.active_swing_bone_index]
-        oval_index = ssd.ovals.find(self.oval)
-        new_collision: SUB_PG_swing_bone_collision = active_swing_bone.collisions.add()
-        new_collision.collision_type = 'OVAL'
-        new_collision.collision_index = oval_index
-        return {'FINISHED'}
+        return _assign_collision_by_name(self, context, 'OVAL', 'ovals', self.oval)
 
 def get_ellipsoids_enum(self, context):
-    ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-    active_swing_bone_chain: SUB_PG_swing_bone_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-    active_swing_bone: SUB_PG_swing_bone = active_swing_bone_chain.swing_bones[active_swing_bone_chain.active_swing_bone_index]
-    existing_indices = {c.collision_index for c in active_swing_bone.collisions if c.collision_type == 'ELLIPSOID'}
-    return [(s.name, s.name, s.name) for index, s in enumerate(ssd.ellipsoids) if index not in existing_indices]
+    return _unassigned_collisions_enum(context, 'ELLIPSOID', 'ellipsoids')
 
 class SUB_OP_swing_bone_collision_add_ellipsoid(Operator):
-    bl_description = 'Assign a ellipsoid collision to the selected swing bone'
+    bl_description = 'Assign an ellipsoid collision to the selected swing bone'
     bl_idname = 'sub.swing_bone_collision_add_ellipsoid'
     bl_label = 'Add Swing Bone Ellipsoid Collision'
     bl_options = {'REGISTER', 'UNDO'}
@@ -621,34 +799,17 @@ class SUB_OP_swing_bone_collision_add_ellipsoid(Operator):
 
     @classmethod
     def poll(cls, context):
-        try:
-            sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        except:
-            return False
-        else:
-            return len(sub_swing_data.ellipsoids) > 0
+        return _can_add_collision_type(cls, context, 'ELLIPSOID', 'ellipsoids', 'ellipsoid')
         
     def invoke(self, context: Context, event):
-        wm = context.window_manager
-        wm.invoke_search_popup(self)
+        context.window_manager.invoke_search_popup(self)
         return {'FINISHED'}
 
     def execute(self, context):
-        ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        active_swing_bone_chain: SUB_PG_swing_bone_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        active_swing_bone: SUB_PG_swing_bone = active_swing_bone_chain.swing_bones[active_swing_bone_chain.active_swing_bone_index]
-        ellipsoid_index = ssd.ellipsoids.find(self.ellipsoid)
-        new_collision: SUB_PG_swing_bone_collision = active_swing_bone.collisions.add()
-        new_collision.collision_type = 'ELLIPSOID'
-        new_collision.collision_index = ellipsoid_index
-        return {'FINISHED'}
+        return _assign_collision_by_name(self, context, 'ELLIPSOID', 'ellipsoids', self.ellipsoid)
 
 def get_capsules_enum(self, context):
-    ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-    active_swing_bone_chain: SUB_PG_swing_bone_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-    active_swing_bone: SUB_PG_swing_bone = active_swing_bone_chain.swing_bones[active_swing_bone_chain.active_swing_bone_index]
-    existing_indices = {c.collision_index for c in active_swing_bone.collisions if c.collision_type == 'CAPSULE'}
-    return [(s.name, s.name, s.name) for index, s in enumerate(ssd.capsules) if index not in existing_indices]
+    return _unassigned_collisions_enum(context, 'CAPSULE', 'capsules')
 
 class SUB_OP_swing_bone_collision_add_capsule(Operator):
     bl_description = 'Assign a capsule collision to the selected swing bone'
@@ -661,34 +822,17 @@ class SUB_OP_swing_bone_collision_add_capsule(Operator):
 
     @classmethod
     def poll(cls, context):
-        try:
-            sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        except:
-            return False
-        else:
-            return len(sub_swing_data.capsules) > 0
+        return _can_add_collision_type(cls, context, 'CAPSULE', 'capsules', 'capsule')
 
     def invoke(self, context: Context, event):
-        wm = context.window_manager
-        wm.invoke_search_popup(self)
+        context.window_manager.invoke_search_popup(self)
         return {'FINISHED'}
 
     def execute(self, context):
-        ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        active_swing_bone_chain: SUB_PG_swing_bone_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        active_swing_bone: SUB_PG_swing_bone = active_swing_bone_chain.swing_bones[active_swing_bone_chain.active_swing_bone_index]
-        capsule_index = ssd.capsules.find(self.capsule)
-        new_collision: SUB_PG_swing_bone_collision = active_swing_bone.collisions.add()
-        new_collision.collision_type = 'CAPSULE'
-        new_collision.collision_index = capsule_index
-        return {'FINISHED'}
+        return _assign_collision_by_name(self, context, 'CAPSULE', 'capsules', self.capsule)
 
 def get_planes_enum(self, context):
-    ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-    active_swing_bone_chain: SUB_PG_swing_bone_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-    active_swing_bone: SUB_PG_swing_bone = active_swing_bone_chain.swing_bones[active_swing_bone_chain.active_swing_bone_index]
-    existing_indices = {c.collision_index for c in active_swing_bone.collisions if c.collision_type == 'PLANE'}
-    return [(s.name, s.name, s.name) for index, s in enumerate(ssd.planes) if index not in existing_indices]
+    return _unassigned_collisions_enum(context, 'PLANE', 'planes')
 
 class SUB_OP_swing_bone_collision_add_plane(Operator):
     bl_description = 'Assign a plane collision to the selected swing bone'
@@ -701,27 +845,14 @@ class SUB_OP_swing_bone_collision_add_plane(Operator):
 
     @classmethod
     def poll(cls, context):
-        try:
-            sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        except:
-            return False
-        else:
-            return len(sub_swing_data.planes) > 0
+        return _can_add_collision_type(cls, context, 'PLANE', 'planes', 'plane')
 
     def invoke(self, context: Context, event):
-        wm = context.window_manager
-        wm.invoke_search_popup(self)
+        context.window_manager.invoke_search_popup(self)
         return {'FINISHED'}
 
     def execute(self, context):
-        ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        active_swing_bone_chain: SUB_PG_swing_bone_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        active_swing_bone: SUB_PG_swing_bone = active_swing_bone_chain.swing_bones[active_swing_bone_chain.active_swing_bone_index]
-        plane_index = ssd.planes.find(self.plane)
-        new_collision: SUB_PG_swing_bone_collision = active_swing_bone.collisions.add()
-        new_collision.collision_type = 'PLANE'
-        new_collision.collision_index = plane_index
-        return {'FINISHED'}               
+        return _assign_collision_by_name(self, context, 'PLANE', 'planes', self.plane)
 
 class SUB_OP_swing_bone_collision_remove(Operator):
     bl_description = 'Remove the selected collision assignment from this swing bone'
@@ -731,21 +862,16 @@ class SUB_OP_swing_bone_collision_remove(Operator):
 
     @classmethod
     def poll(cls, context):
-        sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        try:
-            active_swing_bone_chain: SUB_PG_swing_bone_chain = sub_swing_data.swing_bone_chains[sub_swing_data.active_swing_bone_chain_index]
-            active_swing_bone: SUB_PG_swing_bone = active_swing_bone_chain.swing_bones[active_swing_bone_chain.active_swing_bone_index]
-        except (IndexError, AttributeError):
-            return False
-        return len(active_swing_bone.collisions) > 0
+        _, _, active_bone = _active_chain_and_bone(context)
+        return active_bone is not None and 0 <= active_bone.active_collision_index < len(active_bone.collisions)
 
     def execute(self, context):
-        ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        active_swing_bone_chain: SUB_PG_swing_bone_chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-        active_swing_bone: SUB_PG_swing_bone = active_swing_bone_chain.swing_bones[active_swing_bone_chain.active_swing_bone_index]
-        active_swing_bone.collisions.remove(active_swing_bone.active_collision_index)
-        i = active_swing_bone.active_collision_index
-        active_swing_bone.active_collision_index = min(max(0, i-1), len(active_swing_bone.collisions))
+        _, _, active_bone = _active_chain_and_bone(context)
+        if active_bone is None or not (0 <= active_bone.active_collision_index < len(active_bone.collisions)):
+            return {'CANCELLED'}
+        i = active_bone.active_collision_index
+        active_bone.collisions.remove(i)
+        active_bone.active_collision_index = max(0, min(i, len(active_bone.collisions) - 1))
         return {'FINISHED'} 
 
 
@@ -759,23 +885,27 @@ def _default_end_bone_name(context: Context) -> str:
     return bone.children[0].name if bone is not None and bone.children else ''
 
 
-def _unique_shape_name(collection, base: str) -> str:
+def _unique_shape_name(collection, base: str, extra_collections=()) -> str:
     if not base:
         return ''
+    existing = {item.name for item in collection}
+    for extra in extra_collections:
+        existing.update(item.name for item in extra)
     name, suffix = base, 1
-    while collection.find(name) != -1:
+    while name in existing:
         name, suffix = f'{base}_{suffix}', suffix + 1
     return name
 
 
+def _unique_collision_name(ssd: SUB_PG_sub_swing_data, base: str) -> str:
+    return _unique_shape_name(
+        ssd.spheres, base, (ssd.ovals, ssd.ellipsoids, ssd.capsules, ssd.planes)
+    )
+
+
 def _active_swing_target(context: Context):
-    ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-    if len(ssd.swing_bone_chains) == 0:
-        return None, None
-    chain = ssd.swing_bone_chains[ssd.active_swing_bone_chain_index]
-    if len(chain.swing_bones) == 0:
-        return chain, None
-    return chain, chain.swing_bones[chain.active_swing_bone_index]
+    _, chain, bone = _active_chain_and_bone(context)
+    return chain, bone
 
 
 def _dialog_layout(operator: Operator):
@@ -839,6 +969,11 @@ class SUB_OT_swing_shape_attach(Operator):
         if bone is None:
             self.report({'WARNING'}, 'Select a swing bone first')
             return {'CANCELLED'}
+        ssd = context.object.data.sub_swing_data
+        coll_name = SHAPE_COLLECTIONS.get(self.shape_type)
+        if not coll_name or not (0 <= self.index < len(getattr(ssd, coll_name))):
+            self.report({'WARNING'}, 'Selected collision shape no longer exists')
+            return {'CANCELLED'}
         targets = list(chain.swing_bones) if self.whole_chain else [bone]
         added = add_collision_to_bones(targets, self.shape_type, self.index)
         self.report({'INFO'}, f'{added} swing bone{"" if added == 1 else "s"} now collide with this shape')
@@ -871,7 +1006,7 @@ def shape_defaults(context: Context, kind: str) -> dict:
         return {'start_bone_name': '', 'end_bone_name': '', 'radius': 1.0, 'length': 1.0}
     ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
     bone = _default_bone_name(context)
-    values = {'name': _unique_shape_name(getattr(ssd, SHAPE_COLLECTIONS[kind]), bone.lower())}
+    values = {'name': _unique_collision_name(ssd, bone.lower())}
     if kind in {'OVAL', 'CAPSULE'}:
         values.update(start_bone_name=bone, end_bone_name=_default_end_bone_name(context), start_offset=zero, end_offset=zero)
     else:
@@ -949,6 +1084,8 @@ class SUB_OT_swing_shape_add_confirm(Operator):
         kwargs = {op_field: _plain(getattr(draft, draft_field)) for draft_field, op_field in DRAFT_OP_FIELDS[kind]}
         if kind != 'CONNECTION':
             kwargs.update(attach_to_bone=draft.attach_to_bone, attach_to_chain=draft.attach_to_chain)
+        else:
+            kwargs['recursive'] = draft.recursive
         add = getattr(bpy.ops.sub, f'swing_data_{kind.lower()}_add')
         try:
             result = add('EXEC_DEFAULT', **kwargs)
@@ -959,6 +1096,32 @@ class SUB_OT_swing_shape_add_confirm(Operator):
             self.report({'WARNING'}, 'Choose the bone(s) for this shape first')
             return {'CANCELLED'}
         draft.adding = 'NONE'
+        return {'FINISHED'}
+
+
+class SUB_OT_swing_draft_pick_active_bone(Operator):
+    bl_idname = 'sub.swing_draft_pick_active_bone'
+    bl_label = 'Use Active Bone'
+    bl_description = 'Fill this field with the active (last selected) bone'
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
+
+    field: EnumProperty(items=(
+        ('bone_name', 'Bone', ''), ('start_bone_name', 'Start Bone', ''), ('end_bone_name', 'End Bone', '')))
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.object
+        return obj is not None and obj.type == 'ARMATURE' and obj.data.bones.active is not None
+
+    def execute(self, context):
+        arm_data = context.object.data
+        ssd = arm_data.sub_swing_data
+        name = arm_data.bones.active.name
+        if ssd.shape_draft.adding == 'CONNECTION' and not any(
+                swing_bone.name == name for chain in ssd.swing_bone_chains for swing_bone in chain.swing_bones):
+            self.report({'WARNING'}, f'{name} is not a swing bone; connections join swing bones')
+            return {'CANCELLED'}
+        setattr(ssd.shape_draft, self.field, name)
         return {'FINISHED'}
 
 
@@ -1056,6 +1219,9 @@ class SUB_OT_swing_shape_select(Operator):
 
     def execute(self, context):
         ssd: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
+        coll_attr = SHAPE_COLLECTIONS.get(self.shape_type, 'connections')
+        if not (0 <= self.index < len(getattr(ssd, coll_attr))):
+            return {'CANCELLED'}
         ssd.active_shape_type = self.shape_type
         setattr(ssd, SHAPE_INDEX_PROPS[self.shape_type], self.index)
         return {'FINISHED'}
@@ -1070,7 +1236,7 @@ class SUB_OP_swing_data_sphere_add(Operator):
     sphere_name: StringProperty(name="Sphere Name", default="")
     bone_name: StringProperty(name='Bone Name', default='', )
     offset: FloatVectorProperty(name="Offset", size=3, subtype='XYZ_LENGTH')
-    radius: FloatProperty(name="Radius", subtype='DISTANCE')
+    radius: FloatProperty(name="Radius", subtype='DISTANCE', min=0.0)
 
     attach_to_bone: BoolProperty(name='Collide With Active Swing Bone', default=True)
     attach_to_chain: BoolProperty(name='Collide With Whole Chain', default=False)
@@ -1101,9 +1267,13 @@ class SUB_OP_swing_data_sphere_add(Operator):
 
         if self.bone_name == "":
             return {'CANCELLED'}
+        bone = arma_data.bones.get(self.bone_name)
+        if bone is None:
+            self.report({'WARNING'}, f'Bone "{self.bone_name}" not found in armature')
+            return {'CANCELLED'}
         
         if self.sphere_name == "":
-            self.sphere_name = _unique_shape_name(sub_swing_data.spheres, self.bone_name.lower())
+            self.sphere_name = _unique_collision_name(sub_swing_data, self.bone_name.lower())
         new_sphere: SUB_PG_swing_sphere = sub_swing_data.spheres.add()
         new_sphere.name = self.sphere_name
         new_sphere.bone = self.bone_name
@@ -1113,9 +1283,9 @@ class SUB_OP_swing_data_sphere_add(Operator):
                             new_sphere.name,
                             new_sphere.radius,
                             new_sphere.offset,
-                            arma_data.bones.get(self.bone_name))
+                            bone)
         
-        new_sphere_index = sub_swing_data.spheres.find(new_sphere.name)
+        new_sphere_index = len(sub_swing_data.spheres) - 1
 
         parent_swing_child_to_parent_obj_armature_deform(
             parent = context.object,
@@ -1155,25 +1325,26 @@ def remove_active_collision_from_collection(collision_type: str, sub_swing_data:
     elif collision_type == "PLANE":
         active_index = sub_swing_data.active_plane_index
         collision_collection = sub_swing_data.planes
+    else:
+        return
 
-    swing_bone_chain: SUB_PG_swing_bone_chain
-    swing_bone: SUB_PG_swing_bone
-    swing_bone_collision: SUB_PG_swing_bone_collision
+    if not (0 <= active_index < len(collision_collection)):
+        return
+
     for swing_bone_chain in sub_swing_data.swing_bone_chains:
         for swing_bone in swing_bone_chain.swing_bones:
-            collision_index_to_remove: int = -1
-            for swing_bone_all_collision_index, swing_bone_collision in enumerate(swing_bone.collisions):
-                if swing_bone_collision.collision_type == collision_type:
-                    if swing_bone_collision.collision_index > active_index:
-                        swing_bone_collision.collision_index -= 1
-                    elif swing_bone_collision.collision_index == active_index:
-                        collision_index_to_remove = swing_bone_all_collision_index
-            if collision_index_to_remove != -1:
-                swing_bone.collisions.remove(collision_index_to_remove)
-                swing_bone.active_collision_index = max(0, min(swing_bone.active_collision_index, len(swing_bone.collisions)-1))
-    
+            for col_i in range(len(swing_bone.collisions) - 1, -1, -1):
+                col = swing_bone.collisions[col_i]
+                if col.collision_type == collision_type:
+                    if col.collision_index > active_index:
+                        col.collision_index -= 1
+                    elif col.collision_index == active_index:
+                        swing_bone.collisions.remove(col_i)
+            swing_bone.active_collision_index = max(0, min(swing_bone.active_collision_index, len(swing_bone.collisions) - 1))
+
     collision_collection.remove(active_index)
-    new_index = max(0, min(active_index, len(collision_collection)-1))  
+    _sync_linked_shape_indices(collision_collection)
+    new_index = max(0, min(active_index, len(collision_collection) - 1))
     if collision_type == "SPHERE":
         sub_swing_data.active_sphere_index = new_index
     elif collision_type == "OVAL":
@@ -1184,7 +1355,7 @@ def remove_active_collision_from_collection(collision_type: str, sub_swing_data:
         sub_swing_data.active_capsule_index = new_index
     elif collision_type == "PLANE":
         sub_swing_data.active_plane_index = new_index
-      
+
 
 class SUB_OP_swing_data_sphere_remove(Operator):
     bl_description = 'Delete the selected sphere collision from the swing data'
@@ -1196,25 +1367,22 @@ class SUB_OP_swing_data_sphere_remove(Operator):
     def poll(cls, context):
         try:
             sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        except:
+        except Exception:
             return False
-        else:
-            return len(sub_swing_data.spheres) > 0
-        
+        return 0 <= sub_swing_data.active_sphere_index < len(sub_swing_data.spheres)
+
     def execute(self, context):
         sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
+        if not (0 <= sub_swing_data.active_sphere_index < len(sub_swing_data.spheres)):
+            return {'CANCELLED'}
         active_sphere: SUB_PG_swing_sphere = sub_swing_data.spheres[sub_swing_data.active_sphere_index]
-
-        bpy.data.meshes.remove(active_sphere.blender_object.data)
-        #bpy.data.objects.remove(active_sphere.blender_object) # Deleting the mesh automatically deletes the object too?
-        
+        _remove_preview_object(active_sphere.blender_object)
         remove_active_collision_from_collection("SPHERE", sub_swing_data)
-        return {'FINISHED'}   
-    
+        return {'FINISHED'}
 
 
 class SUB_OP_swing_data_oval_add(Operator):
-    bl_description = 'Create a oval collision shape in the swing data'
+    bl_description = 'Create an oval collision shape in the swing data'
     bl_idname = 'sub.swing_data_oval_add'
     bl_label = 'Add Oval Collision'
     bl_options = {'REGISTER', 'UNDO'}
@@ -1222,7 +1390,7 @@ class SUB_OP_swing_data_oval_add(Operator):
     oval_name: StringProperty(name='Oval Name')
     start_bone_name: StringProperty(name='Start Bone Name')
     end_bone_name: StringProperty(name='End Bone Name')
-    radius: FloatProperty(name='Radius')
+    radius: FloatProperty(name='Radius', min=0.0)
     start_offset: FloatVectorProperty(name='Start Offset', subtype='XYZ', size=3)
     end_offset: FloatVectorProperty(name='End Offset', subtype='XYZ', size=3)
 
@@ -1254,13 +1422,16 @@ class SUB_OP_swing_data_oval_add(Operator):
         arma_data: Armature = arma_obj.data
 
         sub_swing_data: SUB_PG_sub_swing_data = arma_data.sub_swing_data
-        if self.start_bone_name == "":
+        if self.start_bone_name == "" or self.end_bone_name == "":
             return {'CANCELLED'}
-        if self.end_bone_name == "":
+        start_bone = arma_data.bones.get(self.start_bone_name)
+        end_bone = arma_data.bones.get(self.end_bone_name)
+        if start_bone is None or end_bone is None:
+            self.report({'WARNING'}, 'Start or End bone not found in armature')
             return {'CANCELLED'}
         
         if self.oval_name == "":
-            self.oval_name = _unique_shape_name(sub_swing_data.ovals, self.start_bone_name.lower())
+            self.oval_name = _unique_collision_name(sub_swing_data, self.start_bone_name.lower())
         new_oval: SUB_PG_swing_oval = sub_swing_data.ovals.add()
         new_oval.name = self.oval_name
         new_oval.start_bone_name = self.start_bone_name
@@ -1274,10 +1445,10 @@ class SUB_OP_swing_data_oval_add(Operator):
             end_radius = new_oval.radius,
             start_offset = new_oval.start_offset,
             end_offset = new_oval.end_offset,
-            start_bone = arma_data.bones.get(self.start_bone_name),
-            end_bone = arma_data.bones.get(self.end_bone_name),)
+            start_bone = start_bone,
+            end_bone = end_bone,)
         
-        new_oval_index = sub_swing_data.ovals.find(new_oval.name)
+        new_oval_index = len(sub_swing_data.ovals) - 1
 
         parent_swing_child_to_parent_obj_armature_deform(
             parent = arma_obj,
@@ -1304,7 +1475,6 @@ class SUB_OP_swing_data_oval_add(Operator):
         return {'FINISHED'}
 
 
-
 class SUB_OP_swing_data_oval_remove(Operator):
     bl_description = 'Delete the selected oval collision from the swing data'
     bl_idname = 'sub.swing_data_oval_remove'
@@ -1315,29 +1485,27 @@ class SUB_OP_swing_data_oval_remove(Operator):
     def poll(cls, context):
         try:
             sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        except:
+        except Exception:
             return False
-        else:
-            return len(sub_swing_data.ovals) > 0
+        return 0 <= sub_swing_data.active_oval_index < len(sub_swing_data.ovals)
         
     def execute(self, context):
         sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
+        if not (0 <= sub_swing_data.active_oval_index < len(sub_swing_data.ovals)):
+            return {'CANCELLED'}
         active_oval: SUB_PG_swing_oval = sub_swing_data.ovals[sub_swing_data.active_oval_index]
-
-        bpy.data.meshes.remove(active_oval.blender_object.data)
-
-        remove_active_collision_from_collection('OVAL', context.object.data.sub_swing_data)
+        _remove_preview_object(active_oval.blender_object)
+        remove_active_collision_from_collection('OVAL', sub_swing_data)
         return {'FINISHED'}
-    
 
 
 class SUB_OP_swing_data_ellipsoid_add(Operator):
-    bl_description = 'Create a ellipsoid collision shape in the swing data'
+    bl_description = 'Create an ellipsoid collision shape in the swing data'
     bl_idname = 'sub.swing_data_ellipsoid_add'
     bl_label = 'Add Ellipsoid Collision'
     bl_options = {'REGISTER', 'UNDO'}
 
-    ellipsoid_name: StringProperty(name='Ellipoid Name Hash40')
+    ellipsoid_name: StringProperty(name='Ellipsoid Name Hash40')
     bone_name: StringProperty(name='Bone Name')
     offset: FloatVectorProperty(name='Offset', subtype='XYZ', size=3)
     rotation: FloatVectorProperty(name='Rotation', subtype='XYZ', size=3)
@@ -1372,9 +1540,13 @@ class SUB_OP_swing_data_ellipsoid_add(Operator):
         sub_swing_data: SUB_PG_sub_swing_data = arma_data.sub_swing_data
         if self.bone_name == "":
             return {'CANCELLED'}
+        bone = arma_data.bones.get(self.bone_name)
+        if bone is None:
+            self.report({'WARNING'}, f'Bone "{self.bone_name}" not found in armature')
+            return {'CANCELLED'}
         
         if self.ellipsoid_name == "":
-            self.ellipsoid_name = _unique_shape_name(sub_swing_data.ellipsoids, self.bone_name.lower())
+            self.ellipsoid_name = _unique_collision_name(sub_swing_data, self.bone_name.lower())
         new_ellipsoid: SUB_PG_swing_ellipsoid = sub_swing_data.ellipsoids.add()
         new_ellipsoid.name = self.ellipsoid_name
         new_ellipsoid.bone_name = self.bone_name
@@ -1386,9 +1558,9 @@ class SUB_OP_swing_data_ellipsoid_add(Operator):
             offset = new_ellipsoid.offset,
             rotation = new_ellipsoid.rotation,
             scale = new_ellipsoid.scale,
-            bone = arma_data.bones.get(new_ellipsoid.bone_name))
+            bone = bone)
         
-        new_ellipsoid_index = sub_swing_data.ellipsoids.find(new_ellipsoid.name)
+        new_ellipsoid_index = len(sub_swing_data.ellipsoids) - 1
 
         parent_swing_child_to_parent_obj_armature_deform(
             parent = arma_obj,
@@ -1416,27 +1588,26 @@ class SUB_OP_swing_data_ellipsoid_add(Operator):
 class SUB_OP_swing_data_ellipsoid_remove(Operator):
     bl_description = 'Delete the selected ellipsoid collision from the swing data'
     bl_idname = 'sub.swing_data_ellipsoid_remove'
-    bl_label = 'Remove Ellipsoids Collision'
+    bl_label = 'Remove Ellipsoid Collision'
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
         try:
             sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        except:
+        except Exception:
             return False
-        else:
-            return len(sub_swing_data.ellipsoids) > 0
+        return 0 <= sub_swing_data.active_ellipsoid_index < len(sub_swing_data.ellipsoids)
         
     def execute(self, context):
         sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        active_ellipsoid: SUB_PG_swing_oval = sub_swing_data.ellipsoids[sub_swing_data.active_ellipsoid_index]
-
-        bpy.data.meshes.remove(active_ellipsoid.blender_object.data)
-
-        remove_active_collision_from_collection('ELLIPSOID', context.object.data.sub_swing_data)
+        if not (0 <= sub_swing_data.active_ellipsoid_index < len(sub_swing_data.ellipsoids)):
+            return {'CANCELLED'}
+        active_ellipsoid = sub_swing_data.ellipsoids[sub_swing_data.active_ellipsoid_index]
+        _remove_preview_object(active_ellipsoid.blender_object)
+        remove_active_collision_from_collection('ELLIPSOID', sub_swing_data)
         return {'FINISHED'}
-    
+
 
 class SUB_OP_swing_data_capsule_add(Operator):
     bl_description = 'Create a capsule collision shape in the swing data'
@@ -1449,8 +1620,8 @@ class SUB_OP_swing_data_capsule_add(Operator):
     end_bone_name: StringProperty(name='End Bone Name')
     start_offset: FloatVectorProperty(name='Start Offset', subtype='XYZ', size=3)
     end_offset: FloatVectorProperty(name='End Offset', subtype='XYZ', size=3)
-    start_radius: FloatProperty(name='Start Radius')
-    end_radius: FloatProperty(name='End Radius')
+    start_radius: FloatProperty(name='Start Radius', min=0.0)
+    end_radius: FloatProperty(name='End Radius', min=0.0)
 
     attach_to_bone: BoolProperty(name='Collide With Active Swing Bone', default=True)
     attach_to_chain: BoolProperty(name='Collide With Whole Chain', default=False)
@@ -1482,13 +1653,16 @@ class SUB_OP_swing_data_capsule_add(Operator):
         arma_data: Armature = arma_obj.data
 
         sub_swing_data: SUB_PG_sub_swing_data = arma_data.sub_swing_data
-        if self.start_bone_name == "":
+        if self.start_bone_name == "" or self.end_bone_name == "":
             return {'CANCELLED'}
-        if self.end_bone_name == "":
+        start_bone = arma_data.bones.get(self.start_bone_name)
+        end_bone = arma_data.bones.get(self.end_bone_name)
+        if start_bone is None or end_bone is None:
+            self.report({'WARNING'}, 'Start or End bone not found in armature')
             return {'CANCELLED'}
         
         if self.capsule_name == "":
-            self.capsule_name = _unique_shape_name(sub_swing_data.capsules, self.start_bone_name.lower())
+            self.capsule_name = _unique_collision_name(sub_swing_data, self.start_bone_name.lower())
         new_capsule: SUB_PG_swing_capsule = sub_swing_data.capsules.add()
         new_capsule.name            = self.capsule_name
         new_capsule.start_bone_name = self.start_bone_name
@@ -1503,10 +1677,10 @@ class SUB_OP_swing_data_capsule_add(Operator):
             end_radius=new_capsule.end_radius,
             start_offset=new_capsule.start_offset,
             end_offset=new_capsule.end_offset,
-            start_bone=arma_data.bones.get(self.start_bone_name),
-            end_bone=arma_data.bones.get(self.end_bone_name))
+            start_bone=start_bone,
+            end_bone=end_bone)
         
-        new_capsule_index = sub_swing_data.capsules.find(new_capsule.name)
+        new_capsule_index = len(sub_swing_data.capsules) - 1
 
         parent_swing_child_to_parent_obj_armature_deform(
             parent = arma_obj,
@@ -1542,20 +1716,19 @@ class SUB_OP_swing_data_capsule_remove(Operator):
     def poll(cls, context):
         try:
             sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        except:
+        except Exception:
             return False
-        else:
-            return len(sub_swing_data.capsules) > 0
+        return 0 <= sub_swing_data.active_capsule_index < len(sub_swing_data.capsules)
         
     def execute(self, context):
         sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        active_capsule: SUB_PG_swing_oval = sub_swing_data.capsules[sub_swing_data.active_capsule_index]
-
-        bpy.data.meshes.remove(active_capsule.blender_object.data)
-
-        remove_active_collision_from_collection('CAPSULE', context.object.data.sub_swing_data)
+        if not (0 <= sub_swing_data.active_capsule_index < len(sub_swing_data.capsules)):
+            return {'CANCELLED'}
+        active_capsule = sub_swing_data.capsules[sub_swing_data.active_capsule_index]
+        _remove_preview_object(active_capsule.blender_object)
+        remove_active_collision_from_collection('CAPSULE', sub_swing_data)
         return {'FINISHED'}
-    
+
 
 class SUB_OP_swing_data_plane_add(Operator):
     bl_description = 'Create a plane collision shape in the swing data'
@@ -1601,9 +1774,13 @@ class SUB_OP_swing_data_plane_add(Operator):
         sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
         if self.bone_name == "":
             return {'CANCELLED'}
+        bone = arma_data.bones.get(self.bone_name)
+        if bone is None:
+            self.report({'WARNING'}, f'Bone "{self.bone_name}" not found in armature')
+            return {'CANCELLED'}
         
         if self.plane_name == "":
-            self.plane_name = _unique_shape_name(sub_swing_data.planes, self.bone_name.lower())
+            self.plane_name = _unique_collision_name(sub_swing_data, self.bone_name.lower())
         new_plane: SUB_PG_swing_plane = sub_swing_data.planes.add()
         new_plane.name = self.plane_name
         new_plane.bone_name = self.bone_name
@@ -1613,13 +1790,13 @@ class SUB_OP_swing_data_plane_add(Operator):
         new_plane.distance = self.distance
         new_plane.blender_object = create_meshes.make_plane_object(
             name= new_plane.name,
-            bone= arma_data.bones.get(new_plane.bone_name),
+            bone= bone,
             nx= new_plane.nx,
             ny= new_plane.ny,
             nz= new_plane.nz,
             d= new_plane.distance,)
         
-        new_plane_index = sub_swing_data.planes.find(new_plane.name)
+        new_plane_index = len(sub_swing_data.planes) - 1
 
         parent_swing_child_to_parent_obj_armature_deform(
             parent = arma_obj,
@@ -1654,20 +1831,19 @@ class SUB_OP_swing_data_plane_remove(Operator):
     def poll(cls, context):
         try:
             sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        except:
+        except Exception:
             return False
-        else:
-            return len(sub_swing_data.planes) > 0
+        return 0 <= sub_swing_data.active_plane_index < len(sub_swing_data.planes)
         
     def execute(self, context):
         sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
+        if not (0 <= sub_swing_data.active_plane_index < len(sub_swing_data.planes)):
+            return {'CANCELLED'}
         active_plane: SUB_PG_swing_plane = sub_swing_data.planes[sub_swing_data.active_plane_index]
-
-        bpy.data.meshes.remove(active_plane.blender_object.data)
-
-        remove_active_collision_from_collection('PLANE', context.object.data.sub_swing_data)
+        _remove_preview_object(active_plane.blender_object)
+        remove_active_collision_from_collection('PLANE', sub_swing_data)
         return {'FINISHED'}
-    
+
 
 class SUB_OP_swing_data_connection_add(Operator):
     bl_description = 'Create a connection collision between swing bones'
@@ -1677,8 +1853,10 @@ class SUB_OP_swing_data_connection_add(Operator):
 
     start_bone_name: StringProperty(name='Start Bone Name Hash40')
     end_bone_name: StringProperty(name='End Bone Name Hash40')
-    radius: FloatProperty(name='Radius')
-    length: FloatProperty(name='Length')
+    radius: FloatProperty(name='Radius', min=0.0)
+    length: FloatProperty(name='Length', min=0.0)
+    recursive: BoolProperty(name='Recursive Creation', default=False,
+        description='When both bones are in swing chains, also connect the following bones of each chain pairwise')
 
     @classmethod
     def poll(cls, context):
@@ -1697,35 +1875,65 @@ class SUB_OP_swing_data_connection_add(Operator):
         layout.prop_search(self, 'end_bone_name', sub_swing_data, 'armature_swing_bones', text='End Bone', icon='BONE_DATA')
         layout.prop(self, 'radius')
         layout.prop(self, 'length')
+        layout.prop(self, 'recursive')
 
     def execute(self, context):
         arma_obj: Object = context.object
         arma_data: Armature = arma_obj.data
 
         sub_swing_data: SUB_PG_sub_swing_data = arma_data.sub_swing_data
-        if self.start_bone_name == "":
+        if self.start_bone_name == "" or self.end_bone_name == "":
             return {'CANCELLED'}
-        if self.end_bone_name == "":
+        if self.start_bone_name == self.end_bone_name:
+            self.report({'WARNING'}, 'Start and End bones must be different')
             return {'CANCELLED'}
-        
+        start_bone = arma_data.bones.get(self.start_bone_name)
+        end_bone = arma_data.bones.get(self.end_bone_name)
+        if start_bone is None or end_bone is None:
+            self.report({'WARNING'}, 'Start or End bone not found in armature')
+            return {'CANCELLED'}
+        pairs = connection_pairs(sub_swing_data, self.start_bone_name, self.end_bone_name, self.recursive)
+        existing = {(c.start_bone_name, c.end_bone_name) for c in sub_swing_data.connections}
+        created = 0
+        first_rest = connection_rest_length(arma_data, self.start_bone_name, self.end_bone_name)
+        for pair_index, (start_name, end_name) in enumerate(pairs):
+            if pair_index and (start_name, end_name) in existing:
+                continue
+            start_bone, end_bone = arma_data.bones.get(start_name), arma_data.bones.get(end_name)
+            if start_bone is None or end_bone is None:
+                break
+            length = self.length
+            if pair_index and first_rest:
+                # Lower pairs sit further apart; keep the same slack relative to their rest distance.
+                length *= connection_rest_length(arma_data, start_name, end_name) / first_rest
+            self._add_connection(context, arma_obj, start_bone, end_bone, length)
+            created += 1
+        if self.recursive and len(pairs) == 1:
+            self.report({'INFO'}, 'Recursive Creation: the bones are not in two swing chains with bones below them')
+        elif created > 1:
+            self.report({'INFO'}, f'Created {created} connections')
+        return {'FINISHED'}
+
+    def _add_connection(self, context, arma_obj, start_bone, end_bone, length):
+        sub_swing_data: SUB_PG_sub_swing_data = arma_obj.data.sub_swing_data
         new_connection: SUB_PG_swing_connection = sub_swing_data.connections.add()
-        new_connection.start_bone_name = self.start_bone_name
-        new_connection.end_bone_name = self.end_bone_name
+        new_connection.start_bone_name = start_bone.name
+        new_connection.end_bone_name = end_bone.name
         new_connection.radius = self.radius
-        new_connection.length = self.length
+        new_connection.length = length
         new_connection.blender_object = create_meshes.make_connection_obj(
             connection_name= f'{new_connection.start_bone_name} -> {new_connection.end_bone_name}',
             radius= new_connection.radius,
-            start_bone=arma_data.bones.get(new_connection.start_bone_name),
-            end_bone=arma_data.bones.get(new_connection.end_bone_name),
+            start_bone=start_bone,
+            end_bone=end_bone,
         )
 
-        new_connection_index = sub_swing_data.connections.find(new_connection.name)
+        new_connection_index = len(sub_swing_data.connections) - 1
 
         parent_swing_child_to_parent_obj_armature_deform(
             parent = arma_obj,
             child = new_connection.blender_object,
-            type = 'CAPSULE',
+            type = 'CONNECTION',
             index = new_connection_index,)
 
         master_collection_props: SUB_PG_sub_swing_master_collection_props = get_swing_mesh_master_collection(
@@ -1741,7 +1949,30 @@ class SUB_OP_swing_data_connection_add(Operator):
         add_hash_to_param_labels(new_connection.start_bone_name.lower(), new_connection.start_bone_name.lower())
         add_hash_to_param_labels(new_connection.end_bone_name.lower(), new_connection.end_bone_name.lower())
 
-        return {'FINISHED'}
+
+def connection_pairs(sub_swing_data, start_name, end_name, recursive):
+    """(start, end) bone names to connect; recursive pairs bones further down two chains in step."""
+    pairs = [(start_name, end_name)]
+    if not recursive:
+        return pairs
+
+    def locate(name):
+        for chain in sub_swing_data.swing_bone_chains:
+            names = [swing_bone.name for swing_bone in chain.swing_bones]
+            if name in names:
+                return names, names.index(name)
+        return None, -1
+
+    start_chain, start_index = locate(start_name)
+    end_chain, end_index = locate(end_name)
+    if start_chain is None or end_chain is None or start_chain is end_chain:
+        return pairs
+    step = 1
+    while start_index + step < len(start_chain) and end_index + step < len(end_chain):
+        pairs.append((start_chain[start_index + step], end_chain[end_index + step]))
+        step += 1
+    return pairs
+
 
 class SUB_OP_swing_data_connection_remove(Operator):
     bl_description = 'Delete the selected connection collision from the swing data'
@@ -1753,21 +1984,20 @@ class SUB_OP_swing_data_connection_remove(Operator):
     def poll(cls, context):
         try:
             sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-        except:
+        except Exception:
             return False
-        else:
-            return len(sub_swing_data.connections) > 0
+        return 0 <= sub_swing_data.active_connection_index < len(sub_swing_data.connections)
         
     def execute(self, context):
         sub_swing_data: SUB_PG_sub_swing_data = context.object.data.sub_swing_data
-
-        active_connection: SUB_PG_swing_connection = sub_swing_data.connections[sub_swing_data.active_connection_index]
-
-        bpy.data.meshes.remove(active_connection.blender_object.data)
-
         active_connection_index = sub_swing_data.active_connection_index
+        if not (0 <= active_connection_index < len(sub_swing_data.connections)):
+            return {'CANCELLED'}
+        active_connection: SUB_PG_swing_connection = sub_swing_data.connections[active_connection_index]
+        _remove_preview_object(active_connection.blender_object)
         sub_swing_data.connections.remove(active_connection_index)
-        sub_swing_data.active_connection_index = max(0, min(active_connection_index, len(sub_swing_data.connections)-1))  
+        _sync_linked_shape_indices(sub_swing_data.connections)
+        sub_swing_data.active_connection_index = max(0, min(active_connection_index, len(sub_swing_data.connections) - 1))
         return {'FINISHED'}
 
 
@@ -1831,13 +2061,20 @@ class SUB_OP_swing_import(Operator):
         return {'RUNNING_MODAL'}
 
     def execute(self, context):
-        # Save the directory to the scene property
-        import os
+        path = Path(bpy.path.abspath(self.filepath))
+        if not self.filepath.strip() or not path.is_file():
+            self.report({'ERROR'}, f'Swing PRC file not found: {self.filepath}')
+            return {'CANCELLED'}
+        if path.suffix.lower() != '.prc':
+            self.report({'ERROR'}, 'Choose a .prc file to import')
+            return {'CANCELLED'}
         ssp = context.scene.sub_scene_properties
-        ssp.last_swing_directory = os.path.dirname(self.filepath)
-        
+        ssp.last_swing_directory = str(path.parent)
+
         with deferred_hash_labels():
-            swing_prc_import(self, context, self.filepath)
+            ok = swing_prc_import(self, context, str(path))
+        if not ok:
+            return {'CANCELLED'}
         arma_obj = context.object
         collection = get_swing_mesh_master_collection(context, arma_obj)
         setup_bone_meshes(self, context, collection)
@@ -1854,12 +2091,16 @@ def struct_get_val(param_struct, input):
     r = struct_get(param_struct, input)
     return r.value if r is not None else None
 
-def swing_prc_import(operator: Operator, context: Context, filepath: str):
+def swing_prc_import(operator: Operator, context: Context, filepath: str) -> bool:
     arma_obj: bpy.types.Object = context.object
     arma_data: bpy.types.Armature = arma_obj.data
     ssd: SUB_PG_sub_swing_data = arma_data.sub_swing_data
     filepath = os.path.abspath(bpy.path.abspath(filepath))
-    prc_root = pyprc.param(filepath)
+    try:
+        prc_root = pyprc.param(filepath)
+    except Exception as exc:
+        operator.report({'ERROR'}, f'Could not read Swing PRC: {exc}')
+        return False
     
     # Clear existing swing data & Blender Objects before importing
     master_collection = get_swing_mesh_master_collection(context, arma_obj)
@@ -2060,7 +2301,7 @@ def swing_prc_import(operator: Operator, context: Context, filepath: str):
         elif matched_end_bone is None:
             start_bone_hash = struct_get_str(prc_connection, 'start_bonename')
             end_bone_hash = struct_get_str(prc_connection, 'end_bonename')
-            operator.report({'WARNING'}, f'Could not match end bone for a connction. {start_bone_hash=}, {end_bone_hash=}')
+            operator.report({'WARNING'}, f'Could not match end bone for a connection. {start_bone_hash=}, {end_bone_hash=}')
             continue
         new_connection: SUB_PG_swing_connection = ssd.connections.add()
         new_connection.start_bone_name = matched_start_bone.name
@@ -2131,7 +2372,7 @@ def swing_prc_import(operator: Operator, context: Context, filepath: str):
                     continue
                 col_type, col_index = get_collision_info(ssd, str(prc_swing_bone_collision.value))
                 if col_type is None or col_index is None:
-                    operator.report({'WARNING'}, f'A swing bone in chain {new_chain.name} refrences missing collision {str(prc_swing_bone_collision.value)}, discarding the missing collision.')
+                    operator.report({'WARNING'}, f'A swing bone in chain {new_chain.name} references missing collision {str(prc_swing_bone_collision.value)}, discarding the missing collision.')
                     continue
                 new_swing_bone_collision: SUB_PG_swing_bone_collision   = new_swing_bone.collisions.add()
                 new_swing_bone_collision.collision_type = col_type
@@ -2151,6 +2392,7 @@ def swing_prc_import(operator: Operator, context: Context, filepath: str):
             current_blender_bone = current_blender_bone.children[0]
 
     ssd.source_path = filepath
+    return True
 
 def get_collision_info(ssd, collision_name):
     ssd: SUB_PG_sub_swing_data = ssd
@@ -2491,7 +2733,12 @@ class SUB_OP_swing_transfer_collisions(Operator):
     @classmethod
     def poll(cls, context):
         obj = context.object
-        return obj is not None and obj.type == 'ARMATURE' and obj.mode == 'OBJECT' and obj.data.is_editable
+        if obj is None or obj.type != 'ARMATURE' or not obj.data.is_editable:
+            return False
+        if obj.mode != 'OBJECT':
+            cls.poll_message_set('Switch to Object Mode to transfer swing collisions')
+            return False
+        return True
 
     def invoke(self, context, event):
         candidates = [obj for obj in context.selected_objects if obj.type == 'ARMATURE' and obj != context.object]
@@ -2628,18 +2875,18 @@ class SUB_OP_swing_export(Operator):
     @classmethod
     def poll(cls, context):
         arma: bpy.types.Object = context.object
-        if not arma:
-            return False
-        if arma.type != 'ARMATURE':
+        if not arma or arma.type != 'ARMATURE':
             return False
         ssd: SUB_PG_sub_swing_data = arma.data.sub_swing_data
-        return len(ssd.swing_bone_chains) > 0
+        if len(ssd.swing_bone_chains) == 0:
+            cls.poll_message_set('Add or import at least one swing bone chain before exporting')
+            return False
+        return True
 
     def invoke(self, context, _event):
         ssp = context.scene.sub_scene_properties
         # Use the last directory if available
         if ssp.last_swing_directory:
-            import os
             self.filepath = os.path.join(ssp.last_swing_directory, 'swing.prc')
         else:
             self.filepath = 'swing.prc'
@@ -2647,12 +2894,23 @@ class SUB_OP_swing_export(Operator):
         return {'RUNNING_MODAL'}
 
     def execute(self, context):
-        # Save the directory to the scene property
-        import os
+        raw = self.filepath.strip()
+        if not raw:
+            self.report({'ERROR'}, 'Choose an export file path')
+            return {'CANCELLED'}
+        path = Path(bpy.path.abspath(raw))
+        if path.suffix.lower() != '.prc':
+            path = path.with_suffix('.prc')
+        if path.is_dir():
+            self.report({'ERROR'}, 'Choose a .prc file path, not a folder')
+            return {'CANCELLED'}
         ssp = context.scene.sub_scene_properties
-        ssp.last_swing_directory = os.path.dirname(self.filepath)
-        
-        swing_prc_export(self, context, self.filepath)
+        ssp.last_swing_directory = str(path.parent)
+        try:
+            swing_prc_export(self, context, str(path))
+        except OSError as exc:
+            self.report({'ERROR'}, f'Could not export swing.prc: {exc}')
+            return {'CANCELLED'}
         return {'FINISHED'}
 
 '''
@@ -2778,6 +3036,14 @@ class PrcHash40():
 from ..core.export_progress import export_progress
 
 
+def _resolve_bone_collision(ssd: SUB_PG_sub_swing_data, ref: SUB_PG_swing_bone_collision):
+    attr = SHAPE_COLLECTIONS.get(ref.collision_type)
+    if not attr:
+        return None
+    items = getattr(ssd, attr)
+    return items[ref.collision_index] if 0 <= ref.collision_index < len(items) else None
+
+
 def build_swing_prc(armature_data: Armature):
     """Pack the editable swing configuration without writing labels or files."""
     # forward declaration for typechecking.
@@ -2859,20 +3125,13 @@ def build_swing_prc(armature_data: Armature):
                 new_prc_float('windaffect', swing_bone.wind_affect),
                 collision_list,
             ])
-            swing_bone_collision: SUB_PG_swing_bone_collision
+            added_cols = 0
             for swing_bone_collision in swing_bone.collisions:
-                if swing_bone_collision.collision_type == 'SPHERE':
-                    c = ssd.spheres[swing_bone_collision.collision_index]
-                elif swing_bone_collision.collision_type == 'OVAL':
-                    c = ssd.ovals[swing_bone_collision.collision_index]
-                elif swing_bone_collision.collision_type == 'ELLIPSOID':
-                    c = ssd.ellipsoids[swing_bone_collision.collision_index]
-                elif swing_bone_collision.collision_type == 'CAPSULE':
-                    c = ssd.capsules[swing_bone_collision.collision_index]
-                elif swing_bone_collision.collision_type == 'PLANE':
-                    c = ssd.planes[swing_bone_collision.collision_index]
-                collision_list += PrcHash40(c.name)
-            if len(swing_bone.collisions) == 0:
+                c = _resolve_bone_collision(ssd, swing_bone_collision)
+                if c is not None:
+                    collision_list += PrcHash40(c.name)
+                    added_cols += 1
+            if added_cols == 0:
                 collision_list += PrcHash40("")
             swing_bone_param_list += swing_bone_params_struct
         swing_bone_chains_list += swing_bone_chain_struct
@@ -2974,19 +3233,10 @@ def build_swing_prc(armature_data: Armature):
             swing_bone_collision_list = PrcList(swing_bone.name.lower() + 'col')
             #for collision in swing_bone.collisions:
                 #swing_bone_collision_list += PrcHash40(collision.target_collision_name)
-            swing_bone_collision: SUB_PG_swing_bone_collision
             for swing_bone_collision in swing_bone.collisions:
-                if swing_bone_collision.collision_type == 'SPHERE':
-                    c = ssd.spheres[swing_bone_collision.collision_index]
-                elif swing_bone_collision.collision_type == 'OVAL':
-                    c = ssd.ovals[swing_bone_collision.collision_index]
-                elif swing_bone_collision.collision_type == 'ELLIPSOID':
-                    c = ssd.ellipsoids[swing_bone_collision.collision_index]
-                elif swing_bone_collision.collision_type == 'CAPSULE':
-                    c = ssd.capsules[swing_bone_collision.collision_index]
-                elif swing_bone_collision.collision_type == 'PLANE':
-                    c = ssd.planes[swing_bone_collision.collision_index]
-                swing_bone_collision_list += PrcHash40(c.name)
+                c = _resolve_bone_collision(ssd, swing_bone_collision)
+                if c is not None:
+                    swing_bone_collision_list += PrcHash40(c.name)
             prc_root += swing_bone_collision_list
 
     return prc_root.get_param()
@@ -3061,6 +3311,14 @@ def swing_prc_export(operator: Operator, context: Context, filepath: str):
 
     prc_root.save(filepath)
 
+def _sanitize_preset_stem(raw: str) -> str:
+    stem = raw.strip()
+    if stem.lower().endswith('.py'):
+        stem = stem[:-3]
+    stem = re.sub(r'[^a-z0-9_-]+', '_', stem.lower()).strip('_')
+    return stem
+
+
 class SUB_OT_swing_preset_add(bpy.types.Operator):
     """Save the physical property values of the current swing bone as a preset"""
     bl_description = 'Save the physical property values of the current swing bone as a preset'
@@ -3076,37 +3334,29 @@ class SUB_OT_swing_preset_add(bpy.types.Operator):
     
     @classmethod
     def poll(cls, context):
-        if not context.object or context.object.type != 'ARMATURE':
-            return False
-        sub_swing_data = context.object.data.sub_swing_data
-        if len(sub_swing_data.swing_bone_chains) == 0:
-            return False
-        active_chain = sub_swing_data.swing_bone_chains[sub_swing_data.active_swing_bone_chain_index]
-        return len(active_chain.swing_bones) > 0
+        _, _, active_bone = _active_chain_and_bone(context)
+        return active_bone is not None
     
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self)
     
     def execute(self, context):
         from . import preset_handler
-        
-        sub_swing_data = context.object.data.sub_swing_data
-        
+
+        _, _, active_bone = _active_chain_and_bone(context)
+        if active_bone is None:
+            return {'CANCELLED'}
+
+        stem = _sanitize_preset_stem(self.preset_name)
+        if not stem:
+            self.report({'ERROR'}, 'Enter a valid preset name (letters, numbers, spaces, or underscores)')
+            return {'CANCELLED'}
+        filename = stem + '.py'
+
         # Create presets directory if it doesn't exist
         presets_dir = preset_handler.get_swing_presets_dir()
         os.makedirs(presets_dir, exist_ok=True)
-        
-        # Sanitize filename
-        filename = self.preset_name.replace(" ", "_").lower()
-        if not filename.endswith('.py'):
-            filename += '.py'
-            
-        # Full path to the preset file
         filepath = os.path.join(presets_dir, filename)
-        
-        # Get the active swing bone
-        active_chain = sub_swing_data.swing_bone_chains[sub_swing_data.active_swing_bone_chain_index]
-        active_bone = active_chain.swing_bones[active_chain.active_swing_bone_index]
         
         # Generate the preset Python code - ONLY focus on the physical properties
         with open(filepath, 'w') as f:
@@ -3193,15 +3443,10 @@ class SUB_OT_swing_preset_apply(bpy.types.Operator):
     
     @classmethod
     def poll(cls, context):
-        if not context.object or context.object.type != 'ARMATURE':
-            return False
-        sub_swing_data = context.object.data.sub_swing_data
-        if len(sub_swing_data.swing_bone_chains) == 0:
-            return False
-        active_chain = sub_swing_data.swing_bone_chains[sub_swing_data.active_swing_bone_chain_index]
-        return (len(active_chain.swing_bones) > 0 and 
-                context.scene.sub_swing_preset and 
-                context.scene.sub_swing_preset != '--')
+        _, _, active_bone = _active_chain_and_bone(context)
+        return bool(active_bone is not None
+                    and context.scene.sub_swing_preset
+                    and context.scene.sub_swing_preset != '--')
     
     def execute(self, context):
         from . import preset_handler
@@ -3248,36 +3493,29 @@ class SUB_OT_swing_chain_preset_add(bpy.types.Operator):
     
     @classmethod
     def poll(cls, context):
-        if not context.object or context.object.type != 'ARMATURE':
-            return False
-        sub_swing_data = context.object.data.sub_swing_data
-        if len(sub_swing_data.swing_bone_chains) == 0:
-            return False
-        active_chain = sub_swing_data.swing_bone_chains[sub_swing_data.active_swing_bone_chain_index]
-        return len(active_chain.swing_bones) > 0
+        _, active_chain, _ = _active_chain_and_bone(context)
+        return active_chain is not None and len(active_chain.swing_bones) > 0
     
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self)
     
     def execute(self, context):
         from . import preset_handler
-        
-        sub_swing_data = context.object.data.sub_swing_data
-        
+
+        _, active_chain, _ = _active_chain_and_bone(context)
+        if active_chain is None or len(active_chain.swing_bones) == 0:
+            return {'CANCELLED'}
+
+        stem = _sanitize_preset_stem(self.preset_name)
+        if not stem:
+            self.report({'ERROR'}, 'Enter a valid preset name (letters, numbers, spaces, or underscores)')
+            return {'CANCELLED'}
+        filename = stem + '.py'
+
         # Create chain presets directory if it doesn't exist
         presets_dir = preset_handler.get_swing_chain_presets_dir()
         os.makedirs(presets_dir, exist_ok=True)
-        
-        # Sanitize filename
-        filename = self.preset_name.replace(" ", "_").lower()
-        if not filename.endswith('.py'):
-            filename += '.py'
-            
-        # Full path to the preset file
         filepath = os.path.join(presets_dir, filename)
-        
-        # Get the active swing bone chain
-        active_chain = sub_swing_data.swing_bone_chains[sub_swing_data.active_swing_bone_chain_index]
         
         # Generate the preset Python code for the entire chain
         with open(filepath, 'w') as f:
@@ -3431,15 +3669,11 @@ class SUB_OT_swing_chain_preset_apply(bpy.types.Operator):
     
     @classmethod
     def poll(cls, context):
-        if not context.object or context.object.type != 'ARMATURE':
-            return False
-        sub_swing_data = context.object.data.sub_swing_data
-        if len(sub_swing_data.swing_bone_chains) == 0:
-            return False
-        active_chain = sub_swing_data.swing_bone_chains[sub_swing_data.active_swing_bone_chain_index]
-        return (len(active_chain.swing_bones) > 0 and 
-                context.scene.sub_swing_chain_preset and 
-                context.scene.sub_swing_chain_preset != '--')
+        _, active_chain, _ = _active_chain_and_bone(context)
+        return bool(active_chain is not None
+                    and len(active_chain.swing_bones) > 0
+                    and context.scene.sub_swing_chain_preset
+                    and context.scene.sub_swing_chain_preset != '--')
     
     def execute(self, context):
         from . import preset_handler
@@ -3449,17 +3683,18 @@ class SUB_OT_swing_chain_preset_apply(bpy.types.Operator):
             self.report({'ERROR'}, "No chain preset selected")
             return {'CANCELLED'}
         
-        success = preset_handler.set_chain_preset(preset, context)
-        if success:
+        status = preset_handler.set_chain_preset(preset, context)
+        if status == 'APPLIED':
             self.report({'INFO'}, f"Applied chain preset: {preset}")
             return {'FINISHED'}
-        else:
-            # Bone count mismatch - trigger mismatch dialog
+        if status == 'MISMATCH':
             bpy.ops.sub.swing_chain_preset_apply_mismatch(
                 "INVOKE_DEFAULT",
                 preset_name=preset
             )
             return {'FINISHED'}
+        self.report({'ERROR'}, f"Failed to load chain preset: {preset}")
+        return {'CANCELLED'}
 
 
 class SUB_OT_swing_chain_preset_apply_mismatch(bpy.types.Operator):
@@ -3654,7 +3889,7 @@ class SUB_OT_swing_chain_preset_mapping_auto(bpy.types.Operator):
             
             # Force a redraw of the dialog
             for area in context.screen.areas:
-                if area.type == 'VIEW_3D':
+                if area.type in {'VIEW_3D', 'PROPERTIES'}:
                     area.tag_redraw()
         
         self.report({'INFO'}, f"Auto-mapped {min_count if _active_mismatch_operator else 0} bones")
@@ -3681,7 +3916,7 @@ class SUB_OT_swing_chain_preset_mapping_clear(bpy.types.Operator):
             
             # Force a redraw of the dialog
             for area in context.screen.areas:
-                if area.type == 'VIEW_3D':
+                if area.type in {'VIEW_3D', 'PROPERTIES'}:
                     area.tag_redraw()
         
         self.report({'INFO'}, "Cleared all bone mappings")

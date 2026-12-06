@@ -4,7 +4,7 @@ bl_info = {
     'category': 'Object',
     'location': 'View 3D > Tool Shelf > Ultimate',
     'description': 'Super Smash Bros. Ultimate model, animation, lighting, swing physics, retargeting, and Smash Viewport suite for Blender.',
-    'version': (0, 9, 0),
+    'version': (0, 9, 1),
     'blender': (4, 4, 0),
     'warning': 'TO REMOVE: First "Disable" the plugin, then restart blender, then you can hit "Remove" to uninstall',
     'doc_url': 'https://github.com/joobert/smash-ultimate-blender-dx#readme',

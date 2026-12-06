@@ -36,18 +36,27 @@ def main():
     source, dest = bpy.data.objects[job['source']], bpy.data.objects[job['dest']]
     source.animation_data_create()
     dest.animation_data_create()
-    for item in job['actions']:
-        frames, modes, channels = baker._sample_action(
-            bpy.context, source, dest, bpy.data.actions[item['name']],
-            job['bones'], *job['bases'], item['slot'])
-        arrays = dict(frames=frames, modes=np.asarray(modes))
-        for i, (loc, rot, scale) in enumerate(channels):
-            arrays.update({f'loc{i}': loc, f'rot{i}': rot, f'scale{i}': scale})
-        output = config.parent / f"result-{item['index']}.npz"
-        temporary = output.with_suffix('.partial')
-        with open(temporary, 'wb') as stream:
-            np.savez(stream, **arrays)
-        os.replace(temporary, output)
+    plan = baker._RigSamplePlan(source, dest, job['bones'])
+    source_basis, dest_basis = job['bases']
+    with baker._evaluation_scene(bpy.context, source, dest) as (eval_scene, eval_vl, get_dg):
+        for item in job['actions']:
+            frames, modes, locs, rots, scales = baker._sample_action_packed(
+                eval_scene, eval_vl, get_dg, source, dest,
+                bpy.data.actions[item['name']], plan,
+                source_basis, dest_basis, item['slot'],
+            )
+            output = config.parent / f"result-{item['index']}.npz"
+            temporary = output.with_suffix('.partial')
+            with open(temporary, 'wb') as stream:
+                np.savez(
+                    stream,
+                    frames=frames,
+                    modes=np.asarray(modes),
+                    locs=locs,
+                    rots=rots,
+                    scales=scales,
+                )
+            os.replace(temporary, output)
 
 
 if __name__ == '__main__':

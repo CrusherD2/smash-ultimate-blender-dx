@@ -15,6 +15,7 @@ doctor = importlib.import_module(MODULE + '.source.doctor')
 nutexb_image = importlib.import_module(MODULE + '.source.model.material.texture.nutexb_image')
 encoder = importlib.import_module(
     MODULE + '.source.model.material.texture.convert_nutexb_to_png').get_ultimate_tex_path()
+UTEX = importlib.import_module(MODULE + '.source.model.material.texture.convert_nutexb_to_png')
 
 work = Path(tempfile.mkdtemp(prefix='sub_doctor_textures_'))
 
@@ -71,7 +72,7 @@ source_image.filepath_raw = str(png)
 source_image.file_format = 'PNG'
 source_image.save()
 nutexb = work / 'odd_emi.nutexb'
-subprocess.run([str(encoder), str(png), str(nutexb), '--format', 'R8G8B8A8Srgb'], check=True, capture_output=True)
+subprocess.run([str(encoder), str(png), str(nutexb), '--format', UTEX.ultimate_tex_format('R8G8B8A8Srgb')], check=True, capture_output=True)
 copied = slot('Texture5', nutexb_image.load_nutexb_image(nutexb))
 assert nutexb_image.unchanged_source_nutexb(copied) == nutexb
 
@@ -83,7 +84,7 @@ cube_source.filepath_raw = str(cube_png)
 cube_source.file_format = 'PNG'
 cube_source.save()
 cube_nutexb = work / 'cube_ref.nutexb'
-subprocess.run([str(encoder), str(cube_png), str(cube_nutexb), '--format', 'BC7Srgb'], check=True, capture_output=True)
+subprocess.run([str(encoder), str(cube_png), str(cube_nutexb), '--format', UTEX.ultimate_tex_format('BC7Srgb')], check=True, capture_output=True)
 cube = slot('Texture7', nutexb_image.load_nutexb_image(cube_nutexb))
 cube[nutexb_image.LAYERS_KEY] = 6  # what a six-layer file's footer records
 cube.pixels[0] = 0.5
@@ -95,7 +96,7 @@ painted_source.filepath_raw = str(painted_png)
 painted_source.file_format = 'PNG'
 painted_source.save()
 painted_nutexb = work / 'odd_uncompressed_col.nutexb'
-subprocess.run([str(encoder), str(painted_png), str(painted_nutexb), '--format', 'R8G8B8A8Srgb'],
+subprocess.run([str(encoder), str(painted_png), str(painted_nutexb), '--format', UTEX.ultimate_tex_format('R8G8B8A8Srgb')],
                check=True, capture_output=True)
 uncompressed = slot('Texture0', nutexb_image.load_nutexb_image(painted_nutexb))
 uncompressed.pixels[0] = 0.5
@@ -110,9 +111,9 @@ ok, message = core.run_fix(bpy.context, result)
 assert ok, message
 assert nutexb_image.unchanged_source_nutexb(cube) == cube_nutexb
 
-# Sides that aren't multiples of 4 crash the BC7 encoder, so no file is written.
+# Sides that aren't multiples of 4 still encode, but get padded BC7 edge blocks.
 [result] = about(results, odd)
-assert result.severity == core.ERROR and not result.blocking, result
+assert result.severity == core.WARNING and not result.blocking, result
 assert '6x10' in result.message and result.fix_id == 'resize_texture', result
 assert result.target_type == core.TARGET_MATERIAL and result.target_name == mesh.name, result
 assert result.sub_target == material.name, result

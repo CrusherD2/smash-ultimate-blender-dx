@@ -1,6 +1,8 @@
 import os
 import threading
 
+from ..model.tools.armature_rolls import pending_bones
+
 import bpy
 
 from bpy.types import Panel, Operator
@@ -177,7 +179,16 @@ class SUB_PT_animation_tools(Panel):
 
         # Only show content if expanded
         if ssp.idle_pose_library_expanded:
-            box.label(text=ssp.animation_import_folder_path or 'No active animation folder', icon='FILE_FOLDER')
+            from ..anim.tools.idle_pose_library import SUB_MT_idle_pose_folders, effective_idle_pose_folder
+            idle_folder = effective_idle_pose_folder(ssp)
+            if idle_folder or len(ssp.animation_import_folders) > 0:
+                folder_row = box.row()
+                folder_row.menu(
+                    SUB_MT_idle_pose_folders.bl_idname,
+                    text=f"Folder: {idle_folder}" if idle_folder else "Folder: (Select)",
+                )
+            else:
+                box.label(text='No active animation folder', icon='FILE_FOLDER')
             # Checkboxes
             row = box.row(align=True)
             row.prop(ssp, "idle_pose_include_trans", text="Include Trans Bone")
@@ -406,11 +417,11 @@ class SUB_PT_model_tools(Panel):
             row.operator("sub.convert_shape_keys_to_meshes", text="Convert Shape Keys to Meshes (Object Mode Only)")
 
         row = layout.row(align=True)
-        if context.mode == 'EDIT_ARMATURE':
+        if context.mode in {'EDIT_ARMATURE', 'POSE'}:
             row.operator("sub.remove_selected_bones")
         else:
             row.enabled = False
-            row.operator("sub.remove_selected_bones", text="Remove Bones (Edit Mode Only)")
+            row.operator("sub.remove_selected_bones", text="Remove Bones (Edit or Pose Mode)")
 
         row = layout.row(align=True)
         selected_bones = context.selected_bones if context.mode == 'EDIT_ARMATURE' else None
@@ -436,6 +447,25 @@ class SUB_PT_model_tools(Panel):
         else:
             row.enabled = False
             row.operator("sub.delete_unweighted_bones", text="Delete Unweighted Bones (Select Armature)")
+
+        row = layout.row(align=True)
+        row.operator("sub.set_armature_rolls")
+        sel_col = row.row(align=True)
+        sel_col.enabled = context.mode in {'EDIT_ARMATURE', 'POSE'}
+        sel_col.prop(ssp, "armature_roll_selected_only")
+        if active and active.type == 'ARMATURE':
+            unmatched = pending_bones(active.data)
+            if unmatched:
+                box = layout.box()
+                box.label(text=f"Roll not set automatically ({len(unmatched)}):", icon="INFO")
+                max_preview = 8
+                for name in unmatched[:max_preview]:
+                    box.label(text=name)
+                if len(unmatched) > max_preview:
+                    box.label(text=f"... and {len(unmatched) - max_preview} more")
+                actions = box.row(align=True)
+                actions.operator("sub.set_unmatched_rolls")
+                actions.operator("sub.clear_unmatched_rolls", text="", icon="X")
 
         col = layout.column(align=True)
         col.separator()
@@ -516,6 +546,7 @@ class SUB_PT_misc_utilities(Panel):
         header.label(text="Eye Look", icon="HIDE_OFF")
         if ssp.eye_look_expanded:
             eye_box.operator("sub.setup_eye_cv31", icon="DRIVER")
+            eye_box.operator("sub.eye_material_custom_vector_31_modal", icon="MOUSE_MOVE")
 
             arma = context.object if (context.object and context.object.type == 'ARMATURE') else None
             if arma is not None:
@@ -561,9 +592,10 @@ class SUB_PT_misc_utilities(Panel):
                 pupil_box.label(text="Scale the control bone (S) to resize", icon="INFO")
                 pupil_box.label(text="the pupil. Smaller bone = smaller pupil.")
             hint = eye_box.box()
-            hint.label(text="Move the control in Pose Mode to preview,", icon="INFO")
-            hint.label(text="then Bake Eyes so the look exports")
-            hint.label(text="and the control bone is removed.")
+            hint.label(text="Move BL_EyeLook for both eyes, or", icon="INFO")
+            hint.label(text="BL_EyeLookL/R to offset each eye.")
+            hint.label(text="Bake Eyes so the look exports")
+            hint.label(text="and the control bones are removed.")
             hint.label(text="Live preview alone won't export -")
             hint.label(text="export reads keyframes, not drivers.")
             hint.label(text="Turn on Live Preview for Solid Texture")

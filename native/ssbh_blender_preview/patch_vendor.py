@@ -64,6 +64,40 @@ struct BoneRenderData {""")
                 normal_transform: glam::Mat4::IDENTITY,""")
     patch(root, "model/mesh_creation.rs", "            wgpu::BufferUsages::UNIFORM,\n        );\n\n        let mesh_object_info_bind_group", "            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,\n        );\n\n        let mesh_object_info_bind_group")
     patch(root, "model/mesh_creation.rs", "            mesh_object_info_bind_group,", "            mesh_object_info_bind_group,\n            mesh_object_info_buffer,\n            parent_index,")
+    patch(root, "model.rs", "    /// Creates the data for rendering the collisions in `swing_prc`.", """    /// Fast path for Smash Viewport: reuse precomputed inverse rest matrices and
+    /// skip debug skeleton joint uploads (Blender draws the skeleton).
+    pub fn apply_world_transforms_fast(
+        &mut self,
+        queue: &wgpu::Queue,
+        rest_inv: &[glam::Mat4],
+        mutate: impl FnOnce(&mut [glam::Mat4; crate::animation::MAX_BONE_COUNT]),
+    ) {
+        mutate(&mut self.animation_transforms.world_transforms);
+        let count = rest_inv.len().min(crate::animation::MAX_BONE_COUNT);
+        for i in 0..count {
+            let anim_transform = self.animation_transforms.world_transforms[i] * rest_inv[i];
+            self.animation_transforms
+                .animated_world_transforms
+                .transforms[i] = anim_transform;
+            self.animation_transforms
+                .animated_world_transforms
+                .transforms_inv_transpose[i] = anim_transform.inverse().transpose();
+        }
+        queue.write_data(
+            &self.transforms.skinning_transforms,
+            &[self.animation_transforms.animated_world_transforms],
+        );
+        queue.write_data(
+            &self.transforms.world_transforms,
+            &self.animation_transforms.world_transforms,
+        );
+    }
+
+    /// Creates the data for rendering the collisions in `swing_prc`.""")
+    patch(root, "model.rs", "    for mesh in meshes\n        .iter()\n        .filter(|m| m.material_label.contains(\"RENORMAL\"))", "    for mesh in meshes\n        .iter()\n        .filter(|m| m.is_visible && m.material_label.contains(\"RENORMAL\"))")
+    patch(root, "model.rs", "    // Assume the pipeline is already set.\n    for mesh in meshes {", "    // Assume the pipeline is already set.\n    for mesh in meshes.iter().filter(|m| m.is_visible) {")
+    patch(root, "renderer.rs", "        for model in render_models {\n            crate::model::dispatch_skinning(", "        for model in render_models.filter(|m| m.is_visible) {\n            crate::model::dispatch_skinning(")
+    patch(root, "renderer.rs", "        for model in render_models {\n            crate::model::dispatch_renormal(", "        for model in render_models.filter(|m| m.is_visible) {\n            crate::model::dispatch_renormal(")
     patch(root, "uniforms.rs", "    let lighting_settings = program", """    // Opaque draw calls cover the framebuffer even when animated material alpha is zero.
     let mut shader_settings = shader_settings;
     shader_settings.w = material.shader_label.ends_with("_opaque") as u32;

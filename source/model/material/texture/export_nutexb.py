@@ -8,7 +8,7 @@ from subprocess import run, CalledProcessError
 
 import shutil
 
-from .convert_nutexb_to_png import get_ultimate_tex_path
+from .convert_nutexb_to_png import get_ultimate_tex_path, ultimate_tex_format
 from .nutexb_image import encode_format, unchanged_source_nutexb
 from ..create_matl_from_blender_materials import has_sub_matl_data, get_linked_materials
 from .default_textures import generated_default_texture_name_value
@@ -114,7 +114,7 @@ def export_nutexb_from_blender_materials(operator: bpy.types.Operator, materials
                     operator.report({'WARNING'}, f"Image `{image.name}` has unsupported color space of `{image.colorspace_settings.name}`, exporting it as linear (Unorm)")
                 # Images from a .nutexb keep its format family and mipmapping; the rest are BC7.
                 format, mipmaps = encode_format(image)
-                command = [encoder, str(temp_image_path), str(nutexb_filepath), "--format", format]
+                command = [encoder, str(temp_image_path), str(nutexb_filepath), "--format", ultimate_tex_format(format)]
                 if not mipmaps:
                     command.append("--no-mipmaps")
                 future = pool.submit(run, command, capture_output=True, check=True)

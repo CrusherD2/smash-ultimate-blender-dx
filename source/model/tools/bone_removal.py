@@ -11,13 +11,20 @@ class SUB_OT_remove_selected_bones(Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def transfer_weights(self, source, target, obj):
-        source_group = obj.vertex_groups.get(source.name)
+        source_name = source if isinstance(source, str) else source.name
+        target_name = target if isinstance(target, str) else target.name
+        source_group = obj.vertex_groups.get(source_name)
         if source_group is None:
             return
+        if obj.data.users > 1:
+            obj.data = obj.data.copy()
+            source_group = obj.vertex_groups.get(source_name)
+            if source_group is None:
+                return
         source_i = source_group.index
-        target_group = obj.vertex_groups.get(target.name)
+        target_group = obj.vertex_groups.get(target_name)
         if target_group is None:
-            target_group = obj.vertex_groups.new(name=target.name)
+            target_group = obj.vertex_groups.new(name=target_name)
             
         for v in obj.data.vertices:
             for g in v.groups:
@@ -41,13 +48,39 @@ class SUB_OT_remove_selected_bones(Operator):
     def poll(cls, context):
         return (context.active_object 
                 and context.active_object.type == 'ARMATURE'
-                and context.active_object.mode == 'EDIT')
+                and context.active_object.mode in {'EDIT', 'POSE'})
 
     def execute(self, context):
-        selected_bones = [bone for bone in context.object.data.edit_bones if bone.select]
-        for selected_bone in selected_bones:
-            target = self.find_parent_not_in_collection(selected_bone, selected_bones)
-            self.remove_bone(selected_bone, target)
+        armature = context.active_object
+        original_mode = armature.mode
+        if original_mode == 'POSE':
+            names = {bone.name for bone in context.selected_pose_bones or []}
+        else:
+            names = {bone.name for bone in armature.data.edit_bones if bone.select}
+        if not names:
+            self.report({'WARNING'}, "No bones selected")
+            return {'CANCELLED'}
+        try:
+            if original_mode != 'EDIT':
+                bpy.ops.object.mode_set(mode='EDIT')
+            selected_bones = [bone for bone in armature.data.edit_bones if bone.name in names]
+            selected_set = set(selected_bones)
+            transfers = []
+            for bone in selected_bones:
+                target = self.find_parent_not_in_collection(bone, selected_set)
+                transfers.append((bone.name, target.name if target is not None else None))
+            meshes = _meshes_for_armature(armature)
+            for name, target_name in transfers:
+                bone = armature.data.edit_bones.get(name)
+                if bone is None:
+                    continue
+                if target_name is not None:
+                    for mesh in meshes:
+                        self.transfer_weights(name, target_name, mesh)
+                armature.data.edit_bones.remove(bone)
+        finally:
+            if original_mode != 'EDIT' and armature.mode != original_mode:
+                bpy.ops.object.mode_set(mode=original_mode)
         return {'FINISHED'}
 
 
