@@ -28,11 +28,24 @@ class InstallError(Exception):
     """The update was not installed; the add-on folder is as it was."""
 
 
+def _fs_path(path: Path) -> Path:
+    """Return an extended-length path on Windows so >260-char paths don't fail with WinError 3."""
+    if os.name != 'nt':
+        return Path(path)
+    text = os.path.abspath(os.fspath(path))
+    if text.startswith('\\\\?\\'):
+        return Path(text)
+    if text.startswith('\\\\'):
+        return Path('\\\\?\\UNC\\' + text[2:])
+    return Path('\\\\?\\' + text)
+
+
 def _protected(relative: Path) -> bool:
     return any(part in PROTECTED_NAMES for part in relative.parts) or relative.suffix == '.pyc'
 
 
 def _files(folder: Path) -> set[Path]:
+    folder = _fs_path(folder)
     found = set()
     for root, dirs, files in os.walk(folder):
         root_path = Path(root)
@@ -49,6 +62,7 @@ def _with_suffix(path: Path, suffix: str) -> Path:
 
 
 def _extracted_root(extract_dir: Path) -> Path:
+    extract_dir = _fs_path(extract_dir)
     entries = list(extract_dir.iterdir())
     if len(entries) != 1 or not entries[0].is_dir():
         raise InstallError('Unexpected archive structure: expected a single top-level folder')
@@ -65,9 +79,9 @@ def install_archive(archive: Path, addon_dir: Path) -> tuple[int, int]:
     Returns (files installed, files removed). Raises InstallError, with the
     folder unchanged, if anything goes wrong.
     """
-    archive, addon_dir = Path(archive), Path(addon_dir)
+    archive, addon_dir = _fs_path(Path(archive)), _fs_path(Path(addon_dir))
     with tempfile.TemporaryDirectory(prefix='.sub-update-', dir=addon_dir.parent) as extract:
-        extract_dir = Path(extract)
+        extract_dir = _fs_path(Path(extract))
         try:
             with zipfile.ZipFile(archive) as zipped:
                 zipped.extractall(extract_dir)
@@ -82,11 +96,11 @@ def install_archive(archive: Path, addon_dir: Path) -> tuple[int, int]:
         staged: list[Path] = []
         try:
             for relative in sorted(incoming):
-                destination = addon_dir / relative
+                destination = _fs_path(addon_dir / relative)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 staged_path = _with_suffix(destination, NEW_SUFFIX)
                 staged.append(staged_path)
-                shutil.copy2(root / relative, staged_path)
+                shutil.copy2(_fs_path(root / relative), staged_path)
         except OSError as error:
             for path in staged:
                 path.unlink(missing_ok=True)
@@ -96,14 +110,14 @@ def install_archive(archive: Path, addon_dir: Path) -> tuple[int, int]:
         done: list[tuple[str, Path]] = []
         try:
             for relative in sorted(incoming):
-                destination = addon_dir / relative
+                destination = _fs_path(addon_dir / relative)
                 if destination.exists():
                     os.replace(destination, _with_suffix(destination, OLD_SUFFIX))
                     done.append(('aside', destination))
                 os.replace(_with_suffix(destination, NEW_SUFFIX), destination)
                 done.append(('placed', destination))
             for relative in sorted(removed):
-                destination = addon_dir / relative
+                destination = _fs_path(addon_dir / relative)
                 os.replace(destination, _with_suffix(destination, OLD_SUFFIX))
                 done.append(('aside', destination))
         except OSError as error:
@@ -127,6 +141,7 @@ def install_archive(archive: Path, addon_dir: Path) -> tuple[int, int]:
 
 def remove_leftovers(addon_dir: Path) -> None:
     """Delete old files set aside by an update, including the old updater's `*.dll.old` backups."""
+    addon_dir = _fs_path(Path(addon_dir))
     for root, dirs, files in os.walk(addon_dir):
         dirs[:] = [name for name in dirs if name not in ('.git', '.venv')]
         for name in files:
@@ -139,6 +154,7 @@ def remove_leftovers(addon_dir: Path) -> None:
 
 
 def _remove_empty_folders(addon_dir: Path) -> None:
+    addon_dir = _fs_path(Path(addon_dir))
     for root, dirs, files in os.walk(addon_dir, topdown=False):
         path = Path(root)
         if path != addon_dir and not any(path.iterdir()) and not _protected(path.relative_to(addon_dir)):

@@ -122,6 +122,36 @@ class InstallTest(unittest.TestCase):
         self.assertFalse(stale.exists())
         self.assertFalse(legacy.exists())
 
+    def test_handles_paths_longer_than_windows_max_path(self):
+        deep_dir = (
+            'native/ssbh_blender_preview/target/release/.fingerprint/'
+            'wgpu-core-deps-windows-linux-android-2b2bee9860e2ad39/'
+            'extra_segment_to_exceed_windows_260_char_max_path_limit'
+        )
+        old_deep_rel = f'{deep_dir}/dep-lib-wgpu_core_deps_windows_linux_android_old_artifact_name'
+        new_deep_rel = f'{deep_dir}/dep-lib-wgpu_core_deps_windows_linux_android_new_artifact_name'
+
+        old_deep = install._fs_path(self.addon / old_deep_rel)
+        self.assertGreater(len(str(self.addon / old_deep_rel)) + len(install.OLD_SUFFIX), 260)
+        old_deep.parent.mkdir(parents=True, exist_ok=True)
+        old_deep.write_text('old deep file\n')
+
+        new_files = dict(NEW)
+        new_files[new_deep_rel] = 'new deep file\n'
+        self.write_archive(new_files)
+
+        try:
+            install.install_archive(self.archive, self.addon)
+
+            self.assertFalse(old_deep.exists())
+            new_deep = install._fs_path(self.addon / new_deep_rel)
+            self.assertTrue(new_deep.is_file())
+            self.assertEqual(new_deep.read_text(), 'new deep file\n')
+        finally:
+            deep_root = install._fs_path(self.addon / 'native' / 'ssbh_blender_preview')
+            if deep_root.exists():
+                install.shutil.rmtree(deep_root)
+
 
 if __name__ == '__main__':
     unittest.main()
