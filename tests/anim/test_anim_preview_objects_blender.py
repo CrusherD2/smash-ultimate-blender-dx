@@ -505,6 +505,8 @@ with TemporaryDirectory() as dump_root:
     assert victim_arma.animation_data.action.get(preview_objs.PREVIEW_ACTION_SOURCE_KEY) == str(main_cap_path.resolve()), (
         "Victim did not prefer the main fighter's animation folder over the victim's dump folder!"
     )
+    # Selecting/exporting the victim must resolve to the main armature's animation folder, not the victim's dump folder.
+    assert Path(anim.anim_folder_for_armature(victim_arma)).resolve() == main_motion_dir.resolve()
 
     # Picking a specific victim animation from the main armature's folder overrides auto-matching.
     custom_victim_path = main_motion_dir / "c00specials_thrown.nuanmb"
