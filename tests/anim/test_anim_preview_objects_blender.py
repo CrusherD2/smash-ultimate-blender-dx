@@ -518,6 +518,30 @@ with TemporaryDirectory() as dump_root:
     bpy.ops.sub.clear_victim_anim()
     assert ssp.anim_preview_victim_anim == ""
 
+    # Exporting a preview victim pre-fills Transform Flags, track includes, and bone keep-list from its source .nuanmb.
+    _set_action(fighter, act_throwf)
+    preview_objs.sync_scene(context)
+    old_active_for_export = context.view_layer.objects.active
+    context.view_layer.objects.active = victim_arma
+    fake_op = SimpleNamespace(
+        include_transform_track=False,
+        include_material_track=True,
+        include_visibility_track=True,
+        transform_compensate_scale=False,
+        transform_override_translation=False,
+        transform_override_rotation=False,
+        transform_override_scale=False,
+        transform_override_compensate_scale=False,
+    )
+    assert export._populate_export_settings_from_victim_source(context, fake_op)
+    assert fake_op.include_transform_track is True
+    assert fake_op.include_material_track is False
+    assert fake_op.include_visibility_track is False
+    assert ssp.anim_override_use_exclude_list is False
+    assert ssp.anim_export_keep_list_only is True
+    assert {b.name for b in ssp.anim_override_bone_list} == {"Trans", "Hip", "Waist", "Neck", "Head", "ArmL"}
+    context.view_layer.objects.active = old_active_for_export
+
     ssp.animation_import_folder_path = ""
 
     # Clear Preview Objects removes all managed objects and empty collection.

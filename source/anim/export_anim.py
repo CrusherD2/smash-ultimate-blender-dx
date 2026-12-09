@@ -56,6 +56,73 @@ class SUB_UL_bone_override_list(UIList):
             layout.alignment = 'CENTER'
             layout.label(text=item.name)
 
+def _populate_export_settings_from_victim_source(context: bpy.types.Context, operator) -> bool:
+    """Pre-fill Animation Exporter flags and bone keep-list from a preview victim's source .nuanmb."""
+    obj = getattr(context, 'active_object', None)
+    if obj is None or obj.type != 'ARMATURE':
+        return False
+    if not (obj.get('sub_anim_preview_managed') and obj.get('sub_anim_preview_role') == 'victim'):
+        return False
+    action = _export_action(obj)
+    if action is None:
+        return False
+    src_path = action.get('sub_anim_preview_source', '')
+    if not src_path or not os.path.isfile(src_path) or not src_path.lower().endswith('.nuanmb'):
+        return False
+
+    try:
+        anim_data = ssbh_data_py.anim_data.read_anim(src_path)
+    except Exception:
+        return False
+
+    ssp = context.scene.sub_scene_properties
+    group_names = {g.group_type.name for g in anim_data.groups}
+    operator.include_transform_track = 'Transform' in group_names
+    operator.include_material_track = 'Material' in group_names
+    operator.include_visibility_track = 'Visibility' in group_names
+
+    trans_group = next((g for g in anim_data.groups if g.group_type.name == 'Transform'), None)
+    if trans_group is not None and trans_group.nodes:
+        arma_bones = {b.name for b in obj.data.bones}
+        anim_bones = sorted({n.name for n in trans_group.nodes if n.name in arma_bones})
+        ssp.anim_override_use_exclude_list = False
+        ssp.anim_override_bone_list.clear()
+        for name in anim_bones:
+            item = ssp.anim_override_bone_list.add()
+            item.name = name
+        ssp.anim_override_armature_name = obj.name
+        ssp.anim_export_keep_list_only = len(anim_bones) < len(arma_bones)
+
+        total = len(trans_group.nodes)
+        comp_scale = 0
+        ovr_t = 0
+        ovr_r = 0
+        ovr_s = 0
+        ovr_cs = 0
+        for node in trans_group.nodes:
+            if not node.tracks:
+                continue
+            tr = node.tracks[0]
+            fl = tr.transform_flags
+            if tr.compensate_scale:
+                comp_scale += 1
+            if fl.override_translation:
+                ovr_t += 1
+            if fl.override_rotation:
+                ovr_r += 1
+            if fl.override_scale:
+                ovr_s += 1
+            if fl.override_compensate_scale:
+                ovr_cs += 1
+        threshold = total / 2.0
+        operator.transform_compensate_scale = comp_scale > threshold
+        operator.transform_override_translation = ovr_t > threshold
+        operator.transform_override_rotation = ovr_r > threshold
+        operator.transform_override_scale = ovr_s > threshold
+        operator.transform_override_compensate_scale = ovr_cs > threshold
+    return True
+
+
 def ensure_override_bone_list_populated(context: bpy.types.Context):
     ssp = context.scene.sub_scene_properties
     obj = context.active_object
@@ -627,14 +694,20 @@ class SUB_OP_batch_export_anim(AnimationExport, Operator):
         if export_dir:
             self.directory = export_dir
         
-        # Ensure bone list populated for the active armature
+        # Ensure bone list & transform flags populated (from victim source .nuanmb when exporting a preview victim)
+        populated_from_victim = False
         try:
-            ensure_override_bone_list_populated(context)
+            populated_from_victim = _populate_export_settings_from_victim_source(context, self)
         except Exception:
-            pass
-        # Apply preset-driven overrides
-        if getattr(ssp, 'anim_preset_force_override_translation', False):
-            self.transform_override_translation = True
+            populated_from_victim = False
+        if not populated_from_victim:
+            try:
+                ensure_override_bone_list_populated(context)
+            except Exception:
+                pass
+            # Apply preset-driven overrides
+            if getattr(ssp, 'anim_preset_force_override_translation', False):
+                self.transform_override_translation = True
 
         # Open file browser
         context.window_manager.fileselect_add(self)
@@ -1101,14 +1174,20 @@ class SUB_OP_anim_export(AnimationExport, Operator):
         if base_dir:
             self.filepath = os.path.join(base_dir, safe_name)
         
-        # Ensure bone list populated for the active armature
+        # Ensure bone list & transform flags populated (from victim source .nuanmb when exporting a preview victim)
+        populated_from_victim = False
         try:
-            ensure_override_bone_list_populated(context)
+            populated_from_victim = _populate_export_settings_from_victim_source(context, self)
         except Exception:
-            pass
-        # Apply preset-driven overrides
-        if getattr(ssp, 'anim_preset_force_override_translation', False):
-            self.transform_override_translation = True
+            populated_from_victim = False
+        if not populated_from_victim:
+            try:
+                ensure_override_bone_list_populated(context)
+            except Exception:
+                pass
+            # Apply preset-driven overrides
+            if getattr(ssp, 'anim_preset_force_override_translation', False):
+                self.transform_override_translation = True
 
         context.window_manager.fileselect_add(self)
         return {'RUNNING_MODAL'}
