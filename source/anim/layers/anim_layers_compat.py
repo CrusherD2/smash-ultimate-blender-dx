@@ -733,11 +733,151 @@ def draw_al_panel(kind, layout, context):
     return True
 
 
+def _anim_data_for_al(obj):
+    if obj is None:
+        return None
+    als = getattr(obj, 'als', None)
+    if getattr(als, 'data_type', 'OBJECT') == 'SHAPE_KEYS':
+        shape_keys = getattr(getattr(obj, 'data', None), 'shape_keys', None)
+        return getattr(shape_keys, 'animation_data', None) if shape_keys is not None else None
+    return getattr(obj, 'animation_data', None)
+
+
+def draw_embedded_ui(layout, context, obj=None, *, show_tools=True):
+    """Draw Animation Layers controls inline in a Smash Ultimate panel.
+
+    Uses Animation Layers' registered properties, UIList and operators directly
+    so it works with both stock and modified Animation Layers add-ons without
+    a floating popover.
+    """
+    obj = obj if obj is not None else getattr(context, 'object', None)
+    if obj is None:
+        layout.label(text='Select an object to use Animation Layers', icon='INFO')
+        return False
+    als = getattr(obj, 'als', None)
+    if als is None or not hasattr(obj, 'Anim_Layers'):
+        layout.label(text='Animation Layers not available on this object', icon='ERROR')
+        return False
+
+    try:
+        anim_data = _anim_data_for_al(obj)
+        row = layout.row()
+        row.prop(als, 'turn_on')
+        if not als.turn_on:
+            return True
+
+        if getattr(obj, 'data', None) is not None and hasattr(obj.data, 'shape_keys'):
+            split = layout.split(factor=0.4, align=True)
+            split.label(text='Data Type:')
+            split.prop(als, 'data_type', text='')
+
+        row = layout.row()
+        row.template_list(
+            'LAYERS_UL_list', '', obj, 'Anim_Layers',
+            als, 'layer_index', rows=2,
+        )
+        col = row.column(align=True)
+        col.operator('anim.add_anim_layer', text='', icon='ADD')
+        col.operator('anim.remove_anim_layer', text='', icon='REMOVE')
+        col.separator()
+        col.operator('anim.layer_move_up', text='', icon='TRIA_UP')
+        col.operator('anim.layer_move_down', text='', icon='TRIA_DOWN')
+
+        nla_tracks = getattr(anim_data, 'nla_tracks', None)
+        layer_count = len(obj.Anim_Layers)
+        if nla_tracks is None or not layer_count:
+            return True
+        idx = int(getattr(als, 'layer_index', 0) or 0)
+        if not (0 <= idx < len(nla_tracks)) or idx >= layer_count:
+            return True
+
+        track = nla_tracks[idx]
+        if not len(track.strips):
+            return True
+        strip = track.strips[0]
+        fcurves = getattr(strip, 'fcurves', None)
+        inf_curve = fcurves[0] if fcurves and len(fcurves) else None
+        scene_als = getattr(getattr(context, 'scene', None), 'als', None)
+
+        col = layout.column(align=True)
+        row = col.row()
+        if inf_curve is not None and len(inf_curve.keyframe_points) and not inf_curve.mute:
+            row.prop(strip, 'influence', slider=True, text='Influence')
+        else:
+            row.prop(obj.Anim_Layers[idx], 'influence', slider=True, text='Influence')
+
+        if inf_curve is not None and scene_als is not None:
+            row.prop(scene_als, 'influence_settings', text='', icon='SETTINGS')
+            if scene_als.influence_settings:
+                split = layout.split(factor=0.4)
+                global_local = 'Global' if scene_als.influence_global else 'Local'
+                split.prop(scene_als, 'influence_global', text=global_local, toggle=True)
+                inf_row = split.row()
+                inf_row.alignment = 'RIGHT'
+                inf_row.operator('anim.select_influence_keys', text='', icon='RESTRICT_SELECT_OFF')
+                hide_icon = 'HIDE_ON' if inf_curve.hide else 'HIDE_OFF'
+                inf_row.prop(als, 'influence_hide', icon=hide_icon, text='')
+                mute_icon = 'MUTE_IPO_OFF' if inf_curve.mute else 'MUTE_IPO_ON'
+                inf_row.prop(als, 'influence_mute', icon_only=True, icon=mute_icon)
+                lock_icon = 'DECORATE_LOCKED' if inf_curve.lock else 'DECORATE_UNLOCKED'
+                inf_row.prop(als, 'influence_lock', icon_only=True, icon=lock_icon)
+
+        row = layout.row()
+        row.prop(strip, 'blend_type', text='Blend')
+        if obj.type == 'ARMATURE' and obj.mode == 'POSE' and _operator_exists('anim.paste_additive_pose'):
+            row = layout.row(align=True)
+            op = row.operator('anim.paste_additive_pose', text='Make Additive', icon='POSE_HLT')
+            op.from_clipboard = False
+            op = row.operator('anim.paste_additive_pose', text='Paste Additive', icon='PASTEDOWN')
+            op.from_clipboard = True
+
+        if not show_tools:
+            return True
+
+        layout.separator()
+        ops_box = layout.box()
+        ops_box.label(text='Bake / Layer Ops', icon='NLA')
+        ops_box.operator('anim.layers_merge_down', text='Merge / Bake', icon='NLA_PUSHDOWN')
+        dup = ops_box.row(align=True)
+        dup.operator('anim.duplicate_anim_layer', text='Duplicate Layer', icon='SEQ_STRIP_DUPLICATE')
+        icon = 'LINKED' if als.linked else 'UNLINKED'
+        dup.prop(als, 'linked', icon_only=True, icon=icon)
+        ops_box.operator('anim.extract_selected_bones', text='Extract Selected Bones', icon='SELECT_SUBTRACT')
+        ops_box.operator('anim.extract_markers', text='Extract Marked Keyframes', icon='MARKER_HLT')
+
+        tools = layout.box()
+        tools.label(text='Layer Tools', icon='TOOL_SETTINGS')
+        if not obj.Anim_Layers[idx].lock:
+            tools.operator('anim.bones_in_layer', text='Select Bones in Layer', icon='BONE_DATA')
+            split = tools.split(factor=0.9, align=True)
+            split.prop(als, 'only_selected_bones', text='Affect Only Selected Bones')
+            split.operator('fcurves.filter', icon='FILTER', text='')
+            tools.operator('anim.layer_reset_keyframes', text='Reset Key Layer ', icon='KEYTYPE_MOVING_HOLD_VEC')
+            tools.prop(als, 'inbetweener', text='Inbetweener', slider=True)
+            row = tools.row()
+            row.operator('anim.share_layer_keys', text='Share Layer Keys')
+            row.prop(als, 'share_layer_keys', text='')
+            row = tools.row()
+            row.operator('anim.layer_cyclic_fcurves', text='Cyclic Fcurves', icon='FCURVE')
+            row.operator('anim.layer_cyclic_remove', text='Remove Fcurves', icon='X')
+            tools.prop(als, 'view_all_keyframes', text='View Multiple Layer Keyframes')
+            if als.view_all_keyframes:
+                tools.prop(als, 'edit_all_keyframes')
+        return True
+    except (AttributeError, IndexError, TypeError, RuntimeError):
+        # Fall back to AL's own panels if a future AL version renames its RNA.
+        draw_al_panel('List', layout, context)
+        if show_tools and anim_layers_enabled(obj):
+            draw_al_panel('Ops', layout.box(), context)
+            draw_al_panel('Tools', layout.box(), context)
+        return True
+
+
 def layers_summary(obj):
-    """Short text for the layer button, most useful part first so a narrow
-    sidebar still shows it: active layer, its blend, then the layer count."""
+    """Short text for a collapsed layer header: active layer, its blend, then
+    the layer count."""
     if not anim_layers_enabled(obj):
-        return 'Animation Layers (off)'
+        return 'Animation Layers'
     index = active_index(obj)
     strip = layer_strip(obj, index)
     blend = strip.blend_type.title() if strip is not None else '?'
@@ -745,28 +885,46 @@ def layers_summary(obj):
     return f'{obj.Anim_Layers[index].name} · {blend} · {count} layer{"s" if count != 1 else ""}'
 
 
-POPUP_PANEL = 'SUB_PT_anim_layers_popup'
-
-
-def draw_layers_entry(layout, obj):
-    """Smash-panel entry for AL: a summary line and a popover button opening
-    the wide two-column layer popup (``SUB_PT_anim_layers_popup``)."""
+def draw_layers_entry(layout, obj, context=None, *, expanded_prop='anim_layers_panel_expanded',
+                      show_tools=False, show_summary=False):
+    """Smash-panel inline collapsible section for Animation Layers."""
     info = detect()
     if info is None or not integration_setting():
         return None
+    context = context or bpy.context
+    ssp = getattr(getattr(context, 'scene', None), 'sub_scene_properties', None)
     box = layout.box()
-    row = box.row(align=True)
-    # One full-width popover button carrying the summary: it stays readable in
-    # a narrow sidebar, and popovers anchor below the button with Blender's
-    # pointer triangle. The slightly taller row drops the popup a little.
-    row.scale_y = 1.15
-    if panel_id():
-        row.popover(panel=POPUP_PANEL, text=layers_summary(obj), icon='NLA')
-    else:
-        row.label(text=layers_summary(obj), icon='NLA')
-    if untested_message(info):
-        # The full text is printed to the console once; keep the panel short.
-        box.label(text='Untested Animation Layers version', icon='ERROR')
+    header = box.row()
+    expanded = bool(getattr(ssp, expanded_prop, True)) if ssp is not None else True
+    if ssp is not None and hasattr(ssp, expanded_prop):
+        header.prop(
+            ssp,
+            expanded_prop,
+            icon='TRIA_DOWN' if expanded else 'TRIA_RIGHT',
+            icon_only=True,
+            emboss=False,
+        )
+    title = layers_summary(obj) if (show_summary and not expanded) else 'Animation Layers'
+    header.label(text=title, icon='NLA')
+    if expanded:
+        if untested_message(info):
+            # The full text is printed to the console once; keep the panel short.
+            box.label(text='Untested Animation Layers version', icon='INFO')
+        draw_embedded_ui(box, context, obj, show_tools=show_tools)
+        if show_tools and anim_layers_enabled(obj) and ssp is not None:
+            settings_box = box.box()
+            settings_header = settings_box.row()
+            settings_open = bool(getattr(ssp, 'anim_layers_popup_settings', False))
+            settings_header.prop(
+                ssp,
+                'anim_layers_popup_settings',
+                icon='TRIA_DOWN' if settings_open else 'TRIA_RIGHT',
+                icon_only=True,
+                emboss=False,
+            )
+            settings_header.label(text='Layer Settings', icon='PREFERENCES')
+            if settings_open:
+                draw_al_panel('Settings', settings_box, context)
     return box
 
 

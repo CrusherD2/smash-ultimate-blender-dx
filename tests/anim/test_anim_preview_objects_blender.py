@@ -120,7 +120,7 @@ assert preview_objs.item_for_motion("item_fflower_shoot_loop") == "fireflower"
 assert preview_objs.item_for_motion("item_lgun_shoot_upper") == "raygun"
 assert preview_objs.item_for_motion("item_revengeshooter_shoot_air") == "revengeshooter"
 assert preview_objs.item_for_motion("item_magicpot_wait") == "magicpot"
-assert preview_objs.item_for_motion("h00lighteat.nuanmb") == "tabemono"
+assert preview_objs.item_for_motion("h00lighteat.nuanmb") == "maximtomato"
 assert preview_objs.item_for_motion("h00lightget.nuanmb") == "pokeball"
 assert preview_objs.item_for_motion("h01lightthrowf.nuanmb") == "pokeball"
 assert preview_objs.item_for_motion("h02lightthrowairhi.nuanmb") == "pokeball"
@@ -142,6 +142,10 @@ assert preview_objs.item_plan_for_motion("h16itemgenesisfire.nuanmb") == (
     "haver",
 )
 assert preview_objs.item_for_motion("a00waititem.nuanmb") == "pokeball"
+assert preview_objs.item_for_motion("a00itemhandgrip.nuanmb") == "beamsword"
+assert preview_objs.item_for_motion("a00itemhandsmash.nuanmb") == "bumper"
+assert preview_objs.item_for_motion("a00itemhandhave.nuanmb") == "bombhei"
+assert preview_objs.item_for_motion("a00itemhandpickup.nuanmb") == "pokeball"
 # Non-item moves must never false-match.
 assert preview_objs.item_for_motion("a00attack11") is None
 assert preview_objs.item_for_motion("c00shootdown.nuanmb") is None
@@ -455,6 +459,34 @@ with TemporaryDirectory() as dump_root:
     assert not bat_arma.hide_viewport
     ssp.auto_load_anim_objects = False
     assert bat_arma.hide_viewport
+
+    # Load Victim on Current Animation works on custom/non-throw animations even with auto-load OFF.
+    _set_action(fighter, act_attack)
+    res = bpy.ops.sub.load_victim_on_current_anim()
+    assert res == {"FINISHED"}, f"load_victim_on_current_anim failed: {preview_objs.get_status_note()}"
+    assert not victim_arma.hide_viewport and not victim_arma.hide_render
+    assert victim_arma.sub_make_thrown and victim_arma.sub_thrown_attacker == fighter
+
+    # With auto-load back ON, victim stays pinned while on act_attack and hides when switching away.
+    ssp.auto_load_anim_objects = True
+    preview_objs.sync_scene(context)
+    assert not victim_arma.hide_viewport
+    _set_action(fighter, act_bat)
+    preview_objs.sync_scene(context)
+    assert victim_arma.hide_viewport
+
+    # Animation Layers / NLA: when the base action sits on an NLA track and active action is an upper layer
+    # (e.g. "AnimLayer") or None, the held item must stay visible instead of hiding.
+    track = fighter.animation_data.nla_tracks.new()
+    track.strips.new("Base", 1, act_bat)
+    fighter.animation_data.action = None
+    preview_objs.sync_scene(context)
+    assert not bat_arma.hide_viewport, "Held item hid when base action moved into NLA/Animation Layers!"
+    act_layer = _make_action("AnimLayer")
+    fighter.animation_data.action = act_layer
+    preview_objs.sync_scene(context)
+    assert not bat_arma.hide_viewport, "Held item hid when editing an upper Animation Layer!"
+    fighter.animation_data.nla_tracks.remove(track)
 
     # Clear Preview Objects removes all managed objects and empty collection.
     bpy.ops.sub.clear_anim_preview_objects()

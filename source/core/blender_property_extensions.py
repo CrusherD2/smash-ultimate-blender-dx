@@ -590,7 +590,7 @@ class SubSceneProperties(PropertyGroup):
         description="Whether the Animation Layers section in Ultimate Anim Tools is expanded",
         default=True
     )
-    anim_layers_popup_settings: BoolProperty(name="Layer Settings", default=True)
+    anim_layers_popup_settings: BoolProperty(name="Layer Settings", default=False)
     anim_layers_popup_tools: BoolProperty(name="Layer Tools", default=False)
     anim_layers_popup_bake: BoolProperty(name="Bake Operators", default=False)
     anim_import_layer_target: EnumProperty(
@@ -712,6 +712,11 @@ class SubSceneProperties(PropertyGroup):
         name="Include Fingers",
         description="Include finger bones (FingerL11, FingerR23, etc.) in the mirroring process",
         default=True
+    )
+    mirror_smash_y_anim_flip: BoolProperty(
+        name="Smash Y Anim Flip",
+        description="Use Studio SB anim_flip for Y-axis mirroring (best for imported nuanmb animations on standard Smash rigs). Off uses default left/right mirroring",
+        default=False,
     )
     anim_include_transform: BoolProperty(
         name="Include Transform",

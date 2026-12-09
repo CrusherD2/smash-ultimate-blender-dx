@@ -1181,31 +1181,30 @@ class SUB_PT_import_anim(Panel):
         layout.use_property_split = False
         obj: bpy.types.Object = context.active_object
         ssp = context.scene.sub_scene_properties
-        
-        if obj is not None and obj.type == 'ARMATURE':
-            from . import throw_preview
-            throw_preview.draw(layout, obj)
 
-        # Show browse button
-        row = layout.row()
-        if obj is None:
-            row.label(text="Click on an Armature or Camera.")
-        elif obj.select_get() is False:
-            row.label(text="Click on an Armature or Camera.")
-        elif obj.type == 'ARMATURE' or obj.type == 'CAMERA':
-            row.operator(SUB_OP_import_anim.bl_idname, icon='IMPORT', text='Browse .NUANMB Files')
-        else:
-            row.label(text=f'The selected {obj.type.lower()} is not an armature or a camera.')
-        if obj is not None and obj.select_get() and obj.type in {'ARMATURE', 'CAMERA'}:
-            from .layers import data_layers
-            data_layers.draw_layers_section(layout, context, obj, import_target=True)
-            
-        # Show animations from imported model
-        if obj and obj.select_get() and (obj.type == 'ARMATURE' or obj.type == 'CAMERA'):
-            # Add button to browse for an animation folder
+        # Show load buttons or selection prompt
+        can_import = obj is not None and obj.select_get() and obj.type in {'ARMATURE', 'CAMERA'}
+        if not can_import:
             row = layout.row()
-            row.operator(SUB_OP_select_animation_folder.bl_idname, icon='ZOOM_ALL', text='Add Animation Folder')
-            
+            if obj is None or not obj.select_get():
+                row.label(text="Click on an Armature or Camera.")
+            else:
+                row.label(text=f'The selected {obj.type.lower()} is not an armature or a camera.')
+        else:
+            load_col = layout.column(align=True)
+            label_row = load_col.row()
+            label_row.scale_y = 0.75
+            label_row.label(text="Import:")
+            btn_row = load_col.row(align=True)
+            btn_row.operator(SUB_OP_select_animation_folder.bl_idname, icon='FILE_FOLDER', text='Folder')
+            btn_row.operator(SUB_OP_import_anim.bl_idname, icon='IMPORT', text='Single Anim')
+
+            from .layers import anim_layers_compat as layers
+            if layers.anim_layers_enabled(obj):
+                split = layout.split(factor=0.3, align=True)
+                split.label(text='Import Into')
+                split.row(align=True).prop(ssp, 'anim_import_layer_target', expand=True)
+
             if ssp.animation_import_folder_path or len(ssp.animation_import_folders) > 0:
                 # Collapsible Related Animations section
                 box = layout.box()

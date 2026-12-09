@@ -265,6 +265,7 @@ class SUB_PT_animation_tools(Panel):
 
             # Mirror space option
             col.prop(ssp, "mirror_space", text="Space")
+            col.prop(ssp, "mirror_smash_y_anim_flip", text="Smash Y Anim Flip")
             col.prop(ssp, "mirror_include_fingers", text="Include Fingers")
 
             col.separator()
@@ -308,7 +309,13 @@ class SUB_PT_animation_tools(Panel):
         if anim_layers_compat.integration_enabled():
             from ..anim.layers import data_layers
             layout.separator()
-            data_layers.draw_layers_section(layout, context, context.object)
+            data_layers.draw_layers_section(
+                layout,
+                context,
+                context.object,
+                show_tools=True,
+                expanded_prop="anim_layers_panel_expanded",
+            )
 
         # Misc Anim Stuff
         layout.separator()
@@ -567,6 +574,11 @@ class SUB_PT_misc_utilities(Panel):
                 anim_obj_box.prop(ssp, "anim_preview_shoot_item", text="Shoot")
             if ssp.anim_preview_load_throws:
                 anim_obj_box.prop(ssp, "anim_preview_victim_fighter", text="Victim")
+                anim_obj_box.operator(
+                    "sub.load_victim_on_current_anim",
+                    text="Load Victim on Current Animation",
+                    icon="ARMATURE_DATA",
+                )
             btn_row = anim_obj_box.row(align=True)
             btn_row.operator("sub.refresh_anim_preview_objects", text="Refresh", icon="FILE_REFRESH")
             btn_row.operator("sub.clear_anim_preview_objects", text="Clear", icon="TRASH")
