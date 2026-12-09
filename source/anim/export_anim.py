@@ -56,8 +56,54 @@ class SUB_UL_bone_override_list(UIList):
             layout.alignment = 'CENTER'
             layout.label(text=item.name)
 
+_VICTIM_EXPORT_OPERATOR_ATTRS = (
+    'include_transform_track',
+    'include_material_track',
+    'include_visibility_track',
+    'transform_compensate_scale',
+    'transform_override_translation',
+    'transform_override_rotation',
+    'transform_override_scale',
+    'transform_override_compensate_scale',
+)
+_pre_victim_scene_settings: dict[str, bool] | None = None
+_pre_victim_operator_settings: dict[str, dict[str, bool]] = {}
+
+
+def _victim_operator_key(operator) -> str:
+    return getattr(operator, 'bl_idname', None) or type(operator).__name__
+
+
+def _restore_pre_victim_export_settings(context: bpy.types.Context, operator=None) -> None:
+    """Restore scene and operator export settings that were overridden for a preview victim."""
+    global _pre_victim_scene_settings
+    obj = getattr(context, 'active_object', None)
+    is_preview_victim = bool(
+        obj is not None
+        and obj.type == 'ARMATURE'
+        and obj.get('sub_anim_preview_managed')
+        and obj.get('sub_anim_preview_role') == 'victim'
+    )
+    if is_preview_victim:
+        return
+
+    ssp = getattr(getattr(context, 'scene', None), 'sub_scene_properties', None)
+    if _pre_victim_scene_settings is not None and ssp is not None:
+        ssp.anim_export_keep_list_only = _pre_victim_scene_settings['anim_export_keep_list_only']
+        ssp.anim_override_use_exclude_list = _pre_victim_scene_settings['anim_override_use_exclude_list']
+        _pre_victim_scene_settings = None
+
+    if operator is not None:
+        saved_op = _pre_victim_operator_settings.pop(_victim_operator_key(operator), None)
+        if saved_op is not None:
+            for attr, val in saved_op.items():
+                if hasattr(operator, attr):
+                    setattr(operator, attr, val)
+
+
 def _populate_export_settings_from_victim_source(context: bpy.types.Context, operator) -> bool:
     """Pre-fill Animation Exporter flags and bone keep-list from a preview victim's source .nuanmb."""
+    global _pre_victim_scene_settings
     obj = getattr(context, 'active_object', None)
     if obj is None or obj.type != 'ARMATURE':
         return False
@@ -76,6 +122,19 @@ def _populate_export_settings_from_victim_source(context: bpy.types.Context, ope
         return False
 
     ssp = context.scene.sub_scene_properties
+    if _pre_victim_scene_settings is None:
+        _pre_victim_scene_settings = {
+            'anim_export_keep_list_only': bool(ssp.anim_export_keep_list_only),
+            'anim_override_use_exclude_list': bool(ssp.anim_override_use_exclude_list),
+        }
+    op_key = _victim_operator_key(operator)
+    if op_key not in _pre_victim_operator_settings:
+        _pre_victim_operator_settings[op_key] = {
+            attr: bool(getattr(operator, attr))
+            for attr in _VICTIM_EXPORT_OPERATOR_ATTRS
+            if hasattr(operator, attr)
+        }
+
     group_names = {g.group_type.name for g in anim_data.groups}
     operator.include_transform_track = 'Transform' in group_names
     operator.include_material_track = 'Material' in group_names
@@ -93,7 +152,7 @@ def _populate_export_settings_from_victim_source(context: bpy.types.Context, ope
         ssp.anim_override_armature_name = obj.name
         ssp.anim_export_keep_list_only = len(anim_bones) < len(arma_bones)
 
-        total = len(trans_group.nodes)
+        tracked_nodes = 0
         comp_scale = 0
         ovr_t = 0
         ovr_r = 0
@@ -102,6 +161,7 @@ def _populate_export_settings_from_victim_source(context: bpy.types.Context, ope
         for node in trans_group.nodes:
             if not node.tracks:
                 continue
+            tracked_nodes += 1
             tr = node.tracks[0]
             fl = tr.transform_flags
             if tr.compensate_scale:
@@ -114,12 +174,13 @@ def _populate_export_settings_from_victim_source(context: bpy.types.Context, ope
                 ovr_s += 1
             if fl.override_compensate_scale:
                 ovr_cs += 1
-        threshold = total / 2.0
-        operator.transform_compensate_scale = comp_scale > threshold
-        operator.transform_override_translation = ovr_t > threshold
-        operator.transform_override_rotation = ovr_r > threshold
-        operator.transform_override_scale = ovr_s > threshold
-        operator.transform_override_compensate_scale = ovr_cs > threshold
+        if tracked_nodes > 0:
+            threshold = tracked_nodes / 2.0
+            operator.transform_compensate_scale = comp_scale > threshold
+            operator.transform_override_translation = ovr_t > threshold
+            operator.transform_override_rotation = ovr_r > threshold
+            operator.transform_override_scale = ovr_s > threshold
+            operator.transform_override_compensate_scale = ovr_cs > threshold
     return True
 
 
@@ -128,6 +189,7 @@ def ensure_override_bone_list_populated(context: bpy.types.Context):
     obj = context.active_object
     if not obj or obj.type != 'ARMATURE':
         return
+    _restore_pre_victim_export_settings(context)
     # Populate if empty or if switching to a different armature than last time
     if (len(ssp.anim_override_bone_list) == 0 and not ssp.anim_export_keep_list_only) or getattr(ssp, 'anim_override_armature_name', '') != obj.name:
         # Perform changes outside of draw; this function is called from invoke
@@ -702,6 +764,7 @@ class SUB_OP_batch_export_anim(AnimationExport, Operator):
             populated_from_victim = False
         if not populated_from_victim:
             try:
+                _restore_pre_victim_export_settings(context, self)
                 ensure_override_bone_list_populated(context)
             except Exception:
                 pass
@@ -1182,6 +1245,7 @@ class SUB_OP_anim_export(AnimationExport, Operator):
             populated_from_victim = False
         if not populated_from_victim:
             try:
+                _restore_pre_victim_export_settings(context, self)
                 ensure_override_bone_list_populated(context)
             except Exception:
                 pass

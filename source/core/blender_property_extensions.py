@@ -84,6 +84,14 @@ def _update_eye_look_live_preview(self, context):
         pass
 
 
+def _update_auto_load_anim_objects(self, context):
+    try:
+        from ..anim import anim_preview_objects
+        anim_preview_objects.on_auto_load_toggled(context)
+    except Exception:
+        pass
+
+
 def _update_anim_preview_objects(self, context):
     try:
         from ..anim import anim_preview_objects
@@ -1030,7 +1038,7 @@ class SubSceneProperties(PropertyGroup):
             "when an item or throw animation is active, and hide it when switching to other animations"
         ),
         default=False,
-        update=_update_anim_preview_objects,
+        update=_update_auto_load_anim_objects,
     )
     anim_preview_load_items: BoolProperty(
         name="Held Items",

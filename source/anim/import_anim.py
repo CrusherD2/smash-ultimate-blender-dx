@@ -2106,7 +2106,7 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
             parent_values = None
             if track.compensate_scale and not flags.override_compensate_scale and bone.parent is not None:
                 parent_node = bone_to_node.get(bone.parent)
-                if parent_node is not None and not parent_node.tracks[0].transform_flags.override_scale:
+                if parent_node is not None and parent_node.tracks and not parent_node.tracks[0].transform_flags.override_scale:
                     parent_values = parent_node.tracks[0].values
             animated_meta.append((
                 bone,
