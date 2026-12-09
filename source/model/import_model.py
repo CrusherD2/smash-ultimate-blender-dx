@@ -13,7 +13,7 @@ import numpy as np
 from ...dependencies import ssbh_data_py
 from pathlib import Path
 from bpy.props import StringProperty, BoolProperty, EnumProperty
-from bpy.types import Panel, Operator, EditBone
+from bpy.types import Panel, Operator, Menu, EditBone
 from bpy_extras import image_utils
 from mathutils import Matrix
 from .material.create_blender_materials_from_matl import (
@@ -342,18 +342,29 @@ class SUB_PT_import_model(Panel):
         if ssp.model_import_folder_path == '' and ssp.last_model_folder and os.path.exists(ssp.last_model_folder):
             ssp.model_import_folder_path = ssp.last_model_folder
             bpy.ops.sub.ssbh_model_folder_selector(directory=ssp.last_model_folder)
-            
+
+        from ..core.addon_preferences import default_model_import_folders, label_for_model_import_folder
+        saved_folders = default_model_import_folders(context)
+
         if ssp.model_import_folder_path == '':
-            row = layout.row(align=True)
-            row.label(text='Please select a folder...')
+            if saved_folders:
+                row = layout.row(align=True)
+                row.menu(SUB_MT_model_import_folders.bl_idname, text="Folder: Select a folder...")
+            else:
+                row = layout.row(align=True)
+                row.label(text='Please select a folder...')
             row = layout.row(align=True)
             row.operator(SUB_OP_select_model_import_folder.bl_idname, icon='ZOOM_ALL', text='Browse for mods directory')
             row = layout.row(align=True)
             row.operator(SUB_OP_select_individual_model.bl_idname, icon='ZOOM_ALL', text='Browse for individual model')
             return
-        
+
         row = layout.row(align=True)
-        row.label(text='Selected Folder: "' + ssp.model_import_folder_path + '"')
+        if saved_folders:
+            folder_label = label_for_model_import_folder(ssp.model_import_folder_path, context)
+            row.menu(SUB_MT_model_import_folders.bl_idname, text=f"Folder: {folder_label}")
+        else:
+            row.label(text='Selected Folder: "' + ssp.model_import_folder_path + '"')
         row.operator(SUB_OP_refresh_model_import_list.bl_idname, text="", icon='FILE_REFRESH')
         row = layout.row(align=True)
         row.operator(SUB_OP_select_model_import_folder.bl_idname, icon='ZOOM_ALL', text='Browse for a different mods directory')
@@ -370,6 +381,66 @@ class SUB_PT_import_model(Panel):
     def draw_header_preset(self, context):
         from ..core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
+
+class SUB_MT_model_import_folders(Menu):
+    bl_idname = 'SUB_MT_model_import_folders'
+    bl_label = 'Model Import Folders'
+
+    def draw(self, context):
+        from ..core.addon_preferences import default_model_import_folders
+        ssp: SubSceneProperties = context.scene.sub_scene_properties
+        current_raw = (ssp.model_import_folder_path or "").strip()
+        current_key = (
+            os.path.normcase(os.path.normpath(os.path.expanduser(bpy.path.abspath(current_raw))))
+            if current_raw
+            else ""
+        )
+        saved = default_model_import_folders(context)
+        matched_current = False
+        for label, resolved in saved:
+            is_current = bool(current_key and os.path.normcase(resolved) == current_key)
+            if is_current:
+                matched_current = True
+            op = self.layout.operator(
+                SUB_OP_switch_model_import_folder.bl_idname,
+                text=label,
+                icon='CHECKMARK' if is_current else 'FILE_FOLDER',
+            )
+            op.folder = resolved
+        if current_raw and not matched_current:
+            if saved:
+                self.layout.separator()
+            op = self.layout.operator(
+                SUB_OP_switch_model_import_folder.bl_idname,
+                text=current_raw,
+                icon='CHECKMARK',
+            )
+            op.folder = current_raw
+
+
+class SUB_OP_switch_model_import_folder(Operator):
+    bl_idname = 'sub.switch_model_import_folder'
+    bl_label = 'Switch Model Import Folder'
+    bl_description = 'Switch the Model Importer to this folder and scan it for models'
+    bl_options = {'UNDO'}
+
+    folder: StringProperty(subtype='DIR_PATH')
+
+    def execute(self, context):
+        ssp: SubSceneProperties = context.scene.sub_scene_properties
+        target = os.path.normpath(os.path.expanduser(bpy.path.abspath((self.folder or "").strip())))
+        if not target or not os.path.isdir(target):
+            self.report({'WARNING'}, f"Folder not found: {target or self.folder}")
+            return {'CANCELLED'}
+        ssp.model_import_folder_path = target
+        ssp.last_model_folder = target
+        count = refresh_model_import_list(ssp, target)
+        if count == 0:
+            self.report({'WARNING'}, "No models found in the selected folder.")
+        else:
+            self.report({'INFO'}, f"Found {count} model(s).")
+        return {'FINISHED'}
+
 
 class SUB_OP_select_model_import_folder(Operator):
     bl_idname = 'sub.ssbh_model_folder_selector'
@@ -471,13 +542,6 @@ class SUB_UL_model_import_list(bpy.types.UIList):
         elif self.layout_type == 'GRID':
             layout.alignment = 'CENTER'
             layout.label(text="")
-
-    def draw_filter(self, context, layout):
-        pass
-
-    def filter_items(self, context, data, propname):
-        # Return empty lists to use default filtering
-        return [], []
 
 
 def _color_slot_items(self, context):
@@ -908,6 +972,200 @@ def import_model(operator: bpy.types.Operator, context: bpy.types.Context):
             operator.report({'WARNING'}, f'Collection preset auto-apply failed: {error}')
 
     return {'FINISHED'}
+
+
+class _SilentImportReporter:
+    """Minimal Operator-like reporter for background/preview model imports."""
+
+    def __init__(self):
+        self.messages = []
+
+    def report(self, level, message):
+        self.messages.append((level, message))
+
+
+def _pick_model_file(folder: Path, suffix: str) -> Path | None:
+    suffix_lower = suffix.lower()
+    matches = []
+    try:
+        for entry in sorted(folder.iterdir(), key=lambda p: p.name.casefold()):
+            if entry.is_file() and entry.name.lower().endswith(suffix_lower):
+                matches.append(entry)
+    except OSError:
+        return None
+    if not matches:
+        return None
+    preferred = f"model{suffix_lower}"
+    for entry in matches:
+        if entry.name.lower() == preferred:
+            return entry
+    return matches[0]
+
+
+def _move_object_to_collection(obj: bpy.types.Object, target_collection: bpy.types.Collection) -> None:
+    if obj is None or target_collection is None:
+        return
+    if target_collection not in obj.users_collection:
+        target_collection.objects.link(obj)
+    for col in list(obj.users_collection):
+        if col != target_collection:
+            col.objects.unlink(obj)
+
+
+def _find_layer_collection(layer_col, target_col):
+    if layer_col.collection == target_col:
+        return layer_col
+    for child in layer_col.children:
+        found = _find_layer_collection(child, target_col)
+        if found is not None:
+            return found
+    return None
+
+
+def import_model_folder_silent(
+    context: bpy.types.Context,
+    model_dir,
+    target_collection: bpy.types.Collection | None = None,
+    *,
+    armature_name: str | None = None,
+):
+    """Import an SSBU model folder without mutating UI panels, active object, or mode.
+
+    Returns ``(armature, meshes)`` on success or ``(None, [])`` if required files
+    are missing or import fails.
+    """
+    folder = Path(model_dir)
+    if not folder.is_dir():
+        return None, []
+
+    numdlb_path = _pick_model_file(folder, ".numdlb")
+    numshb_path = _pick_model_file(folder, ".numshb")
+    nusktb_path = _pick_model_file(folder, ".nusktb")
+    numatb_path = _pick_model_file(folder, ".numatb")
+    nuhlpb_path = _pick_model_file(folder, ".nuhlpb")
+    if not (numdlb_path and numshb_path and nusktb_path and numatb_path):
+        return None, []
+
+    reporter = _SilentImportReporter()
+    view_layer = context.view_layer
+    old_active = view_layer.objects.active
+    old_selected = tuple(context.selected_objects)
+    old_mode = old_active.mode if old_active is not None else 'OBJECT'
+    old_layer_col = view_layer.active_layer_collection
+
+    conversion_job = None
+    armature = None
+    created_meshes = []
+    try:
+        if old_active is not None and old_mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT', toggle=False)
+
+        if target_collection is not None:
+            target_lc = _find_layer_collection(view_layer.layer_collection, target_collection)
+            if target_lc is not None and not target_lc.exclude and not target_lc.hide_viewport:
+                view_layer.active_layer_collection = target_lc
+            else:
+                view_layer.active_layer_collection = view_layer.layer_collection
+        elif old_layer_col.exclude or old_layer_col.hide_viewport or old_layer_col.collection.hide_viewport:
+            view_layer.active_layer_collection = view_layer.layer_collection
+
+        ssbh_matl = ssbh_data_py.matl_data.read_matl(str(numatb_path))
+        material_label_to_material = {}
+        if ssbh_matl is not None:
+            try:
+                conversion_job = start_material_image_conversions(ssbh_matl, str(folder))
+                material_label_to_material = {
+                    entry.material_label: bpy.data.materials.new(entry.material_label)
+                    for entry in ssbh_matl.entries
+                }
+            except Exception:
+                if conversion_job is not None:
+                    conversion_job.cleanup_unused()
+                    conversion_job = None
+
+        ssbh_model = ssbh_data_py.modl_data.read_modl(str(numdlb_path))
+        ssbh_mesh = ssbh_data_py.mesh_data.read_mesh(str(numshb_path))
+        ssbh_skel = ssbh_data_py.skel_data.read_skel(str(nusktb_path))
+
+        if ssbh_skel is not None:
+            armature = create_armature(reporter, ssbh_skel, context)
+            if context.mode != 'OBJECT':
+                bpy.ops.object.mode_set(mode='OBJECT', toggle=False)
+            if armature_name:
+                armature.name = armature_name
+                if armature.data is not None:
+                    armature.data.name = armature_name
+
+        if ssbh_matl is not None:
+            try:
+                from .material.master_shader import create_master_shader
+                create_master_shader()
+            except Exception:
+                pass
+
+        if armature is not None and ssbh_model is not None and ssbh_mesh is not None:
+            created_meshes = create_mesh(
+                ssbh_model, ssbh_mesh, ssbh_skel, armature, context, material_label_to_material
+            )
+
+        if nuhlpb_path is not None and armature is not None:
+            try:
+                read_nuhlpb_data(nuhlpb_path, armature)
+                setup_helper_bone_constraints(armature)
+            except Exception:
+                pass
+
+        if ssbh_matl is not None:
+            try:
+                create_blender_materials_from_matl(
+                    reporter,
+                    ssbh_matl,
+                    str(folder),
+                    conversion_job=conversion_job,
+                    material_label_to_material=material_label_to_material or None,
+                )
+                conversion_job = None
+            except Exception:
+                pass
+
+        if armature is not None:
+            try:
+                armature["sub_smash_model_folder"] = str(folder)
+                if armature.data is not None:
+                    armature.data["sub_smash_model_folder"] = str(folder)
+            except Exception:
+                pass
+            if target_collection is not None:
+                _move_object_to_collection(armature, target_collection)
+                for mesh_obj in created_meshes:
+                    _move_object_to_collection(mesh_obj, target_collection)
+
+        return armature, created_meshes
+    finally:
+        if conversion_job is not None:
+            conversion_job.cleanup_unused()
+        try:
+            if context.object is not None and context.object.mode != 'OBJECT':
+                bpy.ops.object.mode_set(mode='OBJECT', toggle=False)
+        except Exception:
+            pass
+        try:
+            if old_layer_col is not None:
+                view_layer.active_layer_collection = old_layer_col
+            for obj in list(context.selected_objects):
+                obj.select_set(False)
+            for obj in old_selected:
+                if obj is not None and obj.name in bpy.data.objects:
+                    try:
+                        obj.select_set(True)
+                    except Exception:
+                        pass
+            if old_active is not None and old_active.name in bpy.data.objects:
+                view_layer.objects.active = old_active
+                if old_mode != 'OBJECT':
+                    bpy.ops.object.mode_set(mode=old_mode, toggle=False)
+        except Exception:
+            pass
 
 def find_default_eyelid(model_folder):
     """Prefer this costume, then shared c00; never use another fighter's folder."""
