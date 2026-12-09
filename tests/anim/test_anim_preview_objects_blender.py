@@ -505,6 +505,17 @@ with TemporaryDirectory() as dump_root:
     assert victim_arma.animation_data.action.get(preview_objs.PREVIEW_ACTION_SOURCE_KEY) == str(main_cap_path.resolve()), (
         "Victim did not prefer the main fighter's animation folder over the victim's dump folder!"
     )
+
+    # Picking a specific victim animation from the main armature's folder overrides auto-matching.
+    custom_victim_path = main_motion_dir / "c00specials_thrown.nuanmb"
+    main_cap.save(str(custom_victim_path))
+    listed = [p.name for p in preview_objs.list_attacker_anim_files(fighter, scene)]
+    assert "c00specials_thrown.nuanmb" in listed and "e01capturewaithi.nuanmb" in listed
+    bpy.ops.sub.pick_victim_anim(anim_file=str(custom_victim_path))
+    assert victim_arma.animation_data.action.get(preview_objs.PREVIEW_ACTION_SOURCE_KEY) == str(custom_victim_path.resolve())
+    bpy.ops.sub.clear_victim_anim()
+    assert ssp.anim_preview_victim_anim == ""
+
     ssp.animation_import_folder_path = ""
 
     # Clear Preview Objects removes all managed objects and empty collection.

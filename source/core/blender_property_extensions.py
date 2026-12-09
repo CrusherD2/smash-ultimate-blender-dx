@@ -1050,6 +1050,12 @@ class SubSceneProperties(PropertyGroup):
         default="mario",
         update=_update_anim_preview_objects,
     )
+    anim_preview_victim_anim: StringProperty(
+        name="Victim Animation",
+        description="Override animation from the main armature's animation folder to play on the victim (empty = auto-match)",
+        default="",
+        update=_update_anim_preview_objects,
+    )
     anim_preview_swing_item: EnumProperty(
         name="Swing Item",
         description="Item loaded for shared h04swing* animations (falls back automatically if missing in dump)",

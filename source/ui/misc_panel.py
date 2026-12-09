@@ -574,6 +574,16 @@ class SUB_PT_misc_utilities(Panel):
                 anim_obj_box.prop(ssp, "anim_preview_shoot_item", text="Shoot")
             if ssp.anim_preview_load_throws:
                 anim_obj_box.prop(ssp, "anim_preview_victim_fighter", text="Victim")
+                anim_row = anim_obj_box.row(align=True)
+                override_raw = getattr(ssp, "anim_preview_victim_anim", "") or ""
+                override_label = os.path.basename(override_raw) if override_raw else "Auto (Match Animation)"
+                anim_row.operator(
+                    "sub.pick_victim_anim",
+                    text=f"Victim Anim: {override_label}",
+                    icon="ANIM",
+                )
+                if override_raw:
+                    anim_row.operator("sub.clear_victim_anim", text="", icon="X")
                 anim_obj_box.operator(
                     "sub.load_victim_on_current_anim",
                     text="Load Victim on Current Animation",

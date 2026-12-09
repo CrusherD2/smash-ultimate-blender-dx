@@ -175,6 +175,7 @@ _syncing = False
 _last_synced_state: dict[str, tuple] = {}
 _forced_victim_actions: dict[str, str] = {}
 _item_scale_cache: dict[str, dict] = {}
+_victim_anim_enum_items: list[tuple[str, str, str]] = []
 _last_status_note: str = ""
 _last_disabled_clean = False
 _msgbus_owner = object()
@@ -945,6 +946,68 @@ def _attacker_motion_folders(
     return folders
 
 
+def list_attacker_anim_files(
+    fighter: bpy.types.Object | None,
+    scene: bpy.types.Scene | None = None,
+) -> list[Path]:
+    """List ``.nuanmb`` / ``.rawanim`` files in the main fighter's animation folder(s).
+
+    Thrown and capture animations are listed first, followed alphabetically by the rest.
+    """
+    if fighter is None:
+        return []
+    seen: set[str] = set()
+    files: list[Path] = []
+    for folder in _attacker_motion_folders(fighter, scene):
+        try:
+            entries = list(folder.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_file():
+                continue
+            if entry.suffix.lower() not in (".nuanmb", ".rawanim"):
+                continue
+            key = entry.name.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            files.append(entry)
+
+    def _sort_key(p: Path) -> tuple[int, str]:
+        low = p.stem.lower()
+        priority = 0 if ("thrown" in low or "capture" in low) else 1
+        return (priority, low)
+
+    files.sort(key=_sort_key)
+    return files
+
+
+def _resolve_victim_anim_override(
+    ssp: object | None,
+    fighter: bpy.types.Object,
+    scene: bpy.types.Scene | None = None,
+) -> Path | None:
+    raw = (getattr(ssp, "anim_preview_victim_anim", "") or "").strip() if ssp is not None else ""
+    if not raw:
+        return None
+    direct = Path(os.path.expanduser(bpy.path.abspath(raw)))
+    if direct.is_file():
+        return direct
+    target_name = direct.name.lower()
+    for folder in _attacker_motion_folders(fighter, scene):
+        candidate = folder / direct.name
+        if candidate.is_file():
+            return candidate
+        try:
+            for entry in folder.iterdir():
+                if entry.is_file() and entry.name.lower() == target_name:
+                    return entry
+        except OSError:
+            continue
+    return None
+
+
 def _resolve_victim_plan(
     dump_path: str,
     fighter: bpy.types.Object,
@@ -953,19 +1016,22 @@ def _resolve_victim_plan(
     preferred_victim: str,
     *,
     scene: bpy.types.Scene | None = None,
+    override_anim_path: Path | None = None,
     allow_unanimated: bool = False,
 ) -> tuple[str, Path, Path | None, str] | None:
     """Return ``(victim_fighter, model_dir, anim_path, note_suffix)`` or None."""
     attacker_fighter = _infer_fighter_name(fighter)
     picked = (preferred_victim or "mario").strip().lower() or "mario"
 
-    # Prefer the main fighter's animation folder(s) for all victim animations
+    # Explicit user override from the main armature's animation folder wins;
+    # otherwise prefer the main fighter's animation folder(s) for all victim animations
     # (throws and grabs alike), falling back to the victim's dump motion folder.
-    attacker_anim_path = None
-    for folder in _attacker_motion_folders(fighter, scene):
-        attacker_anim_path = find_victim_motion_file(folder, victim_motion)
-        if attacker_anim_path is not None:
-            break
+    attacker_anim_path = override_anim_path
+    if attacker_anim_path is None:
+        for folder in _attacker_motion_folders(fighter, scene):
+            attacker_anim_path = find_victim_motion_file(folder, victim_motion)
+            if attacker_anim_path is not None:
+                break
 
     candidates: list[str] = []
     for name in (picked, "mario", attacker_fighter):
@@ -1004,6 +1070,7 @@ def _sync_victim_for_fighter(
     dump_path: str,
     preferred_victim: str,
     *,
+    override_anim_path: Path | None = None,
     allow_unanimated: bool = False,
 ) -> tuple[bool, str]:
     changed = False
@@ -1045,6 +1112,7 @@ def _sync_victim_for_fighter(
         is_throw,
         preferred_victim,
         scene=scene,
+        override_anim_path=override_anim_path,
         allow_unanimated=allow_unanimated,
     )
     if plan is None:
@@ -1240,6 +1308,8 @@ def sync_scene(context: bpy.types.Context | None = None, *, force: bool = False)
             seen_fighters.add(fighter.name)
             action_name = _effective_action_name(fighter)
             anim_folders = tuple(str(p) for p in _attacker_motion_folders(fighter, scene))
+            override_anim_path = _resolve_victim_anim_override(ssp, fighter, scene)
+            override_anim_key = str(override_anim_path) if override_anim_path is not None else ""
 
             forced_here = fighter.name in _forced_victim_actions and _forced_victim_actions.get(fighter.name) == action_name
             if fighter.name in _forced_victim_actions and not forced_here:
@@ -1254,6 +1324,7 @@ def sync_scene(context: bpy.types.Context | None = None, *, force: bool = False)
                 swing_item,
                 shoot_item,
                 anim_folders,
+                override_anim_key,
                 forced_here,
             )
             if not force and _last_synced_state.get(fighter.name) == state_key:
@@ -1280,6 +1351,7 @@ def sync_scene(context: bpy.types.Context | None = None, *, force: bool = False)
                 victim_info,
                 dump_path,
                 victim_fighter,
+                override_anim_path=override_anim_path,
                 allow_unanimated=forced_here,
             )
 
@@ -1431,6 +1503,7 @@ def load_victim_on_current_animation(context: bpy.types.Context | None = None) -
     victim_info = victim_motion_for_action(action_name) if action_name else None
     if victim_info is None:
         victim_info = ("capturewaithi", False)
+    override_anim_path = _resolve_victim_anim_override(ssp, fighter, scene)
 
     _syncing = True
     try:
@@ -1441,6 +1514,7 @@ def load_victim_on_current_animation(context: bpy.types.Context | None = None) -
             victim_info,
             dump_path,
             victim_fighter,
+            override_anim_path=override_anim_path,
             allow_unanimated=True,
         )
         ok = note.startswith("Showing victim:")
@@ -1455,6 +1529,73 @@ def load_victim_on_current_animation(context: bpy.types.Context | None = None) -
         return ok, note
     finally:
         _syncing = False
+
+
+def _active_main_fighter(context: bpy.types.Context | None) -> bpy.types.Object | None:
+    if context is None or getattr(context, "scene", None) is None:
+        return None
+    fighter = getattr(context, "active_object", None)
+    if fighter is not None and fighter.type == "ARMATURE" and not is_preview_object(fighter):
+        return fighter
+    return next(
+        (obj for obj in context.scene.objects if obj.type == "ARMATURE" and not is_preview_object(obj)),
+        None,
+    )
+
+
+def _victim_anim_enum_callback(self, context):
+    global _victim_anim_enum_items
+    items = [("__AUTO__", "Auto (Match Animation)", "Automatically match the grab/throw victim animation")]
+    fighter = _active_main_fighter(context)
+    scene = getattr(context, "scene", None) if context is not None else None
+    for path in list_attacker_anim_files(fighter, scene):
+        items.append((str(path), path.name, str(path)))
+    _victim_anim_enum_items = items
+    return _victim_anim_enum_items
+
+
+class SUB_OP_pick_victim_anim(Operator):
+    bl_idname = "sub.pick_victim_anim"
+    bl_label = "Choose Victim Animation"
+    bl_description = "Pick an animation from the main armature's animation folder to play on the victim"
+    bl_property = "anim_file"
+    bl_options = {"UNDO"}
+
+    anim_file: bpy.props.EnumProperty(
+        name="Victim Animation",
+        items=_victim_anim_enum_callback,
+    )
+
+    def invoke(self, context, event):
+        context.window_manager.invoke_search_popup(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        ssp = getattr(context.scene, "sub_scene_properties", None)
+        if ssp is None:
+            return {"CANCELLED"}
+        if self.anim_file == "__AUTO__":
+            ssp.anim_preview_victim_anim = ""
+        else:
+            ssp.anim_preview_victim_anim = self.anim_file
+            # Apply immediately onto the victim even if auto-load is off or on a custom animation.
+            ok, note = load_victim_on_current_animation(context)
+            if note:
+                self.report({"INFO"} if ok else {"WARNING"}, note)
+        return {"FINISHED"}
+
+
+class SUB_OP_clear_victim_anim(Operator):
+    bl_idname = "sub.clear_victim_anim"
+    bl_label = "Reset Victim Animation to Auto"
+    bl_description = "Clear the manual victim animation override and return to auto-matching"
+    bl_options = {"UNDO"}
+
+    def execute(self, context):
+        ssp = getattr(context.scene, "sub_scene_properties", None)
+        if ssp is not None:
+            ssp.anim_preview_victim_anim = ""
+        return {"FINISHED"}
 
 
 class SUB_OP_load_victim_on_current_anim(Operator):
@@ -1500,6 +1641,8 @@ class SUB_OP_clear_anim_preview_objects(Operator):
 
 
 def register():
+    bpy.utils.register_class(SUB_OP_pick_victim_anim)
+    bpy.utils.register_class(SUB_OP_clear_victim_anim)
     bpy.utils.register_class(SUB_OP_load_victim_on_current_anim)
     bpy.utils.register_class(SUB_OP_refresh_anim_preview_objects)
     bpy.utils.register_class(SUB_OP_clear_anim_preview_objects)
@@ -1515,4 +1658,6 @@ def unregister():
     bpy.utils.unregister_class(SUB_OP_clear_anim_preview_objects)
     bpy.utils.unregister_class(SUB_OP_refresh_anim_preview_objects)
     bpy.utils.unregister_class(SUB_OP_load_victim_on_current_anim)
+    bpy.utils.unregister_class(SUB_OP_clear_victim_anim)
+    bpy.utils.unregister_class(SUB_OP_pick_victim_anim)
     clear_cache()
