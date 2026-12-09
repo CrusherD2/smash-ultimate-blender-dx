@@ -84,6 +84,15 @@ def _update_eye_look_live_preview(self, context):
         pass
 
 
+def _update_anim_preview_objects(self, context):
+    try:
+        from ..anim import anim_preview_objects
+        anim_preview_objects.clear_cache()
+        anim_preview_objects.sync_scene(context, force=True)
+    except Exception:
+        pass
+
+
 def register():
     from ..rig.facial.face_picker import SUB_PG_face_picker_data
     from ..anim import throw_preview
@@ -581,7 +590,7 @@ class SubSceneProperties(PropertyGroup):
         description="Whether the Animation Layers section in Ultimate Anim Tools is expanded",
         default=True
     )
-    anim_layers_popup_settings: BoolProperty(name="Layer Settings", default=True)
+    anim_layers_popup_settings: BoolProperty(name="Layer Settings", default=False)
     anim_layers_popup_tools: BoolProperty(name="Layer Tools", default=False)
     anim_layers_popup_bake: BoolProperty(name="Bake Operators", default=False)
     anim_import_layer_target: EnumProperty(
@@ -703,6 +712,11 @@ class SubSceneProperties(PropertyGroup):
         name="Include Fingers",
         description="Include finger bones (FingerL11, FingerR23, etc.) in the mirroring process",
         default=True
+    )
+    mirror_smash_y_anim_flip: BoolProperty(
+        name="Smash Y Anim Flip",
+        description="Use Studio SB anim_flip for Y-axis mirroring (best for imported nuanmb animations on standard Smash rigs). Off uses default left/right mirroring",
+        default=False,
     )
     anim_include_transform: BoolProperty(
         name="Include Transform",
@@ -1003,6 +1017,76 @@ class SubSceneProperties(PropertyGroup):
         description="color_grading_lut.nutexb used by Smash Viewport (preview only, never exported)",
         default="",
         subtype="FILE_PATH",
+    )
+    anim_preview_objects_expanded: BoolProperty(
+        name="Animation Objects Expanded",
+        description="Whether the Animation Objects section in Misc. is expanded",
+        default=False,
+    )
+    auto_load_anim_objects: BoolProperty(
+        name="Load related object to animation",
+        description=(
+            "Automatically load and show the held item or grab/throw victim from the Game Dump "
+            "when an item or throw animation is active, and hide it when switching to other animations"
+        ),
+        default=False,
+        update=_update_anim_preview_objects,
+    )
+    anim_preview_load_items: BoolProperty(
+        name="Held Items",
+        description="Auto-load held items (bat, club, beam sword, hammer, etc.) on item animations",
+        default=True,
+        update=_update_anim_preview_objects,
+    )
+    anim_preview_load_throws: BoolProperty(
+        name="Throw Victim",
+        description="Auto-load a stand-in fighter from the Game Dump on grab and throw animations",
+        default=True,
+        update=_update_anim_preview_objects,
+    )
+    anim_preview_victim_fighter: StringProperty(
+        name="Victim Fighter",
+        description="Fighter folder name in the Game Dump used as the grab/throw victim (e.g. mario)",
+        default="mario",
+        update=_update_anim_preview_objects,
+    )
+    anim_preview_victim_anim: StringProperty(
+        name="Victim Animation",
+        description="Override animation from the main armature's animation folder to play on the victim (empty = auto-match)",
+        default="",
+        update=_update_anim_preview_objects,
+    )
+    anim_preview_swing_item: EnumProperty(
+        name="Swing Item",
+        description="Item loaded for shared h04swing* animations (falls back automatically if missing in dump)",
+        items=(
+            ("beamsword", "Beam Sword", "Use Beam Sword on shared h04swing* animations"),
+            ("club", "Ore Club", "Use Ore Club on shared h04swing* animations"),
+            ("homerunbat", "Home-Run Bat", "Use Home-Run Bat on shared h04swing* animations"),
+            ("starrod", "Star Rod", "Use Star Rod on shared h04swing* animations"),
+            ("ripstick", "Lip's Stick", "Use Lip's Stick on shared h04swing* animations"),
+            ("firebar", "Fire Bar", "Use Fire Bar on shared h04swing* animations"),
+            ("killsword", "Killing Edge", "Use Killing Edge on shared h04swing* animations"),
+            ("deathscythe", "Death's Scythe", "Use Death's Scythe on shared h04swing* animations"),
+        ),
+        default="beamsword",
+        update=_update_anim_preview_objects,
+    )
+    anim_preview_shoot_item: EnumProperty(
+        name="Shoot Item",
+        description="Item loaded for shared h11itemshoot* animations (falls back automatically if missing in dump)",
+        items=(
+            ("raygun", "Ray Gun", "Use Ray Gun on shared h11itemshoot* animations"),
+            ("fireflower", "Fire Flower", "Use Fire Flower on shared h11itemshoot* animations"),
+            ("steeldiver", "Steel Diver", "Use Steel Diver on shared h11itemshoot* animations"),
+            ("drill", "Drill", "Use Drill on shared h11itemshoot* animations"),
+            ("revengeshooter", "Rage Blaster", "Use Rage Blaster on shared h11itemshoot* animations"),
+            ("staff", "Staff", "Use Staff on shared h11itemshoot* animations"),
+            ("bananagun", "Banana Gun", "Use Banana Gun on shared h11itemshoot* animations"),
+            ("magicpot", "Gust Bellows", "Use Gust Bellows on shared h11itemshoot* animations"),
+        ),
+        default="raygun",
+        update=_update_anim_preview_objects,
     )
 
 

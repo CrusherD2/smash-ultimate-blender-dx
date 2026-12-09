@@ -22,6 +22,8 @@ classes = [
     armature_rolls.SUB_OT_set_unmatched_rolls,
     armature_rolls.SUB_OT_clear_unmatched_rolls,
     source.model.import_model.SUB_PT_import_model,
+    source.model.import_model.SUB_MT_model_import_folders,
+    source.model.import_model.SUB_OP_switch_model_import_folder,
     source.model.import_model.SUB_OP_select_individual_model,
     source.model.import_model.SUB_OP_select_model_import_folder,
     source.model.import_model.SUB_OP_refresh_model_import_list,

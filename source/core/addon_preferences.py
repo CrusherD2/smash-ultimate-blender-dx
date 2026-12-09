@@ -21,6 +21,15 @@ def _set_update_channel(_self, value):
     version_check.select_update_channel(channel)
 
 
+def _update_game_dump_folder(_self, context):
+    try:
+        from ..anim import anim_preview_objects
+        anim_preview_objects.clear_cache()
+        anim_preview_objects.sync_scene(context, force=True)
+    except Exception:
+        pass
+
+
 class SUB_PG_param_labels_path(PropertyGroup):
     name: StringProperty(name="Label", default="", description='Display name for this additional parameter-label file')
     path: StringProperty(
@@ -56,6 +65,37 @@ class SUB_PG_model_export_path(PropertyGroup):
         description='Destination used when exporting models imported from the associated source folder')
 
 
+class SUB_PG_model_import_folder(PropertyGroup):
+    name: StringProperty(
+        name="Name",
+        default="",
+        description="Display name shown in the Model Importer Folder dropdown (falls back to the folder path if left empty)",
+    )
+    path: StringProperty(
+        name="Folder",
+        subtype='DIR_PATH',
+        default="",
+        description="Default folder path available in the Model Importer Folder dropdown",
+    )
+
+
+class SUB_OP_model_import_folder_pref(bpy.types.Operator):
+    bl_description = 'Add or remove a default folder path for the Model Importer'
+    bl_idname = 'sub.model_import_folder_pref'
+    bl_label = 'Edit Default Model Import Folders'
+    index: IntProperty(default=-1)
+
+    def execute(self, context):
+        prefs = get_addon_preferences(context)
+        if prefs is None:
+            return {'CANCELLED'}
+        if self.index < 0:
+            prefs.default_model_import_folders.add()
+        elif self.index < len(prefs.default_model_import_folders):
+            prefs.default_model_import_folders.remove(self.index)
+        return {'FINISHED'}
+
+
 class SUB_OP_model_export_path(bpy.types.Operator):
     bl_description = 'Choose the destination folders used by the model exporter'
     bl_idname = 'sub.model_export_path'
@@ -83,7 +123,15 @@ class SUB_AddonPreferences(AddonPreferences):
         description='Initial folder when browsing for an original game skeleton reference')
     default_model_export_folder: StringProperty(name="Default Model Export Folder", subtype='DIR_PATH',
         description='Initial model export destination when no per-model folder is configured')
+    game_dump_folder: StringProperty(
+        name="Game Dump Folder",
+        subtype='DIR_PATH',
+        default="",
+        description="Root folder of your Smash Ultimate game dump (containing item/ and fighter/ folders) used to auto-load animation objects",
+        update=_update_game_dump_folder,
+    )
     model_export_paths: CollectionProperty(type=SUB_PG_model_export_path)
+    default_model_import_folders: CollectionProperty(type=SUB_PG_model_import_folder)
     toolbar_buttons: CollectionProperty(type=SUB_PG_toolbar_button)
 
     param_labels_paths: CollectionProperty(type=SUB_PG_param_labels_path)
@@ -180,7 +228,19 @@ class SUB_AddonPreferences(AddonPreferences):
         layout = self.layout
 
         box = layout.box()
+        box.label(text="Default Model Import Folders")
+        box.label(text="Named folders shown in the Model Importer's Folder dropdown.")
+        box.operator('sub.model_import_folder_pref', text='Add Default Folder', icon='ADD')
+        for index, item in enumerate(self.default_model_import_folders):
+            entry = box.box()
+            header = entry.row(align=True)
+            header.prop(item, 'name', text='Name')
+            header.operator('sub.model_import_folder_pref', text='', icon='X').index = index
+            entry.prop(item, 'path', text='Path')
+
+        box = layout.box()
         box.label(text="Model Workflow Folders")
+        box.prop(self, 'game_dump_folder')
         box.prop(self, 'default_vanilla_nusktb_folder')
         box.prop(self, 'default_model_export_folder')
         box.label(text="Match the imported model's source folder to its export folder.")
@@ -258,8 +318,10 @@ class SUB_AddonPreferences(AddonPreferences):
 CLASSES = (
     SUB_PG_param_labels_path,
     SUB_PG_model_export_path,
+    SUB_PG_model_import_folder,
     SUB_PG_toolbar_button,
     SUB_OP_model_export_path,
+    SUB_OP_model_import_folder_pref,
     SUB_AddonPreferences,
 )
 
@@ -305,6 +367,46 @@ def get_addon_preferences(context=None):
     preferences = getattr(context, "preferences", None) or bpy.context.preferences
     addon = preferences.addons.get(ADDON_MODULE_NAME)
     return addon.preferences if addon is not None else None
+
+
+def _normalize_folder_key(path: str) -> str:
+    if not path:
+        return ""
+    return os.path.normcase(os.path.normpath(os.path.expanduser(bpy.path.abspath(str(path)).strip())))
+
+
+def default_model_import_folders(context=None) -> list[tuple[str, str]]:
+    """Return ``[(display_label, normalized_path), ...]`` configured in Add-on Preferences."""
+    prefs = get_addon_preferences(context)
+    if prefs is None:
+        return []
+    entries = getattr(prefs, "default_model_import_folders", ()) or ()
+    result = []
+    seen = set()
+    for item in entries:
+        raw_path = (getattr(item, "path", "") or "").strip()
+        if not raw_path:
+            continue
+        resolved = os.path.normpath(os.path.expanduser(bpy.path.abspath(raw_path)))
+        key = os.path.normcase(resolved)
+        if key in seen:
+            continue
+        seen.add(key)
+        custom_name = (getattr(item, "name", "") or "").strip()
+        label = custom_name if custom_name else resolved
+        result.append((label, resolved))
+    return result
+
+
+def label_for_model_import_folder(folder_path: str, context=None) -> str:
+    """Return the custom Name for ``folder_path`` if configured in Preferences, else ``folder_path``."""
+    if not folder_path:
+        return ""
+    target_key = _normalize_folder_key(folder_path)
+    for label, resolved in default_model_import_folders(context):
+        if os.path.normcase(resolved) == target_key:
+            return label
+    return folder_path
 
 
 def model_source_folder(obj):
