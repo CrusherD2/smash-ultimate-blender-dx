@@ -789,7 +789,9 @@ class SUB_OT_mirror_action(Operator):
         layout.prop(self, "selected_bones_only")
         layout.prop(self, "only_active_frame")
         layout.prop(self, "include_fingers")
-        layout.prop(self, "smash_y_anim_flip")
+        smash_row = layout.row()
+        smash_row.enabled = not self.selected_bones_only
+        smash_row.prop(self, "smash_y_anim_flip")
 
         if self.selected_bones_only:
             selected = self._parse_bone_names(self.selected_bone_names)
@@ -933,7 +935,9 @@ class SUB_OT_mirror_all_actions(Operator):
         layout.prop(self, "selected_bones_only")
         layout.prop(self, "only_active_frame")
         layout.prop(self, "include_fingers")
-        layout.prop(self, "smash_y_anim_flip")
+        smash_row = layout.row()
+        smash_row.enabled = not self.selected_bones_only
+        smash_row.prop(self, "smash_y_anim_flip")
         if self.selected_bones_only:
             selected = SUB_OT_mirror_action._parse_bone_names(self.selected_bone_names)
             if selected:

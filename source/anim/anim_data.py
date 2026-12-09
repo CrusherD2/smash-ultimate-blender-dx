@@ -162,7 +162,7 @@ def sync_sap_action_handler(scene):
 
     try:
         from . import anim_preview_objects
-        anim_preview_objects.sync_scene(bpy.context)
+        anim_preview_objects.schedule_sync(bpy.context)
     except Exception:
         pass
 

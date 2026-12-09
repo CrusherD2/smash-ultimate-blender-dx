@@ -172,6 +172,7 @@ _X_MAJOR_TO_Y_MAJOR = Matrix.Rotation(-1.5707963267948966, 4, "Z")
 _DEFAULT_GRIP_MATRIX = _Y_UP_TO_Z_UP @ _X_MAJOR_TO_Y_MAJOR
 
 _syncing = False
+_sync_timer_scheduled = False
 _last_synced_state: dict[str, tuple] = {}
 _forced_victim_actions: dict[str, str] = {}
 _item_scale_cache: dict[str, dict] = {}
@@ -905,11 +906,11 @@ def _assign_victim_animation(
             pass
 
 
-def _attacker_motion_folders(
+def _raw_attacker_motion_folders(
     fighter: bpy.types.Object,
     scene: bpy.types.Scene | None = None,
-) -> list[Path]:
-    """Return the main fighter's animation folder(s), deduplicated in priority order."""
+) -> tuple[str, ...]:
+    """Return raw, unverified animation folder strings for ``fighter`` without filesystem I/O."""
     raw_folders: list[str] = []
     try:
         from .import_anim import anim_folder_for_armature
@@ -929,10 +930,17 @@ def _attacker_motion_folders(
             p = getattr(item, "path", "") or ""
             if p:
                 raw_folders.append(p)
+    return tuple(raw_folders)
 
+
+def _attacker_motion_folders(
+    fighter: bpy.types.Object,
+    scene: bpy.types.Scene | None = None,
+) -> list[Path]:
+    """Return the main fighter's animation folder(s), deduplicated in priority order."""
     seen: set[str] = set()
     folders: list[Path] = []
-    for raw in raw_folders:
+    for raw in _raw_attacker_motion_folders(fighter, scene):
         expanded = os.path.expanduser(bpy.path.abspath(raw).strip())
         if not expanded:
             continue
@@ -1234,6 +1242,17 @@ def _effective_action_name(fighter: bpy.types.Object) -> str:
     return candidates[0] if candidates else ""
 
 
+def on_auto_load_toggled(context: bpy.types.Context | None = None) -> None:
+    """Handle explicit toggles of ``auto_load_anim_objects``."""
+    ctx = context or bpy.context
+    scene = getattr(ctx, "scene", None) if ctx is not None else None
+    ssp = getattr(scene, "sub_scene_properties", None) if scene is not None else None
+    if ssp is not None and not bool(getattr(ssp, "auto_load_anim_objects", False)):
+        _forced_victim_actions.clear()
+    clear_cache()
+    sync_scene(ctx, force=True)
+
+
 def sync_scene(context: bpy.types.Context | None = None, *, force: bool = False) -> bool:
     """Sync managed preview items and throw/grab victims for the active scene.
 
@@ -1269,22 +1288,170 @@ def sync_scene(context: bpy.types.Context | None = None, *, force: bool = False)
 
     enabled = bool(getattr(ssp, "auto_load_anim_objects", False))
     if not enabled:
-        if force or not _last_disabled_clean or _last_synced_state:
-            _syncing = True
-            try:
+        if not _forced_victim_actions:
+            if force or not _last_disabled_clean or _last_synced_state:
+                _syncing = True
+                try:
+                    _last_synced_state.clear()
+                    changed = _hide_all_managed_objects(scene)
+                    _last_status_note = ""
+                    _last_disabled_clean = True
+                    if changed:
+                        _notify_smash_viewport()
+                    return changed
+                finally:
+                    _syncing = False
+            return False
+
+        # Auto-load is OFF, but one or more fighters have an explicitly loaded victim via
+        # "Load Victim on Current Animation" / "Victim Anim": keep that victim visible while
+        # the fighter stays on the same animation, and hide it as soon as the animation changes.
+        dump_path = _get_game_dump_folder(ctx)
+        victim_fighter = (getattr(ssp, "anim_preview_victim_fighter", "mario") or "mario").strip().lower()
+        raw_override = (getattr(ssp, "anim_preview_victim_anim", "") or "").strip()
+        fighters_by_name = {
+            obj.name: obj
+            for obj in scene.objects
+            if obj.type == "ARMATURE" and not is_preview_object(obj)
+        }
+
+        forced_states: list[tuple[str, bpy.types.Object | None, str, bool, tuple | None]] = []
+        needs_forced_work = force
+        for fname, expected_action in list(_forced_victim_actions.items()):
+            fighter = fighters_by_name.get(fname)
+            if fighter is None:
+                forced_states.append((fname, None, "", False, None))
+                needs_forced_work = True
+                continue
+            action_name = _effective_action_name(fighter)
+            still_forced = action_name == expected_action
+            if not still_forced:
+                forced_states.append((fname, fighter, action_name, False, None))
+                needs_forced_work = True
+                continue
+            state_key = (
+                "__FORCED_ONLY__",
+                action_name,
+                dump_path,
+                victim_fighter,
+                _raw_attacker_motion_folders(fighter, scene),
+                raw_override,
+            )
+            forced_states.append((fname, fighter, action_name, True, state_key))
+            if _last_synced_state.get(fname) != state_key:
+                needs_forced_work = True
+
+        if not needs_forced_work:
+            return False
+
+        _syncing = True
+        try:
+            any_changed = False
+            # Hide any managed items since auto-load is off.
+            for obj in scene.objects:
+                if (
+                    obj.type == "ARMATURE"
+                    and obj.get(PREVIEW_MANAGED_KEY)
+                    and obj.get(PREVIEW_ROLE_KEY) == "item"
+                ):
+                    if _set_tree_hidden(obj, True):
+                        any_changed = True
+
+            has_valid_dump = bool(resolve_dump_roots(dump_path))
+            for fname, fighter, action_name, still_forced, state_key in forced_states:
+                if not still_forced or fighter is None:
+                    _forced_victim_actions.pop(fname, None)
+                    _last_synced_state.pop(fname, None)
+                    for obj in scene.objects:
+                        if (
+                            obj.type == "ARMATURE"
+                            and obj.get(PREVIEW_MANAGED_KEY)
+                            and obj.get(PREVIEW_ROLE_KEY) == "victim"
+                            and obj.get(PREVIEW_OWNER_KEY) == fname
+                        ):
+                            if _set_tree_hidden(obj, True):
+                                any_changed = True
+                    continue
+
+                if not force and _last_synced_state.get(fname) == state_key:
+                    continue
+                if not has_valid_dump:
+                    continue
+                victim_info = victim_motion_for_action(action_name) if action_name else None
+                if victim_info is None:
+                    victim_info = ("capturewaithi", False)
+                override_anim_path = _resolve_victim_anim_override(ssp, fighter, scene)
+                victim_changed, victim_note = _sync_victim_for_fighter(
+                    ctx,
+                    scene,
+                    fighter,
+                    victim_info,
+                    dump_path,
+                    victim_fighter,
+                    override_anim_path=override_anim_path,
+                    allow_unanimated=True,
+                )
+                _last_synced_state[fname] = state_key
+                if victim_note:
+                    _last_status_note = victim_note
+                if victim_changed:
+                    any_changed = True
+
+            if not _forced_victim_actions:
                 _last_synced_state.clear()
-                changed = _hide_all_managed_objects(scene)
-                _last_status_note = ""
                 _last_disabled_clean = True
-                if changed:
-                    _notify_smash_viewport()
-                return changed
-            finally:
-                _syncing = False
-        return False
+                _last_status_note = ""
+            if any_changed:
+                ctx.view_layer.update()
+                _notify_smash_viewport()
+            return any_changed
+        finally:
+            _syncing = False
 
     _last_disabled_clean = False
     dump_path = _get_game_dump_folder(ctx)
+    show_items = bool(getattr(ssp, "anim_preview_load_items", True))
+    show_victim = bool(getattr(ssp, "anim_preview_load_throws", True))
+    victim_fighter = (getattr(ssp, "anim_preview_victim_fighter", "mario") or "mario").strip().lower()
+    swing_item = (getattr(ssp, "anim_preview_swing_item", "beamsword") or "beamsword").strip().lower()
+    shoot_item = (getattr(ssp, "anim_preview_shoot_item", "raygun") or "raygun").strip().lower()
+    raw_override = (getattr(ssp, "anim_preview_victim_anim", "") or "").strip()
+
+    fighters = [
+        obj
+        for obj in scene.objects
+        if obj.type == "ARMATURE" and not is_preview_object(obj)
+    ]
+
+    # Fast in-memory check before any filesystem I/O (important on frequent depsgraph/msgbus events).
+    fighter_states: list[tuple[bpy.types.Object, str, bool, tuple]] = []
+    seen_fighters: set[str] = set()
+    needs_work = force
+    for fighter in fighters:
+        seen_fighters.add(fighter.name)
+        action_name = _effective_action_name(fighter)
+        forced_here = fighter.name in _forced_victim_actions and _forced_victim_actions.get(fighter.name) == action_name
+        if fighter.name in _forced_victim_actions and not forced_here:
+            del _forced_victim_actions[fighter.name]
+        state_key = (
+            action_name,
+            dump_path,
+            show_items,
+            show_victim,
+            victim_fighter,
+            swing_item,
+            shoot_item,
+            _raw_attacker_motion_folders(fighter, scene),
+            raw_override,
+            forced_here,
+        )
+        fighter_states.append((fighter, action_name, forced_here, state_key))
+        if _last_synced_state.get(fighter.name) != state_key:
+            needs_work = True
+
+    if not needs_work and not any(stale not in seen_fighters for stale in _last_synced_state):
+        return False
+
     if not resolve_dump_roots(dump_path):
         _last_status_note = "Set a valid Game Dump folder to auto-load animation objects."
         if force:
@@ -1298,53 +1465,19 @@ def sync_scene(context: bpy.types.Context | None = None, *, force: bool = False)
                 _syncing = False
         return False
 
-    show_items = bool(getattr(ssp, "anim_preview_load_items", True))
-    show_victim = bool(getattr(ssp, "anim_preview_load_throws", True))
-    victim_fighter = (getattr(ssp, "anim_preview_victim_fighter", "mario") or "mario").strip().lower()
-    swing_item = (getattr(ssp, "anim_preview_swing_item", "beamsword") or "beamsword").strip().lower()
-    shoot_item = (getattr(ssp, "anim_preview_shoot_item", "raygun") or "raygun").strip().lower()
-
-    fighters = [
-        obj
-        for obj in scene.objects
-        if obj.type == "ARMATURE" and not is_preview_object(obj)
-    ]
-
     active_obj = getattr(ctx, "active_object", None)
     any_changed = False
     any_evaluated = False
     active_note = ""
     fallback_note = ""
-    seen_fighters: set[str] = set()
 
     _syncing = True
     try:
-        for fighter in fighters:
-            seen_fighters.add(fighter.name)
-            action_name = _effective_action_name(fighter)
-            anim_folders = tuple(str(p) for p in _attacker_motion_folders(fighter, scene))
-            override_anim_path = _resolve_victim_anim_override(ssp, fighter, scene)
-            override_anim_key = str(override_anim_path) if override_anim_path is not None else ""
-
-            forced_here = fighter.name in _forced_victim_actions and _forced_victim_actions.get(fighter.name) == action_name
-            if fighter.name in _forced_victim_actions and not forced_here:
-                del _forced_victim_actions[fighter.name]
-
-            state_key = (
-                action_name,
-                dump_path,
-                show_items,
-                show_victim,
-                victim_fighter,
-                swing_item,
-                shoot_item,
-                anim_folders,
-                override_anim_key,
-                forced_here,
-            )
+        for fighter, action_name, forced_here, state_key in fighter_states:
             if not force and _last_synced_state.get(fighter.name) == state_key:
                 continue
             any_evaluated = True
+            override_anim_path = _resolve_victim_anim_override(ssp, fighter, scene)
 
             if show_items and action_name:
                 item_candidates, attach_bone_key = item_plan_for_motion(
@@ -1415,9 +1548,22 @@ def clear_preview_objects(scene: bpy.types.Scene | None = None) -> int:
     removed = 0
     managed_objs = [obj for obj in list(bpy.data.objects) if is_preview_object(obj)]
     datas_to_check = []
+    materials_to_check = set()
+    images_to_check = set()
     for obj in managed_objs:
         if obj.data is not None:
             datas_to_check.append(obj.data)
+            if isinstance(obj.data, bpy.types.Mesh):
+                for mat in obj.data.materials:
+                    if mat is None:
+                        continue
+                    materials_to_check.add(mat)
+                    node_tree = getattr(mat, "node_tree", None)
+                    if node_tree is not None:
+                        for node in node_tree.nodes:
+                            img = getattr(node, "image", None)
+                            if img is not None:
+                                images_to_check.add(img)
         bpy.data.objects.remove(obj, do_unlink=True)
         removed += 1
 
@@ -1428,6 +1574,20 @@ def clear_preview_objects(scene: bpy.types.Scene | None = None) -> int:
             bpy.data.armatures.remove(data)
         elif isinstance(data, bpy.types.Mesh):
             bpy.data.meshes.remove(data)
+
+    for mat in materials_to_check:
+        try:
+            if mat.users == 0:
+                bpy.data.materials.remove(mat)
+        except ReferenceError:
+            pass
+
+    for img in images_to_check:
+        try:
+            if img.users == 0:
+                bpy.data.images.remove(img)
+        except ReferenceError:
+            pass
 
     for action in list(bpy.data.actions):
         if action.get(PREVIEW_ACTION_SOURCE_KEY) and action.users == 0:
@@ -1445,11 +1605,117 @@ def clear_preview_objects(scene: bpy.types.Scene | None = None) -> int:
     return removed
 
 
-def _on_action_change_msgbus(*_args):
+def _deferred_sync():
+    global _sync_timer_scheduled
+    _sync_timer_scheduled = False
     try:
         ctx = bpy.context
         if ctx is not None and ctx.mode in {"OBJECT", "POSE"}:
             sync_scene(ctx)
+    except Exception:
+        pass
+    return None
+
+
+def schedule_sync(context: bpy.types.Context | None = None) -> None:
+    """Defer ``sync_scene`` onto a Blender timer so depsgraph/msgbus callbacks stay safe."""
+    global _sync_timer_scheduled
+    if _syncing or _sync_timer_scheduled:
+        return
+    ctx = context or bpy.context
+    if ctx is None:
+        return
+    scene = getattr(ctx, "scene", None)
+    if scene is None:
+        return
+    ssp = getattr(scene, "sub_scene_properties", None)
+    if ssp is None:
+        return
+
+    enabled = bool(getattr(ssp, "auto_load_anim_objects", False))
+    if not enabled:
+        if not _forced_victim_actions:
+            if _last_disabled_clean and not _last_synced_state:
+                return
+        else:
+            dump_path = _get_game_dump_folder(ctx)
+            victim_fighter = (getattr(ssp, "anim_preview_victim_fighter", "mario") or "mario").strip().lower()
+            raw_override = (getattr(ssp, "anim_preview_victim_anim", "") or "").strip()
+            fighters_by_name = {
+                obj.name: obj
+                for obj in scene.objects
+                if obj.type == "ARMATURE" and not is_preview_object(obj)
+            }
+            changed = False
+            for fname, expected_action in _forced_victim_actions.items():
+                fighter = fighters_by_name.get(fname)
+                if fighter is None:
+                    changed = True
+                    break
+                action_name = _effective_action_name(fighter)
+                if action_name != expected_action:
+                    changed = True
+                    break
+                state_key = (
+                    "__FORCED_ONLY__",
+                    action_name,
+                    dump_path,
+                    victim_fighter,
+                    _raw_attacker_motion_folders(fighter, scene),
+                    raw_override,
+                )
+                if _last_synced_state.get(fname) != state_key:
+                    changed = True
+                    break
+            if not changed:
+                return
+    else:
+        dump_path = _get_game_dump_folder(ctx)
+        show_items = bool(getattr(ssp, "anim_preview_load_items", True))
+        show_victim = bool(getattr(ssp, "anim_preview_load_throws", True))
+        victim_fighter = (getattr(ssp, "anim_preview_victim_fighter", "mario") or "mario").strip().lower()
+        swing_item = (getattr(ssp, "anim_preview_swing_item", "beamsword") or "beamsword").strip().lower()
+        shoot_item = (getattr(ssp, "anim_preview_shoot_item", "raygun") or "raygun").strip().lower()
+        raw_override = (getattr(ssp, "anim_preview_victim_anim", "") or "").strip()
+
+        seen_fighters: set[str] = set()
+        changed = False
+        for fighter in scene.objects:
+            if fighter.type != "ARMATURE" or is_preview_object(fighter):
+                continue
+            seen_fighters.add(fighter.name)
+            action_name = _effective_action_name(fighter)
+            forced_here = fighter.name in _forced_victim_actions and _forced_victim_actions.get(fighter.name) == action_name
+            state_key = (
+                action_name,
+                dump_path,
+                show_items,
+                show_victim,
+                victim_fighter,
+                swing_item,
+                shoot_item,
+                _raw_attacker_motion_folders(fighter, scene),
+                raw_override,
+                forced_here,
+            )
+            if _last_synced_state.get(fighter.name) != state_key:
+                changed = True
+                break
+        if not changed and not any(stale not in seen_fighters for stale in _last_synced_state):
+            return
+
+    _sync_timer_scheduled = True
+    try:
+        bpy.app.timers.register(_deferred_sync, first_interval=0.0)
+    except Exception:
+        _sync_timer_scheduled = False
+
+
+def _on_action_change_msgbus(*_args):
+    try:
+        ctx = bpy.context
+        if ctx is not None and ctx.mode in {"OBJECT", "POSE"}:
+            schedule_sync(ctx)
     except Exception:
         pass
 
@@ -1535,7 +1801,18 @@ def load_victim_on_current_animation(context: bpy.types.Context | None = None) -
         ok = note.startswith("Showing victim:")
         if ok:
             _forced_victim_actions[fighter.name] = action_name
-            _last_synced_state.pop(fighter.name, None)
+            if bool(getattr(ssp, "auto_load_anim_objects", False)):
+                _last_synced_state.pop(fighter.name, None)
+            else:
+                raw_override = (getattr(ssp, "anim_preview_victim_anim", "") or "").strip()
+                _last_synced_state[fighter.name] = (
+                    "__FORCED_ONLY__",
+                    action_name,
+                    dump_path,
+                    victim_fighter,
+                    _raw_attacker_motion_folders(fighter, scene),
+                    raw_override,
+                )
             _last_disabled_clean = False
         _last_status_note = note
         if changed:
@@ -1667,7 +1944,11 @@ def register():
 
 
 def unregister():
+    global _sync_timer_scheduled
     _unsubscribe_action_changes()
+    if bpy.app.timers.is_registered(_deferred_sync):
+        bpy.app.timers.unregister(_deferred_sync)
+    _sync_timer_scheduled = False
     if _on_load_post in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_on_load_post)
     bpy.utils.unregister_class(SUB_OP_clear_anim_preview_objects)

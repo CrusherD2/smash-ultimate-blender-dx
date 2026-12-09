@@ -25,6 +25,9 @@ class _StubLayout:
     def row(self, align=False):
         return self
 
+    def column(self, align=False):
+        return self
+
     def box(self):
         return self
 

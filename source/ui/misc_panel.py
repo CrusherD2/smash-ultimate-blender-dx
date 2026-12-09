@@ -589,6 +589,10 @@ class SUB_PT_misc_utilities(Panel):
                     text="Load Victim on Current Animation",
                     icon="ARMATURE_DATA",
                 )
+                active_obj = getattr(context, "active_object", None)
+                if active_obj is not None and active_obj.type == "ARMATURE" and not anim_preview_objects.is_preview_object(active_obj):
+                    from ..anim import throw_preview
+                    throw_preview.draw(anim_obj_box, active_obj)
             btn_row = anim_obj_box.row(align=True)
             btn_row.operator("sub.refresh_anim_preview_objects", text="Refresh", icon="FILE_REFRESH")
             btn_row.operator("sub.clear_anim_preview_objects", text="Clear", icon="TRASH")
