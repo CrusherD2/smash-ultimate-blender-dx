@@ -543,8 +543,12 @@ def sync(scene, *, frame_changed=False):
             for token in _deferred_mesh_edits:
                 _mesh_revisions[token] = _mesh_revisions.get(token, 0) + 1
             if _index and _deferred_mesh_edits:
-                _dirty.update(token for token, entry in _index['catalog'].items()
-                              if any(obj.data.as_pointer() in _deferred_mesh_edits for obj in entry['meshes']))
+                for token, entry in _index['catalog'].items():
+                    try:
+                        if any(obj.data and obj.data.as_pointer() in _deferred_mesh_edits for obj in entry['meshes']):
+                            _dirty.add(token)
+                    except ReferenceError:
+                        _structure_dirty = True
             _dirty.update(_deferred_material_edits)
             _deferred_mesh_edits.clear()
             _deferred_material_edits.clear()
@@ -634,7 +638,15 @@ def _changed(_scene, depsgraph):
     if is_updating():
         return
     entries = _index['catalog'] if _index else {}
-    trees = {entry['material'].node_tree.as_pointer(): token for token, entry in entries.items()}
+    trees = {}
+    for token, entry in entries.items():
+        try:
+            mat = entry['material']
+            node_tree = mat.node_tree if mat is not None else None
+            if node_tree is not None:
+                trees[node_tree.as_pointer()] = token
+        except ReferenceError:
+            _structure_dirty = True
     playing = _playing()
     for update in depsgraph.updates:
         data = update.id.original
@@ -654,7 +666,12 @@ def _changed(_scene, depsgraph):
                 continue
             _structure_dirty = True
             _mesh_revisions[token] = _mesh_revisions.get(token, 0) + 1
-            _dirty.update(key for key, entry in entries.items() if any(obj.data == data for obj in entry['meshes']))
+            for key, entry in entries.items():
+                try:
+                    if any(obj.data == data for obj in entry['meshes']):
+                        _dirty.add(key)
+                except ReferenceError:
+                    pass
         elif isinstance(data, bpy.types.Object) and update.is_updated_shading:
             if playing and data.mode != 'EDIT':
                 _deferred_reindex = True

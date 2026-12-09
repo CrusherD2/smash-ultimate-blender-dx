@@ -143,34 +143,34 @@ assert cam.als.turn_on and 'c00camera' in compat.layer_strip(cam, 0).action.name
 lens = data_layers.tagged_tracks(cam.data)
 assert lens and lens[0].strips[0].action is not None, [t.name for t in lens]
 
-# 5.4 panels draw the layers section for armatures and cameras.
+# 5.4 Animation Layers UI lives only in Animation Tools (not Importer/Exporter);
+# Importer only exposes the Import Into layer target when AL is active.
 for obj in (cam, arma):
     for other in bpy.context.view_layer.objects:
         other.select_set(other == obj)
     bpy.context.view_layer.objects.active = obj
     for panel in ('SUB_PT_import_anim', 'SUB_PT_export_anim'):
         log = F.draw_panel(panel)
-        popovers = [c for c in log if c[0] == 'popover']
-        assert popovers and popovers[0][2].get('panel') == 'SUB_PT_anim_layers_popup', (obj.name, panel, popovers)
-        text = popovers[0][2].get('text', '')
-        assert obj.Anim_Layers[obj.als.layer_index].name in text and 'layers' in text, text
-    if obj.type == 'ARMATURE':
-        tools = F.draw_panel('SUB_PT_animation_tools')
-        assert any(c[0] == 'popover' and c[2].get('panel') == 'SUB_PT_anim_layers_popup' for c in tools), 'Ultimate Anim Tools layers entry'
+        assert not any(c[0] == 'popover' for c in log), (obj.name, panel, log)
+        assert not any(c[0] == 'template_list' and 'LAYERS_UL_list' in c[1] for c in log), (obj.name, panel)
+        assert not any(c[0] == 'label' and c[2].get('text') == 'Animation Layers' for c in log), (obj.name, panel)
     import_log = F.draw_panel('SUB_PT_import_anim')
     assert any(c[0] == 'prop' and 'anim_import_layer_target' in c[1] for c in import_log)
 
-# The popup draws AL's list on the left and its settings/tools/bake on the right.
-ssp.anim_layers_popup_tools = ssp.anim_layers_popup_bake = True
+# Animation Tools draws the full inline Animation Layers UI (list, ops, tools, settings, data layers).
+ssp.anim_layers_panel_expanded = True
+ssp.anim_layers_popup_settings = True
 for obj in (arma, cam):
     bpy.context.view_layer.objects.active = obj
-    log = F.draw_panel('SUB_PT_anim_layers_popup')
-    assert any(c[0] == 'split' for c in log), 'two columns'
-    assert any(c[0] == 'label' and 'Data layers' in str(c[2].get('text', '')) for c in log), 'data-layer status in popup'
-    assert any(c[0] == 'template_list' and 'LAYERS_UL_list' in c[1] for c in log), 'AL layer list'
+    log = F.draw_panel('SUB_PT_animation_tools')
+    assert not any(c[0] == 'popover' and 'anim_layers' in str(c[2].get('panel', '')) for c in log)
+    assert any(c[0] == 'label' and 'Data layers' in str(c[2].get('text', '')) for c in log), 'data-layer status inline'
+    assert any(c[0] == 'template_list' and 'LAYERS_UL_list' in c[1] for c in log), 'AL layer list inline'
     ops = {c[1][0] for c in log if c[0] == 'operator' and c[1]}
     assert {'anim.add_anim_layer', 'anim.layers_merge_down', 'anim.bones_in_layer'} <= ops, ops
-    assert not any(c[0] == 'label' and 'could not draw' in str(c[2].get('text', '')) for c in log),         [c for c in log if c[0] == 'label']
+    assert not any(c[0] == 'label' and 'could not draw' in str(c[2].get('text', '')) for c in log), \
+        [c for c in log if c[0] == 'label']
+ssp.anim_layers_popup_settings = False
 # Native material/visibility overlays retain the optional Animation Layers stack.
 data_overlay = importlib.import_module(MODULE + '.source.anim.data_overlay')
 effect_path = root / 'effects.nuanmb'
