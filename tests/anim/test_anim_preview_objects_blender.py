@@ -518,28 +518,90 @@ with TemporaryDirectory() as dump_root:
     bpy.ops.sub.clear_victim_anim()
     assert ssp.anim_preview_victim_anim == ""
 
-    # Exporting a preview victim pre-fills Transform Flags, track includes, and bone keep-list from its source .nuanmb.
+    # Exporting a preview victim auto-enables the Thrown preset (THROWN_KEEP_BONES only, Include List,
+    # Export Only Keep List) and restores the previous scene export settings afterwards.
     _set_action(fighter, act_throwf)
     preview_objs.sync_scene(context)
     old_active_for_export = context.view_layer.objects.active
+    ssp.anim_override_use_exclude_list = True
+    ssp.anim_export_keep_list_only = False
+    ssp.anim_override_armature_name = fighter.name
+    ssp.anim_override_bone_list.clear()
+    for b in fighter.data.bones:
+        item = ssp.anim_override_bone_list.add()
+        item.name = b.name
+
     context.view_layer.objects.active = victim_arma
-    fake_op = SimpleNamespace(
-        include_transform_track=False,
+    assert export._apply_victim_thrown_preset(context)
+    assert ssp.anim_override_use_exclude_list is False
+    assert ssp.anim_export_keep_list_only is True
+    assert [b.name for b in ssp.anim_override_bone_list] == ["ArmL", "Head", "Hip", "Neck", "Waist"]
+    # Cancelling restores the previous non-victim export settings cleanly.
+    assert export._restore_victim_thrown_preset(context)
+    assert ssp.anim_override_use_exclude_list is True
+    assert ssp.anim_export_keep_list_only is False
+    assert ssp.anim_override_armature_name == fighter.name
+
+    # Actual export on the preview victim auto-exports with the Thrown preset turned on
+    # (excluding Trans/Rot and stripping translation) and restores scene settings afterwards.
+    scene.sub_doctor.run_before_export = False
+    victim_export_path = main_motion_dir / "exported_victim_thrownf.nuanmb"
+    fake_export_op = SimpleNamespace(
+        filepath=str(victim_export_path),
+        include_transform_track=True,
         include_material_track=True,
         include_visibility_track=True,
+        first_blender_frame=1,
+        last_blender_frame=5,
         transform_compensate_scale=False,
         transform_override_translation=False,
         transform_override_rotation=False,
         transform_override_scale=False,
         transform_override_compensate_scale=False,
+        report=lambda *args, **kwargs: None,
     )
-    assert export._populate_export_settings_from_victim_source(context, fake_op)
-    assert fake_op.include_transform_track is True
-    assert fake_op.include_material_track is False
-    assert fake_op.include_visibility_track is False
-    assert ssp.anim_override_use_exclude_list is False
-    assert ssp.anim_export_keep_list_only is True
-    assert {b.name for b in ssp.anim_override_bone_list} == {"Trans", "Hip", "Waist", "Neck", "Head", "ArmL"}
+    list(export.SUB_OP_anim_export.export_steps(fake_export_op, context))
+    exported_data = ssbh_data_py.anim_data.read_anim(str(victim_export_path))
+    exported_nodes = [
+        n
+        for g in exported_data.groups
+        if g.group_type == ssbh_data_py.anim_data.GroupType.Transform
+        for n in g.nodes
+    ]
+    assert {n.name for n in exported_nodes} == {"ArmL", "Head", "Hip", "Neck", "Waist"}
+    assert all(n.tracks[0].transform_flags.override_translation for n in exported_nodes)
+    assert all(list(v.translation) == [0.0, 0.0, 0.0] for n in exported_nodes for v in n.tracks[0].values)
+    assert ssp.anim_override_use_exclude_list is True
+    assert ssp.anim_export_keep_list_only is False
+    assert ssp.anim_override_armature_name == fighter.name
+
+    # Batch export on the preview victim also auto-exports with the Thrown preset turned on.
+    ssp.action_export_list.clear()
+    batch_item = ssp.action_export_list.add()
+    batch_item.name = "batch_victim_thrownf"
+    batch_item.action = victim_arma.animation_data.action
+    batch_item.export = True
+    fake_export_op.directory = str(main_motion_dir)
+    fake_export_op.use_auto_range = False
+    scene.frame_end = 5
+    list(export.SUB_OP_batch_export_anim.export_steps(fake_export_op, context))
+    batch_data = ssbh_data_py.anim_data.read_anim(str(main_motion_dir / "batch_victim_thrownf.nuanmb"))
+    batch_nodes = [
+        n
+        for g in batch_data.groups
+        if g.group_type == ssbh_data_py.anim_data.GroupType.Transform
+        for n in g.nodes
+    ]
+    assert {n.name for n in batch_nodes} == {"ArmL", "Head", "Hip", "Neck", "Waist"}
+    assert all(n.tracks[0].transform_flags.override_translation for n in batch_nodes)
+    assert all(list(v.translation) == [0.0, 0.0, 0.0] for n in batch_nodes for v in n.tracks[0].values)
+    assert ssp.anim_override_use_exclude_list is True
+    assert ssp.anim_export_keep_list_only is False
+
+    # Non-victim armature does NOT auto-enable the Thrown preset.
+    context.view_layer.objects.active = fighter
+    assert not export._apply_victim_thrown_preset(context)
+    assert ssp.anim_export_keep_list_only is False
     context.view_layer.objects.active = old_active_for_export
 
     ssp.animation_import_folder_path = ""
