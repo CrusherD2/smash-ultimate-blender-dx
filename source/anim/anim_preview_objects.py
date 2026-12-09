@@ -904,6 +904,47 @@ def _assign_victim_animation(
             pass
 
 
+def _attacker_motion_folders(
+    fighter: bpy.types.Object,
+    scene: bpy.types.Scene | None = None,
+) -> list[Path]:
+    """Return the main fighter's animation folder(s), deduplicated in priority order."""
+    raw_folders: list[str] = []
+    try:
+        from .import_anim import anim_folder_for_armature
+
+        bound = anim_folder_for_armature(fighter)
+        if bound:
+            raw_folders.append(bound)
+    except Exception:
+        pass
+
+    ssp = getattr(scene, "sub_scene_properties", None) if scene is not None else None
+    if ssp is not None:
+        primary = getattr(ssp, "animation_import_folder_path", "") or ""
+        if primary:
+            raw_folders.append(primary)
+        for item in getattr(ssp, "animation_import_folders", ()):
+            p = getattr(item, "path", "") or ""
+            if p:
+                raw_folders.append(p)
+
+    seen: set[str] = set()
+    folders: list[Path] = []
+    for raw in raw_folders:
+        expanded = os.path.expanduser(bpy.path.abspath(raw).strip())
+        if not expanded:
+            continue
+        key = os.path.normcase(os.path.normpath(expanded))
+        if key in seen:
+            continue
+        seen.add(key)
+        path = Path(expanded)
+        if path.is_dir():
+            folders.append(path)
+    return folders
+
+
 def _resolve_victim_plan(
     dump_path: str,
     fighter: bpy.types.Object,
@@ -911,25 +952,20 @@ def _resolve_victim_plan(
     is_throw: bool,
     preferred_victim: str,
     *,
+    scene: bpy.types.Scene | None = None,
     allow_unanimated: bool = False,
 ) -> tuple[str, Path, Path | None, str] | None:
     """Return ``(victim_fighter, model_dir, anim_path, note_suffix)`` or None."""
     attacker_fighter = _infer_fighter_name(fighter)
     picked = (preferred_victim or "mario").strip().lower() or "mario"
 
-    # For throws, prefer the attacker's own thrown*.nuanmb when available.
+    # Prefer the main fighter's animation folder(s) for all victim animations
+    # (throws and grabs alike), falling back to the victim's dump motion folder.
     attacker_anim_path = None
-    if is_throw:
-        try:
-            from .import_anim import anim_folder_for_armature
-
-            attacker_folder = anim_folder_for_armature(fighter)
-            if attacker_folder:
-                attacker_anim_path = find_victim_motion_file(
-                    Path(bpy.path.abspath(attacker_folder)), victim_motion
-                )
-        except Exception:
-            attacker_anim_path = None
+    for folder in _attacker_motion_folders(fighter, scene):
+        attacker_anim_path = find_victim_motion_file(folder, victim_motion)
+        if attacker_anim_path is not None:
+            break
 
     candidates: list[str] = []
     for name in (picked, "mario", attacker_fighter):
@@ -1008,6 +1044,7 @@ def _sync_victim_for_fighter(
         victim_motion,
         is_throw,
         preferred_victim,
+        scene=scene,
         allow_unanimated=allow_unanimated,
     )
     if plan is None:
@@ -1202,12 +1239,7 @@ def sync_scene(context: bpy.types.Context | None = None, *, force: bool = False)
         for fighter in fighters:
             seen_fighters.add(fighter.name)
             action_name = _effective_action_name(fighter)
-            try:
-                from .import_anim import anim_folder_for_armature
-
-                anim_folder = anim_folder_for_armature(fighter) or ""
-            except Exception:
-                anim_folder = ""
+            anim_folders = tuple(str(p) for p in _attacker_motion_folders(fighter, scene))
 
             forced_here = fighter.name in _forced_victim_actions and _forced_victim_actions.get(fighter.name) == action_name
             if fighter.name in _forced_victim_actions and not forced_here:
@@ -1221,7 +1253,7 @@ def sync_scene(context: bpy.types.Context | None = None, *, force: bool = False)
                 victim_fighter,
                 swing_item,
                 shoot_item,
-                anim_folder,
+                anim_folders,
                 forced_here,
             )
             if not force and _last_synced_state.get(fighter.name) == state_key:
