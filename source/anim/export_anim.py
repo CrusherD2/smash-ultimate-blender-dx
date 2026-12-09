@@ -391,8 +391,6 @@ class SUB_PT_export_anim(Panel):
                 
                 if obj.type == 'ARMATURE':
                     layout.prop(ssp, 'anim_include_raw_animation', text='Also Export Raw Animation')
-                from .layers import data_layers
-                data_layers.draw_layers_section(layout, context, obj)
 
                 # Add collapsible batch export section
                 box = layout.box()

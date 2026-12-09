@@ -69,7 +69,7 @@ _LIGHT_ITEM_FALLBACKS: tuple[str, ...] = (
     "pokeball", "bombhei", "greenshell", "capsule", "banana", "deku",
     "smartbomb", "smokescreen", "bumper", "sensorbomb", "unira", "pitfall", "soccerball",
 )
-_EAT_ITEM_FALLBACKS: tuple[str, ...] = ("tabemono", "maximtomato", "heart", "fairybottle")
+_EAT_ITEM_FALLBACKS: tuple[str, ...] = ("maximtomato", "heart", "fairybottle", "tabemono")
 _HEAVY_ITEM_FALLBACKS: tuple[str, ...] = ("box", "carrierbox", "barrel", "powderbox")
 
 # Explicit item-specific motion prefixes (after stripping optional leading "item").
@@ -173,6 +173,8 @@ _DEFAULT_GRIP_MATRIX = _Y_UP_TO_Z_UP @ _X_MAJOR_TO_Y_MAJOR
 
 _syncing = False
 _last_synced_state: dict[str, tuple] = {}
+_forced_victim_actions: dict[str, str] = {}
+_item_scale_cache: dict[str, dict] = {}
 _last_status_note: str = ""
 _last_disabled_clean = False
 _msgbus_owner = object()
@@ -189,6 +191,7 @@ def get_status_note() -> str:
 def clear_cache() -> None:
     global _last_status_note, _last_disabled_clean
     _last_synced_state.clear()
+    _item_scale_cache.clear()
     _last_status_note = ""
     _last_disabled_clean = False
 
@@ -264,6 +267,14 @@ def item_plan_for_motion(
                 if prefix in ("warpstar", "dragoon"):
                     return folders, "trans"
                 return folders, "haver"
+        if rest == "handgrip":
+            return _ordered_candidates(swing_item, _SWING_ITEM_FALLBACKS), "haver"
+        if rest == "handsmash":
+            return ("bumper",) + _LIGHT_ITEM_FALLBACKS, "haver"
+        if rest == "handhave":
+            return ("bombhei", "greenshell", "assist", "heart") + _LIGHT_ITEM_FALLBACKS, "haver"
+        if rest == "handpickup":
+            return _LIGHT_ITEM_FALLBACKS, "haver"
         if rest.startswith("shoot") and not rest.startswith("shootlegs"):
             return _ordered_candidates(shoot_item, _SHOOT_ITEM_FALLBACKS), "haver"
         if rest.startswith("lighteat") or rest.startswith("lightwalkeat") or rest.startswith("heal"):
@@ -554,6 +565,56 @@ def _tag_preview_tree(
         obj[PREVIEW_OWNER_KEY] = owner_name
 
 
+def resolve_item_scale(dump_path: str, item_folder: str) -> float:
+    """Return the item's in-game ``scale`` from ``item/common/param/param.prc`` (default 1.0)."""
+    roots = resolve_dump_roots(dump_path)
+    if not roots:
+        return 1.0
+    cache_key = str(roots[0])
+    scales = _item_scale_cache.get(cache_key)
+    if scales is None:
+        scales = {}
+        prc_path = next(
+            (r / "item" / "common" / "param" / "param.prc" for r in roots if (r / "item" / "common" / "param" / "param.prc").is_file()),
+            None,
+        )
+        if prc_path is not None:
+            try:
+                from ...dependencies import pyprc
+
+                param = pyprc.param(str(prc_path))
+                h_name = pyprc.hash("name_hash")
+                h_scale = pyprc.hash("scale")
+                top = list(param)
+                if top:
+                    _, params_list = top[0]
+                    for entry in list(params_list):
+                        name_h = None
+                        sc = None
+                        for k, v in list(entry):
+                            if k == h_name and v.type == pyprc.PARAM_TYPE_HASH:
+                                name_h = v.value
+                            elif k == h_scale and v.type == pyprc.PARAM_TYPE_FLOAT:
+                                sc = float(v.value)
+                        if name_h is not None and sc is not None and sc > 0.0:
+                            scales[name_h] = sc
+            except Exception:
+                scales = {}
+        _item_scale_cache[cache_key] = scales
+
+    if not scales:
+        return 1.0
+    try:
+        from ...dependencies import pyprc
+
+        val = scales.get(pyprc.hash(item_folder.lower()))
+        if val is not None and val > 0.0:
+            return float(val)
+    except Exception:
+        pass
+    return 1.0
+
+
 def _ensure_item_anchor(
     scene: bpy.types.Scene,
     collection: bpy.types.Collection,
@@ -561,6 +622,7 @@ def _ensure_item_anchor(
     fighter: bpy.types.Object,
     haver_bone_name: str,
     item_folder: str,
+    item_scale: float = 1.0,
 ) -> bpy.types.Object:
     anchor_name = item_arma.get(PREVIEW_ANCHOR_NAME_KEY)
     anchor = bpy.data.objects.get(anchor_name) if anchor_name else None
@@ -632,7 +694,8 @@ def _ensure_item_anchor(
 
     item_arma.parent = anchor
     item_arma.matrix_parent_inverse = Matrix.Identity(4)
-    item_arma.matrix_basis = grip_matrix.inverted()
+    scale_mat = Matrix.Diagonal((item_scale, item_scale, item_scale, 1.0))
+    item_arma.matrix_basis = scale_mat @ grip_matrix.inverted()
     item_arma[PREVIEW_ANCHOR_NAME_KEY] = anchor.name
     return anchor
 
@@ -716,7 +779,8 @@ def _sync_item_for_fighter(
         _tag_preview_tree(item_arma, "item", item_folder, fighter.name)
         changed = True
 
-    _ensure_item_anchor(scene, col, item_arma, fighter, attach_bone.name, item_folder)
+    item_scale = resolve_item_scale(dump_path, item_folder)
+    _ensure_item_anchor(scene, col, item_arma, fighter, attach_bone.name, item_folder, item_scale=item_scale)
     if _set_tree_hidden(item_arma, False):
         changed = True
     return changed, f"Showing item: {item_folder}"
@@ -846,7 +910,9 @@ def _resolve_victim_plan(
     victim_motion: str,
     is_throw: bool,
     preferred_victim: str,
-) -> tuple[str, Path, Path, str] | None:
+    *,
+    allow_unanimated: bool = False,
+) -> tuple[str, Path, Path | None, str] | None:
     """Return ``(victim_fighter, model_dir, anim_path, note_suffix)`` or None."""
     attacker_fighter = _infer_fighter_name(fighter)
     picked = (preferred_victim or "mario").strip().lower() or "mario"
@@ -870,11 +936,15 @@ def _resolve_victim_plan(
         if name and name not in candidates:
             candidates.append(name)
 
+    fallback_model: tuple[str, Path, str] | None = None
     for candidate in candidates:
         resolved = resolve_fighter_body(dump_path, candidate)
         if resolved is None:
             continue
         model_dir, motion_dir = resolved
+        if fallback_model is None:
+            note = "" if candidate == picked else f" ({picked} not found, using {candidate})"
+            fallback_model = (candidate, model_dir, note)
         anim_path = attacker_anim_path or find_victim_motion_file(motion_dir, victim_motion)
         if anim_path is None:
             continue
@@ -882,6 +952,10 @@ def _resolve_victim_plan(
         if candidate != picked:
             note_suffix = f" ({picked} missing {victim_motion}, using {candidate})"
         return candidate, model_dir, anim_path, note_suffix
+
+    if allow_unanimated and fallback_model is not None:
+        candidate, model_dir, note_suffix = fallback_model
+        return candidate, model_dir, None, note_suffix
 
     return None
 
@@ -893,6 +967,8 @@ def _sync_victim_for_fighter(
     victim_info: tuple[str, bool] | None,
     dump_path: str,
     preferred_victim: str,
+    *,
+    allow_unanimated: bool = False,
 ) -> tuple[bool, str]:
     changed = False
 
@@ -926,7 +1002,14 @@ def _sync_victim_for_fighter(
             changed = True
         return changed, "Throw victim: fighter has no Throw bone."
 
-    plan = _resolve_victim_plan(dump_path, fighter, victim_motion, is_throw, preferred_victim)
+    plan = _resolve_victim_plan(
+        dump_path,
+        fighter,
+        victim_motion,
+        is_throw,
+        preferred_victim,
+        allow_unanimated=allow_unanimated,
+    )
     if plan is None:
         if hide_owned_victims(None):
             changed = True
@@ -961,10 +1044,12 @@ def _sync_victim_for_fighter(
         victim_arma.sub_make_thrown = True
     throw_preview.update_link(victim_arma, context)
 
-    if _assign_victim_animation(context, scene, victim_arma, victim_fighter, anim_path):
-        changed = True
+    if anim_path is not None:
+        if _assign_victim_animation(context, scene, victim_arma, victim_fighter, anim_path):
+            changed = True
+        return changed, f"Showing victim: {victim_fighter} ({anim_path.name}){note_suffix}"
 
-    return changed, f"Showing victim: {victim_fighter} ({anim_path.name}){note_suffix}"
+    return changed, f"Showing victim: {victim_fighter}{note_suffix}"
 
 
 def _hide_all_managed_objects(scene: bpy.types.Scene) -> bool:
@@ -995,6 +1080,38 @@ def _get_game_dump_folder(context: bpy.types.Context | None) -> str:
     except Exception:
         pass
     return ""
+
+
+def _effective_action_name(fighter: bpy.types.Object) -> str:
+    """Return the fighter's active animation name, resolving the base layer when Animation Layers / NLA is active."""
+    anim = getattr(fighter, "animation_data", None)
+    if anim is None:
+        return ""
+
+    candidates: list[str] = []
+    try:
+        from .layers import anim_layers_compat as layers
+
+        base = layers.base_action(fighter)
+        if base is not None and base.name not in candidates:
+            candidates.append(base.name)
+    except Exception:
+        pass
+
+    if anim.action is not None and anim.action.name not in candidates:
+        candidates.append(anim.action.name)
+
+    for track in getattr(anim, "nla_tracks", ()):
+        if track.mute:
+            continue
+        for strip in track.strips:
+            if not strip.mute and strip.action is not None and strip.action.name not in candidates:
+                candidates.append(strip.action.name)
+
+    for name in candidates:
+        if item_plan_for_motion(name)[0] or victim_motion_for_action(name) is not None:
+            return name
+    return candidates[0] if candidates else ""
 
 
 def sync_scene(context: bpy.types.Context | None = None, *, force: bool = False) -> bool:
@@ -1084,14 +1201,17 @@ def sync_scene(context: bpy.types.Context | None = None, *, force: bool = False)
     try:
         for fighter in fighters:
             seen_fighters.add(fighter.name)
-            action = fighter.animation_data.action if fighter.animation_data else None
-            action_name = action.name if action is not None else ""
+            action_name = _effective_action_name(fighter)
             try:
                 from .import_anim import anim_folder_for_armature
 
                 anim_folder = anim_folder_for_armature(fighter) or ""
             except Exception:
                 anim_folder = ""
+
+            forced_here = fighter.name in _forced_victim_actions and _forced_victim_actions.get(fighter.name) == action_name
+            if fighter.name in _forced_victim_actions and not forced_here:
+                del _forced_victim_actions[fighter.name]
 
             state_key = (
                 action_name,
@@ -1102,6 +1222,7 @@ def sync_scene(context: bpy.types.Context | None = None, *, force: bool = False)
                 swing_item,
                 shoot_item,
                 anim_folder,
+                forced_here,
             )
             if not force and _last_synced_state.get(fighter.name) == state_key:
                 continue
@@ -1114,12 +1235,20 @@ def sync_scene(context: bpy.types.Context | None = None, *, force: bool = False)
             else:
                 item_candidates, attach_bone_key = (), "haver"
             victim_info = victim_motion_for_action(action_name) if (show_victim and action_name) else None
+            if victim_info is None and forced_here and show_victim:
+                victim_info = ("capturewaithi", False)
 
             item_changed, item_note = _sync_item_for_fighter(
                 ctx, scene, fighter, item_candidates, attach_bone_key, dump_path
             )
             victim_changed, victim_note = _sync_victim_for_fighter(
-                ctx, scene, fighter, victim_info, dump_path, victim_fighter
+                ctx,
+                scene,
+                fighter,
+                victim_info,
+                dump_path,
+                victim_fighter,
+                allow_unanimated=forced_here,
             )
 
             _last_synced_state[fighter.name] = state_key
@@ -1190,6 +1319,7 @@ def clear_preview_objects(scene: bpy.types.Scene | None = None) -> int:
         bpy.data.collections.remove(col)
 
     _last_synced_state.clear()
+    _forced_victim_actions.clear()
     _last_status_note = ""
     if removed > 0:
         _notify_smash_viewport()
@@ -1227,8 +1357,85 @@ def _unsubscribe_action_changes():
 
 @bpy.app.handlers.persistent
 def _on_load_post(_dummy):
+    _forced_victim_actions.clear()
     clear_cache()
     _subscribe_action_changes()
+
+
+def load_victim_on_current_animation(context: bpy.types.Context | None = None) -> tuple[bool, str]:
+    """Load and attach the victim fighter onto the active fighter for its current animation.
+
+    Works for both standard grab/throw animations and custom/non-throw animations,
+    even when ``auto_load_anim_objects`` is disabled.
+    """
+    global _syncing, _last_status_note, _last_disabled_clean
+    ctx = context or bpy.context
+    if ctx is None or getattr(ctx, "scene", None) is None:
+        return False, "No active scene."
+    scene = ctx.scene
+    ssp = getattr(scene, "sub_scene_properties", None)
+    if ssp is None:
+        return False, "Missing scene properties."
+
+    dump_path = _get_game_dump_folder(ctx)
+    if not resolve_dump_roots(dump_path):
+        note = "Set a valid Game Dump folder to load a victim."
+        _last_status_note = note
+        return False, note
+
+    fighter = getattr(ctx, "active_object", None)
+    if fighter is None or fighter.type != "ARMATURE" or is_preview_object(fighter):
+        fighter = next(
+            (obj for obj in scene.objects if obj.type == "ARMATURE" and not is_preview_object(obj)),
+            None,
+        )
+    if fighter is None:
+        note = "Select a fighter armature to load a victim onto."
+        _last_status_note = note
+        return False, note
+
+    victim_fighter = (getattr(ssp, "anim_preview_victim_fighter", "mario") or "mario").strip().lower()
+    action_name = _effective_action_name(fighter)
+    victim_info = victim_motion_for_action(action_name) if action_name else None
+    if victim_info is None:
+        victim_info = ("capturewaithi", False)
+
+    _syncing = True
+    try:
+        changed, note = _sync_victim_for_fighter(
+            ctx,
+            scene,
+            fighter,
+            victim_info,
+            dump_path,
+            victim_fighter,
+            allow_unanimated=True,
+        )
+        ok = note.startswith("Showing victim:")
+        if ok:
+            _forced_victim_actions[fighter.name] = action_name
+            _last_synced_state.pop(fighter.name, None)
+            _last_disabled_clean = False
+        _last_status_note = note
+        if changed:
+            ctx.view_layer.update()
+            _notify_smash_viewport()
+        return ok, note
+    finally:
+        _syncing = False
+
+
+class SUB_OP_load_victim_on_current_anim(Operator):
+    bl_idname = "sub.load_victim_on_current_anim"
+    bl_label = "Load Victim on Current Animation"
+    bl_description = "Load the victim fighter from the Game Dump and attach it to the active fighter on the current animation"
+    bl_options = {"UNDO"}
+
+    def execute(self, context):
+        ok, note = load_victim_on_current_animation(context)
+        if note:
+            self.report({"INFO"} if ok else {"WARNING"}, note)
+        return {"FINISHED"} if ok else {"CANCELLED"}
 
 
 class SUB_OP_refresh_anim_preview_objects(Operator):
@@ -1261,6 +1468,7 @@ class SUB_OP_clear_anim_preview_objects(Operator):
 
 
 def register():
+    bpy.utils.register_class(SUB_OP_load_victim_on_current_anim)
     bpy.utils.register_class(SUB_OP_refresh_anim_preview_objects)
     bpy.utils.register_class(SUB_OP_clear_anim_preview_objects)
     if _on_load_post not in bpy.app.handlers.load_post:
@@ -1274,4 +1482,5 @@ def unregister():
         bpy.app.handlers.load_post.remove(_on_load_post)
     bpy.utils.unregister_class(SUB_OP_clear_anim_preview_objects)
     bpy.utils.unregister_class(SUB_OP_refresh_anim_preview_objects)
+    bpy.utils.unregister_class(SUB_OP_load_victim_on_current_anim)
     clear_cache()

@@ -346,6 +346,15 @@ class SUB_PT_import_model(Panel):
         from ..core.addon_preferences import default_model_import_folders, label_for_model_import_folder
         saved_folders = default_model_import_folders(context)
 
+        def _draw_load_buttons():
+            load_col = layout.column(align=True)
+            label_row = load_col.row()
+            label_row.scale_y = 0.75
+            label_row.label(text="Import:")
+            btn_row = load_col.row(align=True)
+            btn_row.operator(SUB_OP_select_model_import_folder.bl_idname, icon='FILE_FOLDER', text='Folder')
+            btn_row.operator(SUB_OP_select_individual_model.bl_idname, icon='IMPORT', text='Single Model')
+
         if ssp.model_import_folder_path == '':
             if saved_folders:
                 row = layout.row(align=True)
@@ -353,10 +362,7 @@ class SUB_PT_import_model(Panel):
             else:
                 row = layout.row(align=True)
                 row.label(text='Please select a folder...')
-            row = layout.row(align=True)
-            row.operator(SUB_OP_select_model_import_folder.bl_idname, icon='ZOOM_ALL', text='Browse for mods directory')
-            row = layout.row(align=True)
-            row.operator(SUB_OP_select_individual_model.bl_idname, icon='ZOOM_ALL', text='Browse for individual model')
+            _draw_load_buttons()
             return
 
         row = layout.row(align=True)
@@ -366,10 +372,7 @@ class SUB_PT_import_model(Panel):
         else:
             row.label(text='Selected Folder: "' + ssp.model_import_folder_path + '"')
         row.operator(SUB_OP_refresh_model_import_list.bl_idname, text="", icon='FILE_REFRESH')
-        row = layout.row(align=True)
-        row.operator(SUB_OP_select_model_import_folder.bl_idname, icon='ZOOM_ALL', text='Browse for a different mods directory')
-        row = layout.row(align=True)
-        row.operator(SUB_OP_select_individual_model.bl_idname, icon='ZOOM_ALL', text='Browse for individual model')
+        _draw_load_buttons()
 
         row = layout.row()
         layout.prop(ssp, "auto_import_default_eyelid")
