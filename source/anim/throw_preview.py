@@ -88,6 +88,7 @@ def import_with_pair(context, operator, armature, filepath, import_one):
         partners = [
             candidate for candidate in context.view_layer.objects
             if candidate.type == 'ARMATURE' and candidate.sub_make_thrown
+            and not candidate.get('sub_anim_preview_managed')
             and candidate.sub_thrown_attacker == attacker and find_bone(candidate, 'rot') is not None
             and poll_attacker(candidate, attacker)
         ]

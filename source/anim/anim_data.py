@@ -160,6 +160,12 @@ def sync_sap_action_handler(scene):
         if current_sap_action is not None:
             style_visibility_action(current_sap_action)
 
+    try:
+        from . import anim_preview_objects
+        anim_preview_objects.sync_scene(bpy.context)
+    except Exception:
+        pass
+
 
 def mark_sap_sync_known(armature_object: bpy.types.Object):
     """Record the current bone action so the SAP sync handler does not fight imports."""
