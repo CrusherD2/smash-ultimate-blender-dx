@@ -178,6 +178,23 @@ def idle_pose_folder_for_armature(armature):
 def anim_folder_for_armature(armature):
     if armature is None:
         return ""
+    if armature.get("sub_anim_preview_managed") and armature.get("sub_anim_preview_role") == "victim":
+        owner = getattr(armature, "sub_thrown_attacker", None)
+        if owner is None:
+            owner_name = armature.get("sub_anim_preview_owner", "")
+            if owner_name:
+                owner = bpy.data.objects.get(owner_name)
+        if owner is not None and owner != armature:
+            owner_folder = anim_folder_for_armature(owner)
+            if owner_folder:
+                return owner_folder
+        folder = armature.get(ANIM_FOLDER_KEY, "") or ""
+        if folder:
+            return folder
+        data = getattr(armature, "data", None)
+        if data is not None:
+            return data.get(ANIM_FOLDER_KEY, "") or ""
+        return ""
     folder = armature.get(ANIM_FOLDER_KEY, "") or ""
     if folder:
         return folder

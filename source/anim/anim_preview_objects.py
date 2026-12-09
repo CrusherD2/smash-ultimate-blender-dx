@@ -1138,7 +1138,22 @@ def _sync_victim_for_fighter(
         if victim_arma is None:
             return changed, f"Throw victim: failed to import fighter/{victim_fighter}."
         _tag_preview_tree(victim_arma, "victim", victim_fighter, fighter.name)
+        if "sub_smash_model_folder" in victim_arma:
+            del victim_arma["sub_smash_model_folder"]
+        if victim_arma.data is not None and "sub_smash_model_folder" in victim_arma.data:
+            del victim_arma.data["sub_smash_model_folder"]
         changed = True
+
+    attacker_folders = _attacker_motion_folders(fighter, scene)
+    if attacker_folders:
+        try:
+            from .import_anim import ANIM_FOLDER_KEY
+
+            victim_arma[ANIM_FOLDER_KEY] = str(attacker_folders[0])
+            if victim_arma.data is not None:
+                victim_arma.data[ANIM_FOLDER_KEY] = str(attacker_folders[0])
+        except Exception:
+            pass
 
     if _set_tree_hidden(victim_arma, False):
         changed = True
