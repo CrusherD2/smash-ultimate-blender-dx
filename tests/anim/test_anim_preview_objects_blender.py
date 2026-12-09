@@ -488,6 +488,25 @@ with TemporaryDirectory() as dump_root:
     assert not bat_arma.hide_viewport, "Held item hid when editing an upper Animation Layer!"
     fighter.animation_data.nla_tracks.remove(track)
 
+    # Main fighter's animation folder takes precedence over the victim's dump folder (for grabs & throws).
+    main_motion_dir = dump / "custom_main_motion"
+    main_motion_dir.mkdir(parents=True, exist_ok=True)
+    main_cap = ssbh_data_py.anim_data.AnimData()
+    main_cap.final_frame_index = 4.0
+    main_cap_group = ssbh_data_py.anim_data.GroupData(ssbh_data_py.anim_data.GroupType.Transform)
+    _add_bone_track(main_cap_group, "Hip", [_make_transform(t=(1.0, 2.0, 3.0))] * 5)
+    main_cap.groups.append(main_cap_group)
+    main_cap_path = main_motion_dir / "e01capturewaithi.nuanmb"
+    main_cap.save(str(main_cap_path))
+
+    ssp.animation_import_folder_path = str(main_motion_dir)
+    _set_action(fighter, act_catchwait)
+    preview_objs.sync_scene(context)
+    assert victim_arma.animation_data.action.get(preview_objs.PREVIEW_ACTION_SOURCE_KEY) == str(main_cap_path.resolve()), (
+        "Victim did not prefer the main fighter's animation folder over the victim's dump folder!"
+    )
+    ssp.animation_import_folder_path = ""
+
     # Clear Preview Objects removes all managed objects and empty collection.
     bpy.ops.sub.clear_anim_preview_objects()
     assert not any(preview_objs.is_preview_object(o) for o in bpy.data.objects)
