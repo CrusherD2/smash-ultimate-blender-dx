@@ -13,7 +13,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 ## 0.9.2 - 2026-12-09
 
 - Animation Objects (Misc. panel) auto-loads held items and grab/throw victims from your Game Dump folder, attaches them to `HaveR`, `Throw`, or `Trans` with in-game item scales, and hides or switches them automatically as you change animations (including with Animation Layers / NLA).
-- Throw victims prefer clips from the main fighter's animation folder, add a searchable Victim Anim picker plus Load Victim on Current Animation, route exports to the main armature's folder, and pre-fill export flags and bone keep-lists from the victim's source `.nuanmb` without leaking settings back to the main fighter.
+- Throw victims prefer clips from the main fighter's animation folder, add a searchable Victim Anim picker plus Load Victim on Current Animation, route exports to the main armature's folder, and auto-enable the Thrown export preset while restoring your previous export settings afterward.
 - Animation import now honors full `TransformFlags` (`override_compensate_scale`, root-bone `override_rotation` and `override_scale`, and zero-scale `override_scale` tracks without corrupting rotations) and resets bones to rest pose before vectorized imports and cached victim swaps.
 - Add-on Preferences adds named Default Model Import Folders with a matching Folder dropdown in the Model Importer, compact side-by-side Folder / Single import buttons, and Blender's built-in search bar on the model list.
 - Animation Layers now renders inline inside Animation Tools instead of a floating popover, removing duplicate sections from the Importer and Exporter while keeping Import Into and batch layer export controls.
