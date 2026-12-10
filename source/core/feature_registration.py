@@ -55,6 +55,7 @@ from ..rig.components import custom_components
 from ..model.tools import mirror_bone
 from ..ui import performance_probe
 from ..ui import smash_toolbar
+from ..anim import anim_preview_objects
 
 # Track attempts as well as successful modules so a half-registered feature
 # is cleaned up without trying to unregister features we have not reached.
@@ -112,6 +113,7 @@ def register():
     _register_module(smash_viewport)
     _register_module(performance_probe)
     _register_module(smash_toolbar)
+    _register_module(anim_preview_objects)
     _register_module(create_animation_rig)
     _register_module(ik_rig_upgrade)
     
@@ -131,6 +133,7 @@ def register():
     _register_module(ik_pole_alignment)
     
 def unregister():
+    _unregister_module(anim_preview_objects)
     _unregister_module(smash_toolbar)
     _unregister_module(performance_probe)
     _unregister_module(clipboard_image)

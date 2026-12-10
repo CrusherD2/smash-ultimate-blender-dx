@@ -4,8 +4,8 @@ bl_info = {
     'category': 'Object',
     'location': 'View 3D > Tool Shelf > Ultimate',
     'description': 'Super Smash Bros. Ultimate model, animation, lighting, swing physics, retargeting, and Smash Viewport suite for Blender.',
-    'version': (0, 9, 1),
-    'blender': (4, 4, 0),
+    'version': (0, 9, 2),
+    'blender': (5, 0, 0),
     'warning': 'TO REMOVE: First "Disable" the plugin, then restart blender, then you can hit "Remove" to uninstall',
     'doc_url': 'https://github.com/joobert/smash-ultimate-blender-dx#readme',
     'tracker_url': 'https://github.com/joobert/smash-ultimate-blender-dx/issues',
@@ -14,8 +14,8 @@ bl_info = {
 
 def check_unsupported_blender_versions():
     import bpy
-    if bpy.app.version < (4, 4):
-        raise ImportError('This addon requires Blender 4.4 or newer (Blender 4.4+ and 5.x are supported)')
+    if bpy.app.version < (5, 0):
+        raise ImportError('This addon requires Blender 5.0 or newer (Blender 5.x is supported)')
     
 # Keep the cleanup callbacks across a Blender reload of this module.
 _registration_steps = globals().get('_registration_steps', [])

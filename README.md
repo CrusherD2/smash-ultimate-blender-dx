@@ -3,7 +3,7 @@
 </h1>
 
 <h6 align="center">
-  Blender 4.4+ &amp; 5.x add-on for Super Smash Bros. Ultimate models, animations, rigging, and shaders
+  Blender 5.0+ add-on for Super Smash Bros. Ultimate models, animations, rigging, and shaders
 </h6>
 
 <p align="center">
@@ -11,9 +11,9 @@
 </p>
 
 <p align="center">
-  <a href="#system-requirements"><img alt="Blender 4.4+ / 5.x" src="https://img.shields.io/badge/Blender-4.4%2B%20%7C%205.x-ea7600?logo=blender&logoColor=white"></a>
+  <a href="#system-requirements"><img alt="Blender 5.0+" src="https://img.shields.io/badge/Blender-5.0%2B-ea7600?logo=blender&logoColor=white"></a>
   <a href="https://github.com/ssbucarlos/smash-ultimate-blender/wiki"><img alt="Classic Wiki" src="https://img.shields.io/badge/classic%20wiki-guide-2ea44f"></a>
-  <a href="CHANGELOG.md"><img alt="Changelog" src="https://img.shields.io/badge/changelog-0.9.1%20pre--release-0070f3"></a>
+  <a href="CHANGELOG.md"><img alt="Changelog" src="https://img.shields.io/badge/changelog-0.9.2%20pre--release-0070f3"></a>
   <a href="CONTRIBUTING.md"><img alt="Contributing" src="https://img.shields.io/badge/contributing-dev%20branch-6f42c1"></a>
 </p>
 
@@ -78,7 +78,7 @@ Use **Ultimate → Raw Animations** when you want to save and re-edit unbaked, s
 
 ### Model Folders and Export Settings
 
-- Set default vanilla `.nusktb` and export folders in add-on preferences, or map individual source model directories to their export folders with **Add Model Folder** (follows symlinks and Windows junctions).
+- Set named **Default Model Import Folders** (shown in the Model Importer's `Folder:` dropdown), default vanilla `.nusktb`, and export folders in add-on preferences, or map individual source model directories to their export folders with **Add Model Folder** (follows symlinks and Windows junctions).
 - **Auto-import Default Eyelid** checks itself automatically when the selected costume's motion folder (or `c00` fallback) contains `a00defaulteyelid.nuanmb`.
 - Model export defaults to **Order Only** (keeps vanilla bone order with your Blender bone transforms), with **Order & Values** and **No Link** options available. See [Model workflow folders](docs/model-workflow-folders.md).
 
@@ -99,7 +99,7 @@ Runs 18 preflight checks before model or animation export (materials, texture di
 - **Live Floor Contact, Heel Roll & Pin in Place:** Calibrate heel/toe or palm/finger points to keep limbs grounded on a live floor, use reverse heel lift (`FootRollIK`) and multi-joint toe bending (`ToeBendIKL/R`), or lock a hand/foot in place with **Pin in Place** while animating the rest of the body. See [Live IK floor contact](docs/ik-floor-contact.md).
 - **Custom Components:** Build reusable JSON control presets for bones the standard rig doesn't cover — captured-pose bone eyes, eyelids/blinks, mouth expressions (with Expression dropdown, 0–1 Strength slider, and intermediate checkpoints), look targets, isolated handles, extra IK chains, tail/wing/jaw rotation sliders, and customizable widget shapes. See [Custom animation rig components](docs/custom-components.md).
 - **Loop & Transition Lab:** Scores loop seams per bone with a viewport heatmap, fixes endpoints and tangents (**Reconcile Endpoints** / **Match Tangents**), and previews loops or game-style A → B transitions. See [Loop & Transition Lab](docs/loop-transition-lab.md).
-- **Poses, Mirroring & Utilities:** Includes an **Idle Pose Library**, **User Poses**, Y/X/Z **Mirror Animation** (single or all loaded actions), **Rotate Animation**, **Port Visibility Animation**, and quick helpers under **Misc Anim Stuff** (Transfer Hip to Trans, Ground Character, Remove Swing Anim, and more).
+- **Poses, Mirroring & Utilities:** Includes an **Idle Pose Library**, **User Poses**, Y/X/Z **Mirror Animation** (single or all loaded actions, including **Smash Y Anim Flip**), **Rotate Animation**, **Port Visibility Animation**, and quick helpers under **Misc Anim Stuff** (Transfer Hip to Trans, Ground Character, Remove Swing Anim, and more).
 - **Animation Layers & NLA:** Works with plain NLA tracks and with the separate *Animation Layers* add-on (if you own it), including synced material, visibility, and camera data layers so `.nuanmb` export matches every unmuted layer in the viewport.
 - **Action Navigation & Captures:** On the Action Editor header, use **Start Animation Scroll** (mouse wheel through actions), **Start Sequence**, `Ctrl+Up`/`Ctrl+Down`, Timeline FPS presets, or **GIF or Photo** to copy transparent screenshots and 30/60 FPS GIFs right to the clipboard.
 
@@ -144,6 +144,7 @@ Compact floating window (stays on top on Windows unless you toggle **Front** off
 
 ### Misc.
 
+- **Animation Objects:** Point **Game Dump Folder** in add-on preferences at your Smash Ultimate dump to automatically load, scale, attach, and hide/unhide held items and grab/throw victims as you switch animations (with Swing/Shoot/Victim selectors, a searchable Victim Anim picker, and manual throw pairing).
 - **Eye Look (`CustomVector31`):** Set up `EyeL`/`EyeR` tracks, add `BL_EyeLook` (`BL_EyeLookL`/`BL_EyeLookR`), match from material, preview live, and bake for export.
 - **Convert All to Principled BSDF** / **Revert to Smash Material**, plus a quick Smash Viewport toggle.
 
@@ -156,9 +157,9 @@ Embeds Expy Kit in a six-step workflow (**Groundwork → Line Up → Map Bones �
 - **Import / Export Render Folder:** Load a whole stage `render/` folder (`lightNN.nuanmb` light sets, `reflection_cubemap.nutexb`, `chara.shpcanim` / `stage.shpcanim`, `render_param.prc`, and color-grading LUT preview). Export only rewrites files you edited and keeps untouched files byte-identical.
 - **Drive Smash Viewport:** Editing lights in Stage Tools updates Smash Viewport live. Swap cubemaps, tweak `render_param.prc` values with ParamLabels names, or drop in a scaled **Battlefield Reference** stage for judging fighter proportions.
 
-### Animation Data and Blender 4 / 5
+### Animation Data and Blender 5
 
-- Full Blender 4.4+ and 5.x Action Slots / F-Curve support with automatic SAP action sync so visibility and material tracks stay attached to the active animation.
+- Full Blender 5.x Action Slots / F-Curve support with automatic SAP action sync so visibility and material tracks stay attached to the active animation.
 - `ParamLabels.csv` lives outside the add-on folder (`%APPDATA%/Smash Ultimate Labels` on Windows) so updates never wipe custom hashes, with **Append New Hashes** for quick batch additions.
 
 ### Panel Presets
@@ -192,7 +193,7 @@ Everything from the original [ssbucarlos/smash-ultimate-blender](https://github.
 
 ## System Requirements
 
-- 64-bit **Blender 4.4+** or **Blender 5.x** on Windows, Linux, or macOS (Intel & Apple Silicon).
+- 64-bit **Blender 5.0+** on Windows, Linux, or macOS (Intel & Apple Silicon).
 - **Smash Viewport** needs a working DX12 (Windows), Vulkan (Linux), or Metal (macOS) GPU driver.
 
 If Blender runs fine but the add-on won't enable, please [open an issue](https://github.com/joobert/smash-ultimate-blender-dx/issues).

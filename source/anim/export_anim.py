@@ -56,6 +56,97 @@ class SUB_UL_bone_override_list(UIList):
             layout.alignment = 'CENTER'
             layout.label(text=item.name)
 
+_victim_preset_snapshot: dict | None = None
+
+
+def _is_preview_victim(obj) -> bool:
+    """Return True if ``obj`` is a victim armature loaded via Animation Objects in Misc."""
+    return bool(
+        obj is not None
+        and obj.type == 'ARMATURE'
+        and obj.get('sub_anim_preview_managed')
+        and obj.get('sub_anim_preview_role') == 'victim'
+    )
+
+
+def apply_override_preset_thrown(ssp, arma: bpy.types.Object) -> tuple[list[str], list[str]]:
+    """Apply the Thrown export preset to ``ssp`` for ``arma`` and return ``(kept, removed)``."""
+    ssp.anim_override_use_exclude_list = False
+    ssp.anim_override_bone_list.clear()
+    kept = []
+    removed = []
+    for bone in arma.data.bones:
+        if bone.name.lower() not in THROWN_KEEP_BONES:
+            removed.append(bone.name)
+        else:
+            kept.append(bone.name)
+    for name in sorted(kept):
+        item = ssp.anim_override_bone_list.add()
+        item.name = name
+    ssp.anim_override_bone_list_index = 0
+    ssp.anim_override_armature_name = arma.name
+    ssp.anim_export_keep_list_only = True
+    ssp.anim_preset_force_override_translation = False
+    return kept, removed
+
+
+def _snapshot_override_settings(ssp) -> dict:
+    return {
+        'use_exclude_list': bool(ssp.anim_override_use_exclude_list),
+        'keep_list_only': bool(ssp.anim_export_keep_list_only),
+        'armature_name': str(getattr(ssp, 'anim_override_armature_name', '')),
+        'bone_names': [item.name for item in ssp.anim_override_bone_list],
+        'bone_list_index': int(getattr(ssp, 'anim_override_bone_list_index', 0)),
+        'force_override_translation': bool(getattr(ssp, 'anim_preset_force_override_translation', False)),
+    }
+
+
+def _restore_override_settings(ssp, snapshot: dict | None) -> None:
+    if snapshot is None or ssp is None:
+        return
+    ssp.anim_override_use_exclude_list = snapshot['use_exclude_list']
+    ssp.anim_export_keep_list_only = snapshot['keep_list_only']
+    ssp.anim_override_armature_name = snapshot['armature_name']
+    ssp.anim_override_bone_list.clear()
+    for name in snapshot['bone_names']:
+        item = ssp.anim_override_bone_list.add()
+        item.name = name
+    if len(ssp.anim_override_bone_list) > 0:
+        ssp.anim_override_bone_list_index = min(
+            max(0, snapshot['bone_list_index']),
+            len(ssp.anim_override_bone_list) - 1,
+        )
+    else:
+        ssp.anim_override_bone_list_index = 0
+    ssp.anim_preset_force_override_translation = snapshot['force_override_translation']
+
+
+def _apply_victim_thrown_preset(context: bpy.types.Context) -> bool:
+    """Auto-enable the Thrown preset when exporting a preview victim from Animation Objects."""
+    global _victim_preset_snapshot
+    obj = getattr(context, 'active_object', None)
+    if not _is_preview_victim(obj):
+        return False
+    ssp = context.scene.sub_scene_properties
+    if _victim_preset_snapshot is None:
+        _victim_preset_snapshot = _snapshot_override_settings(ssp)
+    apply_override_preset_thrown(ssp, obj)
+    return True
+
+
+def _restore_victim_thrown_preset(context: bpy.types.Context) -> bool:
+    """Restore scene export settings saved before auto-applying the victim Thrown preset."""
+    global _victim_preset_snapshot
+    if _victim_preset_snapshot is None:
+        return False
+    snapshot = _victim_preset_snapshot
+    _victim_preset_snapshot = None
+    scene = getattr(context, 'scene', None)
+    ssp = getattr(scene, 'sub_scene_properties', None) if scene is not None else None
+    _restore_override_settings(ssp, snapshot)
+    return True
+
+
 def ensure_override_bone_list_populated(context: bpy.types.Context):
     ssp = context.scene.sub_scene_properties
     obj = context.active_object
@@ -177,26 +268,7 @@ class SUB_OP_apply_override_preset_thrown(Operator):
             self.report({'WARNING'}, 'Select an Armature first.')
             return {'CANCELLED'}
 
-        # Use include list behavior for this preset
-        ssp.anim_override_use_exclude_list = False
-
-        # Rebuild an explicit keep list rather than matching broad substrings.
-        ssp.anim_override_bone_list.clear()
-        kept = []
-        removed = []
-        for bone in arma.data.bones:
-            name_lower = bone.name.lower()
-            if name_lower not in THROWN_KEEP_BONES:
-                removed.append(bone.name)
-            else:
-                kept.append(bone.name)
-        for name in sorted(kept):
-            item = ssp.anim_override_bone_list.add()
-            item.name = name
-
-        ssp.anim_override_armature_name = arma.name
-        ssp.anim_export_keep_list_only = True
-        ssp.anim_preset_force_override_translation = False
+        kept, removed = apply_override_preset_thrown(ssp, arma)
         self.report({'INFO'}, f"Applied 'Thrown' preset: removed {len(removed)}; kept {len(kept)} in Include List")
         return {'FINISHED'}
 
@@ -391,8 +463,6 @@ class SUB_PT_export_anim(Panel):
                 
                 if obj.type == 'ARMATURE':
                     layout.prop(ssp, 'anim_include_raw_animation', text='Also Export Raw Animation')
-                from .layers import data_layers
-                data_layers.draw_layers_section(layout, context, obj)
 
                 # Add collapsible batch export section
                 box = layout.box()
@@ -629,18 +699,28 @@ class SUB_OP_batch_export_anim(AnimationExport, Operator):
         if export_dir:
             self.directory = export_dir
         
-        # Ensure bone list populated for the active armature
+        # Auto-enable the Thrown preset when exporting a preview victim loaded via Animation Objects
+        applied_victim_preset = False
         try:
-            ensure_override_bone_list_populated(context)
+            applied_victim_preset = _apply_victim_thrown_preset(context)
         except Exception:
-            pass
-        # Apply preset-driven overrides
-        if getattr(ssp, 'anim_preset_force_override_translation', False):
-            self.transform_override_translation = True
+            applied_victim_preset = False
+        if not applied_victim_preset:
+            _restore_victim_thrown_preset(context)
+            try:
+                ensure_override_bone_list_populated(context)
+            except Exception:
+                pass
+            # Apply preset-driven overrides
+            if getattr(ssp, 'anim_preset_force_override_translation', False):
+                self.transform_override_translation = True
 
         # Open file browser
         context.window_manager.fileselect_add(self)
         return {'RUNNING_MODAL'}
+
+    def cancel(self, context):
+        _restore_victim_thrown_preset(context)
     
     def draw(self, context):
         layout = self.layout
@@ -699,6 +779,15 @@ class SUB_OP_batch_export_anim(AnimationExport, Operator):
         return max(last_frame, 1)  # Ensure we always have at least 1 frame
     
     def export_steps(self, context):
+        had_victim_snapshot = _victim_preset_snapshot is not None
+        auto_applied_victim = (not had_victim_snapshot) and _apply_victim_thrown_preset(context)
+        try:
+            return (yield from SUB_OP_batch_export_anim._export_steps_impl(self, context))
+        finally:
+            if had_victim_snapshot or auto_applied_victim:
+                _restore_victim_thrown_preset(context)
+
+    def _export_steps_impl(self, context):
         ssp = context.scene.sub_scene_properties
         obj = context.active_object
 
@@ -977,6 +1066,8 @@ class SUB_OP_raw_anim_export(Operator):
             else:
                 self.filepath = safe_name
 
+        if not _is_preview_victim(context.active_object):
+            _restore_victim_thrown_preset(context)
         context.window_manager.fileselect_add(self)
         return {'RUNNING_MODAL'}
 
@@ -991,16 +1082,21 @@ class SUB_OP_raw_anim_export(Operator):
         ssp.last_anim_export_dir = os.path.dirname(raw_filepath)
 
         obj = context.active_object
-        if not export_raw_animation_for_object(
-            context,
-            self,
-            obj,
-            raw_filepath,
-            self.first_blender_frame,
-            self.last_blender_frame,
-        ):
-            return {'CANCELLED'}
-        return {'FINISHED'}
+        auto_applied_victim = (_victim_preset_snapshot is None) and _apply_victim_thrown_preset(context)
+        try:
+            if not export_raw_animation_for_object(
+                context,
+                self,
+                obj,
+                raw_filepath,
+                self.first_blender_frame,
+                self.last_blender_frame,
+            ):
+                return {'CANCELLED'}
+            return {'FINISHED'}
+        finally:
+            if auto_applied_victim:
+                _restore_victim_thrown_preset(context)
 
 
 class SUB_OP_anim_export(AnimationExport, Operator):
@@ -1103,17 +1199,27 @@ class SUB_OP_anim_export(AnimationExport, Operator):
         if base_dir:
             self.filepath = os.path.join(base_dir, safe_name)
         
-        # Ensure bone list populated for the active armature
+        # Auto-enable the Thrown preset when exporting a preview victim loaded via Animation Objects
+        applied_victim_preset = False
         try:
-            ensure_override_bone_list_populated(context)
+            applied_victim_preset = _apply_victim_thrown_preset(context)
         except Exception:
-            pass
-        # Apply preset-driven overrides
-        if getattr(ssp, 'anim_preset_force_override_translation', False):
-            self.transform_override_translation = True
+            applied_victim_preset = False
+        if not applied_victim_preset:
+            _restore_victim_thrown_preset(context)
+            try:
+                ensure_override_bone_list_populated(context)
+            except Exception:
+                pass
+            # Apply preset-driven overrides
+            if getattr(ssp, 'anim_preset_force_override_translation', False):
+                self.transform_override_translation = True
 
         context.window_manager.fileselect_add(self)
         return {'RUNNING_MODAL'}
+
+    def cancel(self, context):
+        _restore_victim_thrown_preset(context)
 
     def draw(self, context):
         layout = self.layout
@@ -1161,6 +1267,15 @@ class SUB_OP_anim_export(AnimationExport, Operator):
         layout.prop(self, "last_blender_frame")
 
     def export_steps(self, context):
+        had_victim_snapshot = _victim_preset_snapshot is not None
+        auto_applied_victim = (not had_victim_snapshot) and _apply_victim_thrown_preset(context)
+        try:
+            return (yield from SUB_OP_anim_export._export_steps_impl(self, context))
+        finally:
+            if had_victim_snapshot or auto_applied_victim:
+                _restore_victim_thrown_preset(context)
+
+    def _export_steps_impl(self, context):
         ssp = context.scene.sub_scene_properties
 
         # Ensure filepath has exactly one .nuanmb extension

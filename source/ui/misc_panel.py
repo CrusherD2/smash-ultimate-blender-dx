@@ -265,6 +265,7 @@ class SUB_PT_animation_tools(Panel):
 
             # Mirror space option
             col.prop(ssp, "mirror_space", text="Space")
+            col.prop(ssp, "mirror_smash_y_anim_flip", text="Smash Y Anim Flip")
             col.prop(ssp, "mirror_include_fingers", text="Include Fingers")
 
             col.separator()
@@ -308,7 +309,13 @@ class SUB_PT_animation_tools(Panel):
         if anim_layers_compat.integration_enabled():
             from ..anim.layers import data_layers
             layout.separator()
-            data_layers.draw_layers_section(layout, context, context.object)
+            data_layers.draw_layers_section(
+                layout,
+                context,
+                context.object,
+                show_tools=True,
+                expanded_prop="anim_layers_panel_expanded",
+            )
 
         # Misc Anim Stuff
         layout.separator()
@@ -539,6 +546,65 @@ class SUB_PT_misc_utilities(Panel):
             draw_smash_viewport_ui(viewport_box, context)
             from . import performance_probe
             performance_probe.draw(viewport_box)
+
+        layout.separator()
+        anim_obj_box = layout.box()
+        header = anim_obj_box.row()
+        header.prop(
+            ssp,
+            "anim_preview_objects_expanded",
+            icon="TRIA_DOWN" if ssp.anim_preview_objects_expanded else "TRIA_RIGHT",
+            icon_only=True,
+            emboss=False,
+        )
+        header.label(text="Animation Objects", icon="OBJECT_DATA")
+        if ssp.anim_preview_objects_expanded:
+            from ..core.addon_preferences import get_addon_preferences
+            from ..anim import anim_preview_objects
+
+            anim_obj_box.prop(ssp, "auto_load_anim_objects", text="Load related object to animation")
+            prefs = get_addon_preferences(context)
+            if prefs is not None:
+                anim_obj_box.prop(prefs, "game_dump_folder", text="Game Dump")
+            row = anim_obj_box.row(align=True)
+            row.prop(ssp, "anim_preview_load_items", toggle=True)
+            row.prop(ssp, "anim_preview_load_throws", toggle=True)
+            if ssp.anim_preview_load_items:
+                anim_obj_box.prop(ssp, "anim_preview_swing_item", text="Swing")
+                anim_obj_box.prop(ssp, "anim_preview_shoot_item", text="Shoot")
+            if ssp.anim_preview_load_throws:
+                anim_obj_box.prop(ssp, "anim_preview_victim_fighter", text="Victim")
+                anim_row = anim_obj_box.row(align=True)
+                override_raw = getattr(ssp, "anim_preview_victim_anim", "") or ""
+                override_label = os.path.basename(override_raw) if override_raw else "Auto (Match Animation)"
+                anim_row.operator(
+                    "sub.pick_victim_anim",
+                    text=f"Victim Anim: {override_label}",
+                    icon="ANIM",
+                )
+                if override_raw:
+                    anim_row.operator("sub.clear_victim_anim", text="", icon="X")
+                anim_obj_box.operator(
+                    "sub.load_victim_on_current_anim",
+                    text="Load Victim on Current Animation",
+                    icon="ARMATURE_DATA",
+                )
+                active_obj = getattr(context, "active_object", None)
+                if active_obj is not None and active_obj.type == "ARMATURE" and not anim_preview_objects.is_preview_object(active_obj):
+                    from ..anim import throw_preview
+                    throw_preview.draw(anim_obj_box, active_obj)
+            btn_row = anim_obj_box.row(align=True)
+            btn_row.operator("sub.refresh_anim_preview_objects", text="Refresh", icon="FILE_REFRESH")
+            btn_row.operator("sub.clear_anim_preview_objects", text="Clear", icon="TRASH")
+            note = anim_preview_objects.get_status_note()
+            if not note and ssp.auto_load_anim_objects and (
+                prefs is None or not anim_preview_objects.resolve_dump_roots(prefs.game_dump_folder)
+            ):
+                note = "Select your Smash Ultimate Game Dump folder."
+            if note:
+                info_box = anim_obj_box.box()
+                info_box.label(text=note, icon="INFO")
+
         layout.separator()
         eye_box = layout.box()
         header = eye_box.row()

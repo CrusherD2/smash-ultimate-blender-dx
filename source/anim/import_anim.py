@@ -178,6 +178,23 @@ def idle_pose_folder_for_armature(armature):
 def anim_folder_for_armature(armature):
     if armature is None:
         return ""
+    if armature.get("sub_anim_preview_managed") and armature.get("sub_anim_preview_role") == "victim":
+        owner = getattr(armature, "sub_thrown_attacker", None)
+        if owner is None:
+            owner_name = armature.get("sub_anim_preview_owner", "")
+            if owner_name:
+                owner = bpy.data.objects.get(owner_name)
+        if owner is not None and owner != armature:
+            owner_folder = anim_folder_for_armature(owner)
+            if owner_folder:
+                return owner_folder
+        folder = armature.get(ANIM_FOLDER_KEY, "") or ""
+        if folder:
+            return folder
+        data = getattr(armature, "data", None)
+        if data is not None:
+            return data.get(ANIM_FOLDER_KEY, "") or ""
+        return ""
     folder = armature.get(ANIM_FOLDER_KEY, "") or ""
     if folder:
         return folder
@@ -360,6 +377,12 @@ def _import_animation_file(context, operator, obj, filepath, include_transform,
                     motion_list_ui.auto_sync_active_action(context)
                 except Exception:
                     pass
+                try:
+                    from . import anim_preview_objects
+                    anim_preview_objects.sync_scene(context)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
         return success
     finally:
         context.scene.tool_settings.use_keyframe_insert_auto = old_auto_key
@@ -474,6 +497,12 @@ def import_animation_paths(context, operator, filepaths, succeeded=None):
                 motion_list_ui.auto_sync_active_action(context)
             except Exception:
                 pass
+            try:
+                from . import anim_preview_objects
+                anim_preview_objects.sync_scene(context)
+            except Exception:
+                import traceback
+                traceback.print_exc()
     return imported, failed
 
 
@@ -752,6 +781,12 @@ class SUB_OP_import_all_animations(bpy.types.Operator):
                 motion_list_ui.auto_sync_active_action(context)
             except Exception:
                 pass
+            try:
+                from . import anim_preview_objects
+                anim_preview_objects.sync_scene(context)
+            except Exception:
+                import traceback
+                traceback.print_exc()
             self.finish_import(context)
     
     def _end_badge(self):
@@ -1163,31 +1198,30 @@ class SUB_PT_import_anim(Panel):
         layout.use_property_split = False
         obj: bpy.types.Object = context.active_object
         ssp = context.scene.sub_scene_properties
-        
-        if obj is not None and obj.type == 'ARMATURE':
-            from . import throw_preview
-            throw_preview.draw(layout, obj)
 
-        # Show browse button
-        row = layout.row()
-        if obj is None:
-            row.label(text="Click on an Armature or Camera.")
-        elif obj.select_get() is False:
-            row.label(text="Click on an Armature or Camera.")
-        elif obj.type == 'ARMATURE' or obj.type == 'CAMERA':
-            row.operator(SUB_OP_import_anim.bl_idname, icon='IMPORT', text='Browse .NUANMB Files')
-        else:
-            row.label(text=f'The selected {obj.type.lower()} is not an armature or a camera.')
-        if obj is not None and obj.select_get() and obj.type in {'ARMATURE', 'CAMERA'}:
-            from .layers import data_layers
-            data_layers.draw_layers_section(layout, context, obj, import_target=True)
-            
-        # Show animations from imported model
-        if obj and obj.select_get() and (obj.type == 'ARMATURE' or obj.type == 'CAMERA'):
-            # Add button to browse for an animation folder
+        # Show load buttons or selection prompt
+        can_import = obj is not None and obj.select_get() and obj.type in {'ARMATURE', 'CAMERA'}
+        if not can_import:
             row = layout.row()
-            row.operator(SUB_OP_select_animation_folder.bl_idname, icon='ZOOM_ALL', text='Add Animation Folder')
-            
+            if obj is None or not obj.select_get():
+                row.label(text="Click on an Armature or Camera.")
+            else:
+                row.label(text=f'The selected {obj.type.lower()} is not an armature or a camera.')
+        else:
+            load_col = layout.column(align=True)
+            label_row = load_col.row()
+            label_row.scale_y = 0.75
+            label_row.label(text="Import:")
+            btn_row = load_col.row(align=True)
+            btn_row.operator(SUB_OP_select_animation_folder.bl_idname, icon='FILE_FOLDER', text='Folder')
+            btn_row.operator(SUB_OP_import_anim.bl_idname, icon='IMPORT', text='Single Anim')
+
+            from .layers import anim_layers_compat as layers
+            if layers.anim_layers_enabled(obj):
+                split = layout.split(factor=0.3, align=True)
+                split.label(text='Import Into')
+                split.row(align=True).prop(ssp, 'anim_import_layer_target', expand=True)
+
             if ssp.animation_import_folder_path or len(ssp.animation_import_folders) > 0:
                 # Collapsible Related Animations section
                 box = layout.box()
@@ -1859,8 +1893,8 @@ def _import_transforms_vectorized(animated, basis_constants, bone_action, frame_
 
         # Extract raw arrays once across the PyO3 boundary.
         need_t = not flags.override_translation
-        need_r = parent is None or not flags.override_rotation
-        need_s = parent is None or not flags.override_scale
+        need_r = not flags.override_rotation
+        need_s = not flags.override_scale
 
         # Check whether we can take the shear-free vectorized fast path.
         use_exact_4x4 = False
@@ -1888,7 +1922,7 @@ def _import_transforms_vectorized(animated, basis_constants, bone_action, frame_
                     use_exact_4x4 = True
 
         s_raw = None
-        if not use_exact_4x4 and (need_s or need_r):
+        if not use_exact_4x4 and need_s:
             s_raw = np.array([v.scale for v in sub_values], dtype=np.float64)
             if np.any(s_raw <= 0.0):
                 use_exact_4x4 = True
@@ -1901,13 +1935,12 @@ def _import_transforms_vectorized(animated, basis_constants, bone_action, frame_
             r_out = np.empty((n, 4), dtype=np.float64)
             s_out = np.empty((n, 3), dtype=np.float64)
             for idx in range(n):
-                raw_matrix = get_raw_matrix(sub_values[idx], parent_values, idx)
+                raw_matrix = get_raw_matrix(sub_values[idx], parent_values, idx, flags=flags)
                 if parent is None:
                     mb = bc @ _Y_UP_TO_Z_UP @ raw_matrix @ _X_MAJOR_TO_Y_MAJOR
-                    tv, rq, sv = mb.decompose()
                 else:
                     mb = bc @ get_blender_transform(raw_matrix).transposed()
-                    tv, rq, sv = apply_transform_flags_components(mb, flags)
+                tv, rq, sv = apply_transform_flags_components(mb, flags)
                 if t_out is not None:
                     t_out[idx] = tv
                 r_out[idx] = rq
@@ -1922,23 +1955,30 @@ def _import_transforms_vectorized(animated, basis_constants, bone_action, frame_
                     t_out = t_raw @ Ra.T + ta
                 else:
                     t_out = None
-                r_raw = np.array([v.rotation for v in sub_values], dtype=np.float64)
-                q_in = np.empty((n, 4), dtype=np.float64)
-                q_in[:, 0] = r_raw[:, 3]
-                q_in[:, 1] = r_raw[:, 0]
-                q_in[:, 2] = r_raw[:, 1]
-                q_in[:, 3] = r_raw[:, 2]
-                qa = np.array(A.to_quaternion(), dtype=np.float64)
-                r_out = _qmul_right_np(_qmul_left_np(qa, q_in), _Q_X_MAJOR_TO_Y_MAJOR)
-                norms = np.linalg.norm(r_out, axis=1, keepdims=True)
-                norms[norms == 0.0] = 1.0
-                r_out /= norms
-                s_out = np.empty((n, 3), dtype=np.float64)
-                s_out[:, 0] = s_raw[:, 1]
-                s_out[:, 1] = s_raw[:, 0]
-                s_out[:, 2] = s_raw[:, 2]
-                if p_scale_uniform is not None:
-                    s_out *= p_scale_uniform
+                if need_r:
+                    r_raw = np.array([v.rotation for v in sub_values], dtype=np.float64)
+                    q_in = np.empty((n, 4), dtype=np.float64)
+                    q_in[:, 0] = r_raw[:, 3]
+                    q_in[:, 1] = r_raw[:, 0]
+                    q_in[:, 2] = r_raw[:, 1]
+                    q_in[:, 3] = r_raw[:, 2]
+                    qa = np.array(A.to_quaternion(), dtype=np.float64)
+                    r_out = _qmul_right_np(_qmul_left_np(qa, q_in), _Q_X_MAJOR_TO_Y_MAJOR)
+                    norms = np.linalg.norm(r_out, axis=1, keepdims=True)
+                    norms[norms == 0.0] = 1.0
+                    r_out /= norms
+                else:
+                    r_out = np.zeros((n, 4), dtype=np.float64)
+                    r_out[:, 0] = 1.0
+                if need_s:
+                    s_out = np.empty((n, 3), dtype=np.float64)
+                    s_out[:, 0] = s_raw[:, 1]
+                    s_out[:, 1] = s_raw[:, 0]
+                    s_out[:, 2] = s_raw[:, 2]
+                    if p_scale_uniform is not None:
+                        s_out *= p_scale_uniform
+                else:
+                    s_out = np.ones((n, 3), dtype=np.float64)
             else:
                 if need_t:
                     t_raw = np.array([v.translation for v in sub_values], dtype=np.float64)
@@ -2064,9 +2104,9 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
             values = track.values
             flags = track.transform_flags
             parent_values = None
-            if track.compensate_scale and bone.parent is not None:
+            if track.compensate_scale and not flags.override_compensate_scale and bone.parent is not None:
                 parent_node = bone_to_node.get(bone.parent)
-                if parent_node is not None:
+                if parent_node is not None and parent_node.tracks and not parent_node.tracks[0].transform_flags.override_scale:
                     parent_values = parent_node.tracks[0].values
             animated_meta.append((
                 bone,
@@ -2080,6 +2120,7 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
         basis_constants = _analytical_basis_constants(animated_meta)
 
         if basis_constants is not None:
+            reset_bones_to_rest_pose(arma)
             _import_transforms_vectorized(
                 animated_meta, basis_constants, bone_action,
                 scene.frame_start, frame_count,
@@ -2106,13 +2147,15 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
                         if index >= value_count:
                             continue
 
-                        raw_matrix = get_raw_matrix(values[index], parent_values, index)
+                        raw_matrix = get_raw_matrix(values[index], parent_values, index, flags=flags)
 
                         if parent is None:
                             # The root bone
                             bone.matrix = _Y_UP_TO_Z_UP @ raw_matrix @ _X_MAJOR_TO_Y_MAJOR
 
-                            bone_fcurves.stash_keyframe_set_from_matrix(index, frame, bone.matrix_basis)
+                            matrix_basis = apply_transform_flags(bone.matrix_basis, flags)
+
+                            bone_fcurves.stash_keyframe_set_from_matrix(index, frame, matrix_basis)
                         else:
                             # The anim transform is relative to the parent bone's animated world transform.
                             bone.matrix = parent.matrix @ get_blender_transform(raw_matrix).transposed()
@@ -2342,7 +2385,7 @@ def _import_model_anim(context: bpy.types.Context, filepath: str,
         pass
 
 
-def get_raw_matrix(value, parent_values, index: int) -> Matrix:
+def get_raw_matrix(value, parent_values, index: int, flags=None) -> Matrix:
     """Build the Smash-space matrix for one transform track value.
 
     `parent_values` is the parent bone's track values when scale compensation
@@ -2351,7 +2394,7 @@ def get_raw_matrix(value, parent_values, index: int) -> Matrix:
     """
     translation = value.translation
     rotation = value.rotation
-    scale = value.scale
+    scale = (1.0, 1.0, 1.0) if (flags is not None and flags.override_scale) else value.scale
 
     tm = Matrix.Translation(translation)
     qr = Quaternion([rotation[3], rotation[0], rotation[1], rotation[2]])
@@ -2375,7 +2418,8 @@ def get_scale_compensation(parent_values, frame):
             parent_scale = parent_values[0].scale
         else:
             parent_scale = parent_values[frame].scale
-        return Matrix.Diagonal((1.0 / parent_scale[0], 1.0 / parent_scale[1], 1.0 / parent_scale[2], 1.0))
+        inv = [1.0 / s if abs(s) > 1e-8 else 1.0 for s in parent_scale[:3]]
+        return Matrix.Diagonal((inv[0], inv[1], inv[2], 1.0))
     except IndexError:
         # TODO: Handle the case when the parent has no animation track?
         return Matrix.Identity(4)

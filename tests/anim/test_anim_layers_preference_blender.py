@@ -52,7 +52,6 @@ F.enable_layers(arma, 1)
 assert arma.als.turn_on and len(arma.Anim_Layers) == 2
 assert not compat.anim_layers_enabled(arma)
 assert compat.draw_layers_entry(F.StubLayout(), arma) is None
-assert not data_layers.SUB_PT_anim_layers_popup.poll(bpy.context)
 assert data_layers.sync(arma, force=True) is False
 assert not data_layers.managed(arma)
 # ...but the safety parts still run: AL is paused and the stack is exported.
@@ -69,7 +68,6 @@ assert not compat.should_prompt()
 assert compat.integration_enabled() and prefs.use_anim_layers_integration
 assert compat.anim_layers_enabled(arma)
 assert compat.draw_layers_entry(F.StubLayout(), arma) is not None
-assert data_layers.SUB_PT_anim_layers_popup.poll(bpy.context)
 
 # The preference reads and writes the state file, so it survives unsaved preferences.
 prefs.use_anim_layers_integration = False
