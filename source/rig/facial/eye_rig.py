@@ -568,7 +568,8 @@ def _iter_action_fcurves(action):
     if action is None:
         return
     seen = set()
-    legacy = getattr(action, 'fcurves', None)
+    from ...core.blender_compat import uses_legacy_action_fcurves
+    legacy = getattr(action, 'fcurves', None) if uses_legacy_action_fcurves(action) else None
     if legacy is not None:
         try:
             for fcurve in legacy:

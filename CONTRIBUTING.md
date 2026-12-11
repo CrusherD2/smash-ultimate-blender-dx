@@ -45,7 +45,7 @@ feature/fix branch ──(PR)──▶ dev ──(release merge)──▶ main
 
 3. **Make your changes** following the [Repository Layout](#repository-layout) below.
 
-4. **Run the test suite** (see [Running Tests](#running-tests)) and verify your changes in Blender (ideally both Blender 4.4/4.5 and Blender 5.x for UI/API-sensitive changes).
+4. **Run the test suite** (see [Running Tests](#running-tests)) and verify your changes in **Blender 5.x** (Blender 5.0+ is the supported minimum).
 
 5. **Commit and push your branch**, then open a Pull Request on GitHub with **base branch `dev`**.
 
@@ -53,13 +53,21 @@ feature/fix branch ──(PR)──▶ dev ──(release merge)──▶ main
 
 ## Release Workflow (Maintainers)
 
-1. Prepare the release on **`dev`**:
-   - Bump `"version"` in [`__init__.py`](__init__.py) (`bl_info`). Pre-releases before `1.0.0` use `0.9.x` tuples so Blender and the auto-updater smoothly prompt all testers to upgrade when `(1, 0, 0)` ships.
-   - Add a matching `## <version>` section to [`CHANGELOG.md`](CHANGELOG.md) (used by the in-Blender auto-updater's **What's New** popup).
-   - Verify the build via the **Development (`dev`)** update channel and confirm tests pass.
-2. Open a release PR from **`dev` → `main`**.
-3. Merge `dev` into `main` (fast-forward or merge commit — never squash-merge `dev` into `main`, so `dev` and `main` share history cleanly and `dev` never diverges from `main`).
-4. Tag the release commit on `main` (e.g., `v1.0.0`) and publish a GitHub Release with the changelog notes so users have permanent versioned downloads to roll back to if needed.
+Before merging **`dev` → `main`**, complete this checklist on **`dev`**:
+
+- [ ] **Audit merged PRs & binaries:** Confirm `git diff origin/main..HEAD -- native/bin/` has no accidental/unverified binary overwrites from fork CI runs, and verify original contributor commits/authorship are preserved.
+- [ ] **Bump version in [`__init__.py`](__init__.py):** Update `bl_info['version']` so the Stable updater prompts existing users to upgrade (pre-releases before `1.0.0` use `(0, 9, x)`).
+- [ ] **Add patch notes to [`CHANGELOG.md`](CHANGELOG.md):** Add a top `## <version> - YYYY-MM-DD` section (sections without a version header are never shown by the updater). Keep bullets concise and lead with the biggest changes so they fit cleanly in the 18-line **What's New** popup and 6-line sidebar summary.
+- [ ] **Update [`README.md`](README.md):** Update the changelog badge version (and feature/system-requirement lines if anything user-facing changed).
+- [ ] **Run tests:**
+  - Byte-compile check: `python -m compileall -q __init__.py source dependencies/expy_kit tests`
+  - Pure-Python suite: `python -m pytest tests -q`
+  - Relevant Blender 5.x integration tests via `tests/run_blender_test.py` (and a quick interactive smoke test in Blender for UI changes).
+- [ ] **Publish `dev` and merge into `main`:**
+  1. Push `dev` (this also marks any merged contributor PRs against `dev` as Merged on GitHub and publishes the build to the **Development (`dev`)** updater channel).
+  2. Open a release PR from **`dev` → `main`** (`.github/workflows/guard-main-pr.yml` enforces that PRs into `main` come from `dev`).
+  3. Merge `dev` into `main` using a fast-forward or merge commit — **never squash-merge** `dev` into `main`, so `dev` and `main` share history cleanly and never diverge.
+  4. Tag the release commit on `main` (e.g., `v0.9.2` / `v1.0.0`) and publish a GitHub Release with the changelog notes so users have permanent versioned downloads.
 
 > **Recommended GitHub repo settings:** Protect `main` with a Branch Protection rule or Ruleset that blocks direct pushes and requires pull requests plus the `pytest` and `require-dev-source` status checks.
 
@@ -129,6 +137,6 @@ Tests that depend on local fighter assets you don't have will print a `SKIP` lin
 - [ ] Pure-Python tests (`python -m pytest tests`) pass.
 - [ ] Relevant Blender integration tests (`tests/run_blender_test.py`) pass.
 - [ ] New features and bug fixes include regression tests in the matching `tests/<domain>/` folder.
-- [ ] Compatible with **Blender 4.4+** and **Blender 5.x** (no unguarded Blender 5-only API calls).
+- [ ] Compatible with **Blender 5.0+** (Blender 5.x).
 - [ ] No stray temporary files in the repo root and no hardcoded machine-specific paths.
 - [ ] If modifying any Rust crate under `native/`, follow its build instructions in [`native/README.md`](native/README.md) or the crate's own `README.md`.

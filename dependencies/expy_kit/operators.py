@@ -1876,7 +1876,15 @@ class ConstrainToArmature(bpy.types.Operator):
                         pass
                     else:
                         if self._bone_bound_already(pb):
-                            continue
+                            expected_ret = f'{src_name}_{cp_suffix}'
+                            missing_ret = any(
+                                con.type in self._bind_constraints
+                                and con.target == trg_ob
+                                and con.subtarget == expected_ret
+                                for con in pb.constraints
+                            ) and expected_ret not in trg_ob.data.edit_bones
+                            if not missing_ret:
+                                continue
 
                 is_object_root = src_name == src_skeleton.root and self.constrain_root == 'Object'
                 if not trg_name and not is_object_root:
@@ -1884,9 +1892,6 @@ class ConstrainToArmature(bpy.types.Operator):
 
                 trg_name = str(prefix) + str(trg_name)
 
-                new_bone_name = bone_utils.copy_bone_to_arm(ob, trg_ob, src_name, suffix=cp_suffix)
-                if not new_bone_name:
-                    continue
                 try:
                     new_parent = trg_ob.data.edit_bones[trg_name]
                 except KeyError:
@@ -1895,6 +1900,11 @@ class ConstrainToArmature(bpy.types.Operator):
                     else:
                         self.report({'WARNING'}, f"{trg_name} not found in target")
                         continue
+
+                new_bone_name = bone_utils.copy_bone_to_arm(ob, trg_ob, src_name, suffix=cp_suffix)
+                if not new_bone_name:
+                    self.report({'WARNING'}, f"{src_name} not found in {ob.name}")
+                    continue
 
                 new_bone = trg_ob.data.edit_bones[new_bone_name]
                 new_bone.parent = new_parent
@@ -2053,6 +2063,10 @@ class ConstrainToArmature(bpy.types.Operator):
                 except KeyError:
                     continue
 
+                subtarget_name = f'{src_name}_{cp_suffix}'
+                if subtarget_name not in trg_ob.data.bones:
+                    continue
+
                 if self._bone_bound_already(src_pbone):
                     if self.constraint_policy == 'skip':
                        continue
@@ -2081,10 +2095,7 @@ class ConstrainToArmature(bpy.types.Operator):
                 for constr_type in constr_types:
                     constr = src_pbone.constraints.new(type=constr_type)
                     constr.target = trg_ob
-
-                    subtarget_name = f'{src_name}_{cp_suffix}'
-                    if subtarget_name in trg_ob.data.bones:
-                        constr.subtarget = subtarget_name
+                    constr.subtarget = subtarget_name
 
                 if self.constrain_root == 'Bone' and src_name == src_skeleton.root:
                     self._constrained_root = src_pbone

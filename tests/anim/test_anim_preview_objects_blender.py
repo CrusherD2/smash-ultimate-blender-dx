@@ -460,14 +460,24 @@ with TemporaryDirectory() as dump_root:
     ssp.auto_load_anim_objects = False
     assert bat_arma.hide_viewport
 
-    # Load Victim on Current Animation works on custom/non-throw animations even with auto-load OFF.
+    # Load Victim on Current Animation works on custom/non-throw animations even with auto-load OFF,
+    # and must stay visible across subsequent sync_scene ticks until the animation changes.
     _set_action(fighter, act_attack)
     res = bpy.ops.sub.load_victim_on_current_anim()
     assert res == {"FINISHED"}, f"load_victim_on_current_anim failed: {preview_objs.get_status_note()}"
     assert not victim_arma.hide_viewport and not victim_arma.hide_render
     assert victim_arma.sub_make_thrown and victim_arma.sub_thrown_attacker == fighter
+    preview_objs.sync_scene(context)
+    assert not victim_arma.hide_viewport, "Manually loaded victim was hidden by sync_scene while auto-load was OFF!"
+    _set_action(fighter, act_bat)
+    preview_objs.sync_scene(context)
+    assert victim_arma.hide_viewport, "Manually loaded victim did not hide after switching away from forced action!"
 
-    # With auto-load back ON, victim stays pinned while on act_attack and hides when switching away.
+    # Re-load victim on act_attack with auto-load OFF, then confirm it stays pinned when auto-load turns ON
+    # and hides when switching away.
+    _set_action(fighter, act_attack)
+    assert bpy.ops.sub.load_victim_on_current_anim() == {"FINISHED"}
+    assert not victim_arma.hide_viewport
     ssp.auto_load_anim_objects = True
     preview_objs.sync_scene(context)
     assert not victim_arma.hide_viewport
@@ -606,10 +616,18 @@ with TemporaryDirectory() as dump_root:
 
     ssp.animation_import_folder_path = ""
 
-    # Clear Preview Objects removes all managed objects and empty collection.
+    # Clear Preview Objects removes all managed objects, orphaned preview materials, and empty collection.
+    preview_mats = {
+        mat.name
+        for obj in bpy.data.objects
+        if preview_objs.is_preview_object(obj) and isinstance(obj.data, bpy.types.Mesh)
+        for mat in obj.data.materials
+        if mat is not None
+    }
     bpy.ops.sub.clear_anim_preview_objects()
     assert not any(preview_objs.is_preview_object(o) for o in bpy.data.objects)
     assert bpy.data.collections.get(preview_objs.PREVIEW_COLLECTION_NAME) is None
+    assert not any(name in bpy.data.materials for name in preview_mats)
 
 # Regression test: solid_preview._changed must tolerate removed Material StructRNAs.
 solid_preview = importlib.import_module(MODULE + ".source.model.material.solid_preview")

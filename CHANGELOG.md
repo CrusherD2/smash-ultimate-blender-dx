@@ -10,6 +10,17 @@ The updater shows every section newer than the user's installed version, and
 the "What's New" popup shows them once after the update installs. Sections
 that aren't headed by a version number (like "Unreleased") are never shown.
 
+## 0.9.2 - 2026-12-11
+
+- Animation Objects (Misc. panel) auto-loads held items and grab/throw victims from your Game Dump folder, attaches them to `HaveR`, `Throw`, or `Trans` with in-game item scales, and hides or switches them automatically as you change animations (including with Animation Layers / NLA).
+- Throw victims prefer clips from the main fighter's animation folder, add a searchable Victim Anim picker plus Load Victim on Current Animation, route exports to the main armature's folder, and auto-enable the Thrown export preset while restoring your previous export settings afterward.
+- Animation import now honors full `TransformFlags` (`override_compensate_scale`, root-bone `override_rotation` and `override_scale`, and zero-scale `override_scale` tracks without corrupting rotations) and resets bones to rest pose before vectorized imports and cached victim swaps.
+- Add-on Preferences adds named Default Model Import Folders with a matching Folder dropdown in the Model Importer, compact side-by-side Folder / Single import buttons, and Blender's built-in search bar on the model list.
+- Animation Layers now renders inline inside Animation Tools instead of a floating popover, removing duplicate sections from the Importer and Exporter while keeping Import Into and batch layer export controls.
+- Mirror Animation adds Smash Y Anim Flip (Studio SB `anim_flip`) to the panel and both Mirror Action / Mirror All Actions dialogs.
+- Retargeting now allows Custom Bones to target already-mapped Core/limb bones (such as a 3rd spine bone following `Waist`), exposes the optional Lower Spine slot in the Core UI, recreates missing `_RET` helpers under Skip Existing Constraints, and avoids creating orphan `_RET` bones or dangling constraints when a target bone is missing.
+- Minimum supported Blender version is now **Blender 5.0+** (Blender 4.x support removed), Blender 5.3+ `Action.fcurves` shims are handled cleanly via layered channelbags, and Solid Preview now tolerates removed materials and objects without crashing.
+
 ## 0.9.1 - 2026-12-05
 
 - Auto Swing sets up swing chains in one click: it applies vanilla presets and fixes wherever the mesh clips into the body. Physics you've already tuned are kept.

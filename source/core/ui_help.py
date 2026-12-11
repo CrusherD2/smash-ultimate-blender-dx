@@ -77,7 +77,7 @@ def panel_doc_path(panel):
     elif '.model' in module:
         anchor = 'model-folders-and-export-settings'
     elif '.anim.anim_data' in module:
-        anchor = 'animation-data-and-blender-4--5'
+        anchor = 'animation-data-and-blender-5'
     elif '.anim.tools' in module or '.anim.layers' in module:
         anchor = 'animation-tools'
     elif '.anim' in module:

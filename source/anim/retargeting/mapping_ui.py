@@ -166,6 +166,10 @@ def draw_core(layout, ob):
         row.alert = not getattr(spine, slot)
         row.prop_search(spine, slot, ob.data, 'bones', text=label)
         _pick_button(row, 'spine', slot)
+        if slot == 'spine1':
+            opt_row = layout.row(align=True)
+            opt_row.prop_search(spine, 'spine', ob.data, 'bones', text='Lower Spine')
+            _pick_button(opt_row, 'spine', 'spine')
 
 
 def draw_limb(layout, ob, limb: str, wide: bool = True):
