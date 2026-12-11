@@ -100,5 +100,8 @@ receiver_extra.data.expykit_retarget.custom.add_bone('missing_target', 'extra_bo
 scene.sub_retarget_apply_to = receiver_extra
 assert bpy.ops.object.ultimate_bind_armatures('EXEC_DEFAULT') == {'FINISHED'}
 assert 'extra_bone_RET' not in driver.data.bones
+assert not list(receiver_extra.pose.bones['extra_bone'].constraints), (
+    list(receiver_extra.pose.bones['extra_bone'].constraints)
+)
 
 print('RETARGET_CUSTOM_SPINE_BIND_OK')
