@@ -18,15 +18,19 @@ def is_blender_5_or_newer():
 
 def uses_legacy_action_fcurves(action=None):
     """
-    True when action.fcurves still exists.
+    True when Blender's native legacy action.fcurves API (taking action_group=)
+    should be used instead of layered channelbags.
 
     Blender 4.0–4.3: legacy only.
     Blender 4.4–4.5: legacy wrapper plus layered slots.
-    Blender 5.0+: layered only; action.fcurves is gone.
+    Blender 5.0+: layered only (even if a third-party add-on or newer 5.x build
+    exposes an action.fcurves wrapper returning ActionChannelbagFCurves).
     """
+    if bpy.app.version >= (5, 0, 0):
+        return False
     if action is not None:
         return getattr(action, 'fcurves', None) is not None
-    return bpy.app.version < (5, 0, 0)
+    return True
 
 
 def slot_display_name(slot):

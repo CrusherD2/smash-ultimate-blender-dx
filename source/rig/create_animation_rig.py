@@ -2530,8 +2530,9 @@ def _set_ik_enabled(context, armature_obj, enabled, limbs='BOTH'):
 def _iter_action_group_collections(action):
     if action is None:
         return
+    from ..core.blender_compat import uses_legacy_action_fcurves
     groups = getattr(action, "groups", None)
-    if getattr(action, "fcurves", None) is not None and groups is not None:
+    if uses_legacy_action_fcurves(action) and groups is not None:
         yield groups
         return
     layers = getattr(action, "layers", None)
