@@ -896,9 +896,9 @@ class VIEW3D_PT_expy_retarget_spine(RetargetBasePanel, bpy.types.Panel):
 
         skeleton = ob.data.expykit_retarget
 
-        for slot in ('head', 'neck', 'spine2', 'spine1', 'hips'):
+        for slot in ('head', 'neck', 'spine2', 'spine1', 'spine', 'hips'):
             split = layout.split(factor=0.80)
-            slot_labels = {'spine2': 'Bust', 'spine1': 'Waist'}
+            slot_labels = {'spine2': 'Bust', 'spine1': 'Waist', 'spine': 'Lower Spine'}
             split.prop_search(skeleton.spine, slot, ob.data, "bones", text=slot_labels.get(slot, slot.title()))
             props = split.operator(SetToActiveBone.bl_idname, text="", icon='EYEDROPPER')
             props.attr_name = 'spine'
