@@ -886,26 +886,32 @@ def layers_summary(obj):
 
 
 def draw_layers_entry(layout, obj, context=None, *, expanded_prop='anim_layers_panel_expanded',
-                      show_tools=False, show_summary=False):
-    """Smash-panel inline collapsible section for Animation Layers."""
+                      show_tools=False, show_summary=False, flat=False):
+    """Smash-panel inline collapsible section for Animation Layers. ``flat``
+    draws the expanded contents with no box or header, for callers that
+    supply their own collapsible section."""
     info = detect()
     if info is None or not integration_setting():
         return None
     context = context or bpy.context
     ssp = getattr(getattr(context, 'scene', None), 'sub_scene_properties', None)
-    box = layout.box()
-    header = box.row()
-    expanded = bool(getattr(ssp, expanded_prop, True)) if ssp is not None else True
-    if ssp is not None and hasattr(ssp, expanded_prop):
-        header.prop(
-            ssp,
-            expanded_prop,
-            icon='TRIA_DOWN' if expanded else 'TRIA_RIGHT',
-            icon_only=True,
-            emboss=False,
-        )
-    title = layers_summary(obj) if (show_summary and not expanded) else 'Animation Layers'
-    header.label(text=title, icon='NLA')
+    if flat:
+        box = layout.column()
+        expanded = True
+    else:
+        box = layout.box()
+        header = box.row()
+        expanded = bool(getattr(ssp, expanded_prop, True)) if ssp is not None else True
+        if ssp is not None and hasattr(ssp, expanded_prop):
+            header.prop(
+                ssp,
+                expanded_prop,
+                icon='TRIA_DOWN' if expanded else 'TRIA_RIGHT',
+                icon_only=True,
+                emboss=False,
+            )
+        title = layers_summary(obj) if (show_summary and not expanded) else 'Animation Layers'
+        header.label(text=title, icon='NLA')
     if expanded:
         if untested_message(info):
             # The full text is printed to the console once; keep the panel short.

@@ -420,97 +420,79 @@ class SUB_OP_switch_animation_export_folder(Operator):
         return {'FINISHED'}
 
 
-class SUB_PT_export_anim(Panel):
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = 'Ultimate'
-    bl_label = 'Animation Exporter'
-    bl_options = {'DEFAULT_CLOSED'}
+def draw_export_anim_ui(layout, context: bpy.types.Context):
+    layout.use_property_split = False
 
-    @classmethod
-    def poll(cls, context):
-        if context.mode == "POSE" or context.mode == "OBJECT":
-            return True
-        return False
-    
-    def draw(self, context: bpy.types.Context):
-        self.layout.use_property_decorate = False
-        layout = self.layout
-        layout.use_property_split = False
-        
-        obj: bpy.types.Object = context.active_object
-        row = layout.row()
-        if obj is None:
-            row.label(text="Click on an Armature or Camera.")
-        elif obj.select_get() is False:
-            row.label(text="Click on an Armature or Camera.")
-        elif obj.type == 'ARMATURE' or obj.type == 'CAMERA':
-            if obj.animation_data is None:
-                row.label(text=f'The selected {obj.type.lower()} has no animation data!', icon='ERROR')
-            elif _export_action(obj) is None:
-                row.label(text=f'The selected {obj.type.lower()} has no action!', icon='ERROR')
-            else:
-                ssp = context.scene.sub_scene_properties
-                row.operator(SUB_OP_anim_export.bl_idname, icon='EXPORT', text='Export Current Animation')
-
-                export_folder = effective_anim_export_folder(ssp)
-                if export_folder or len(ssp.animation_import_folders) > 0:
-                    folder_row = layout.row()
-                    folder_row.menu(
-                        SUB_MT_animation_export_folders.bl_idname,
-                        text=f"Folder: {export_folder}" if export_folder else "Folder: (Select)",
-                    )
-                
-                if obj.type == 'ARMATURE':
-                    layout.prop(ssp, 'anim_include_raw_animation', text='Also Export Raw Animation')
-
-                # Add collapsible batch export section
-                box = layout.box()
-                header_row = box.row()
-                header_row.prop(ssp, "batch_export_actions_expanded", 
-                               icon="TRIA_DOWN" if ssp.batch_export_actions_expanded else "TRIA_RIGHT",
-                               icon_only=True, emboss=False)
-                header_row.label(text="Batch Export Actions")
-                
-                # Only show content if expanded
-                if ssp.batch_export_actions_expanded:
-                    # Refresh actions button
-                    row = box.row()
-                    row.operator(SUB_OP_refresh_actions.bl_idname, icon='FILE_REFRESH', text="Refresh Action List")
-                    
-                    # Action list
-                    row = box.row()
-                    row.template_list("SUB_UL_action_export_list", "", ssp, "action_export_list", 
-                                     ssp, "action_export_list_index", rows=5)
-
-                    box.label(text="Drag checkboxes to include or exclude")
-                    help_row = box.row()
-                    help_row.scale_y = 0.8
-                    help_row.label(text="Name: select  Ctrl: toggle  Shift: range", icon='INFO')
-                    
-                    # Select/deselect all actions
-                    row = box.row(align=True)
-                    row.operator(SUB_OP_select_all_actions.bl_idname, text="Select All")
-                    row.operator(SUB_OP_deselect_all_actions.bl_idname, text="Deselect All")
-                    from .layers import anim_layers_compat as layers
-                    if layers.anim_layers_enabled(obj):
-                        box.prop(ssp, 'anim_batch_apply_layers')
-                    
-                    # Batch export button
-                    row = box.row()
-                    row.scale_y = 1.0
-                    selected_count = sum(1 for item in ssp.action_export_list if item.export)
-                    row.operator(
-                        SUB_OP_batch_export_anim.bl_idname,
-                        icon='EXPORT',
-                        text=f'Export Selected Animations ({selected_count})',
-                    )
+    obj: bpy.types.Object = context.active_object
+    row = layout.row()
+    if obj is None:
+        row.label(text="Click on an Armature or Camera.")
+    elif obj.select_get() is False:
+        row.label(text="Click on an Armature or Camera.")
+    elif obj.type == 'ARMATURE' or obj.type == 'CAMERA':
+        if obj.animation_data is None:
+            row.label(text=f'The selected {obj.type.lower()} has no animation data!', icon='ERROR')
+        elif _export_action(obj) is None:
+            row.label(text=f'The selected {obj.type.lower()} has no action!', icon='ERROR')
         else:
-            row.label(text=f'The selected {obj.type.lower()} is not an armature or a camera.')
+            ssp = context.scene.sub_scene_properties
+            row.operator(SUB_OP_anim_export.bl_idname, icon='EXPORT', text='Export Current Animation')
 
-    def draw_header_preset(self, context):
-        from ..core.ui_help import draw_panel_help
-        draw_panel_help(self.layout, self)
+            export_folder = effective_anim_export_folder(ssp)
+            if export_folder or len(ssp.animation_import_folders) > 0:
+                folder_row = layout.row()
+                folder_row.menu(
+                    SUB_MT_animation_export_folders.bl_idname,
+                    text=f"Folder: {export_folder}" if export_folder else "Folder: (Select)",
+                )
+
+            if obj.type == 'ARMATURE':
+                layout.prop(ssp, 'anim_include_raw_animation', text='Also Export Raw Animation')
+
+            # Add collapsible batch export section
+            box = layout.box()
+            header_row = box.row()
+            header_row.prop(ssp, "batch_export_actions_expanded",
+                           icon="TRIA_DOWN" if ssp.batch_export_actions_expanded else "TRIA_RIGHT",
+                           icon_only=True, emboss=False)
+            header_row.label(text="Batch Export Actions")
+
+            # Only show content if expanded
+            if ssp.batch_export_actions_expanded:
+                # Refresh actions button
+                row = box.row()
+                row.operator(SUB_OP_refresh_actions.bl_idname, icon='FILE_REFRESH', text="Refresh Action List")
+
+                # Action list
+                row = box.row()
+                row.template_list("SUB_UL_action_export_list", "", ssp, "action_export_list",
+                                 ssp, "action_export_list_index", rows=5)
+
+                box.label(text="Drag checkboxes to include or exclude")
+                help_row = box.row()
+                help_row.scale_y = 0.8
+                help_row.label(text="Name: select  Ctrl: toggle  Shift: range", icon='INFO')
+
+                # Select/deselect all actions
+                row = box.row(align=True)
+                row.operator(SUB_OP_select_all_actions.bl_idname, text="Select All")
+                row.operator(SUB_OP_deselect_all_actions.bl_idname, text="Deselect All")
+                from .layers import anim_layers_compat as layers
+                if layers.anim_layers_enabled(obj):
+                    box.prop(ssp, 'anim_batch_apply_layers')
+
+                # Batch export button
+                row = box.row()
+                row.scale_y = 1.0
+                selected_count = sum(1 for item in ssp.action_export_list if item.export)
+                row.operator(
+                    SUB_OP_batch_export_anim.bl_idname,
+                    icon='EXPORT',
+                    text=f'Export Selected Animations ({selected_count})',
+                )
+    else:
+        row.label(text=f'The selected {obj.type.lower()} is not an armature or a camera.')
+
 
 class SUB_OP_refresh_actions(Operator):
     bl_idname = 'sub.refresh_actions'

@@ -37,7 +37,7 @@ bpy.utils.unregister_class(panel_type)
 panel_type.bl_options = set()
 panel_type.bl_category = 'Item'
 bpy.utils.register_class(panel_type)
-for panel_id in ('SUB_PT_import_model','SUB_PT_export_model','SUB_PT_import_anim','SUB_PT_export_anim'):
+for panel_id in ('SUB_PT_import_model','SUB_PT_import_anim'):
     panel = bpy.types.Panel.bl_rna_get_subclass_py(panel_id)
     if panel:
         panel.bl_options = {'DEFAULT_CLOSED'}

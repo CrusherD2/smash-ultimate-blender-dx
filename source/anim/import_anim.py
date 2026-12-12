@@ -1183,21 +1183,31 @@ class SUB_PT_import_anim(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = 'Ultimate'
-    bl_label = 'Animation Importer'
-    bl_options = {'DEFAULT_CLOSED'}
+    bl_label = 'Animation I/O'
 
     @classmethod
     def poll(cls, context):
         if context.mode == "POSE" or context.mode == "OBJECT":
             return True
         return False
-    
+
     def draw(self, context):
         self.layout.use_property_decorate = False
         layout = self.layout
         layout.use_property_split = False
         obj: bpy.types.Object = context.active_object
         ssp = context.scene.sub_scene_properties
+
+        mode_row = layout.row(align=True)
+        mode_row.prop(ssp, "anim_io_mode", expand=True)
+        io_mode = getattr(ssp, "anim_io_mode", "IMPORT")
+        if io_mode == "EXPORT":
+            from .export_anim import draw_export_anim_ui
+            draw_export_anim_ui(layout, context)
+            return
+        if io_mode == "RAW":
+            draw_raw_animations_ui(layout, context)
+            return
 
         # Show load buttons or selection prompt
         can_import = obj is not None and obj.select_get() and obj.type in {'ARMATURE', 'CAMERA'}
@@ -1337,100 +1347,83 @@ class SUB_PT_data_overlays(Panel):
                 op.track_name = track.name
 
 
-class SUB_PT_raw_animations(Panel):
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = 'Ultimate'
-    bl_label = 'Raw Animations'
-    bl_options = {'DEFAULT_CLOSED'}
+def draw_raw_animations_ui(layout, context):
+    layout.use_property_split = False
+    ssp = context.scene.sub_scene_properties
+    obj = context.active_object
 
-    @classmethod
-    def poll(cls, context):
-        return context.mode in {"POSE", "OBJECT"}
+    help_box = layout.box()
+    help_box.label(text="What are Raw Animations?", icon='INFO')
+    col = help_box.column(align=True)
+    col.scale_y = 0.9
+    col.label(text="Sparse .rawanim files for animator round-trips.")
+    col.label(text="They keep pose/IK keys without baking every frame,")
+    col.label(text="unlike game .nuanmb exports.")
 
-    def draw(self, context):
-        self.layout.use_property_decorate = False
-        layout = self.layout
-        layout.use_property_split = False
-        ssp = context.scene.sub_scene_properties
-        obj = context.active_object
+    if obj is None or not obj.select_get() or obj.type != 'ARMATURE':
+        layout.label(text="Select an armature to import or export raw anims.")
+        return
 
-        help_box = layout.box()
-        help_box.label(text="What are Raw Animations?", icon='INFO')
-        col = help_box.column(align=True)
-        col.scale_y = 0.9
-        col.label(text="Sparse .rawanim files for animator round-trips.")
-        col.label(text="They keep pose/IK keys without baking every frame,")
-        col.label(text="unlike game .nuanmb exports.")
+    if (
+        not ssp.raw_animation_import_folder_path
+        and is_fighter_motion_body_path(ssp.animation_import_folder_path)
+    ):
+        schedule_raw_animation_list_refresh(context)
 
-        if obj is None or not obj.select_get() or obj.type != 'ARMATURE':
-            layout.label(text="Select an armature to import or export raw anims.")
-            return
+    import_box = layout.box()
+    import_box.label(text="Import", icon='IMPORT')
 
-        if (
-            not ssp.raw_animation_import_folder_path
-            and is_fighter_motion_body_path(ssp.animation_import_folder_path)
-        ):
-            schedule_raw_animation_list_refresh(context)
+    row = import_box.row()
+    row.operator(
+        SUB_OP_browse_raw_animation_folder.bl_idname,
+        icon='ZOOM_ALL',
+        text='Browse Raw Animation Folder',
+    )
+    row.operator(SUB_OP_refresh_raw_animation_list.bl_idname, icon='FILE_REFRESH', text='')
 
-        import_box = layout.box()
-        import_box.label(text="Import", icon='IMPORT')
+    row = import_box.row()
+    row.operator(
+        SUB_OP_import_raw_anim_file.bl_idname,
+        icon='IMPORT',
+        text='Import Raw Animation File',
+    )
 
+    display_raw_folder = get_raw_anim_import_directory(ssp)
+    if display_raw_folder:
+        row = import_box.row()
+        row.label(text=f"Folder: {display_raw_folder}")
+
+    if len(ssp.raw_animation_import_files) > 0:
+        row = import_box.row()
+        row.template_list(
+            "SUB_UL_raw_animation_import_list",
+            "",
+            ssp,
+            "raw_animation_import_files",
+            ssp,
+            "raw_animation_import_files_index",
+            rows=3,
+        )
         row = import_box.row()
         row.operator(
-            SUB_OP_browse_raw_animation_folder.bl_idname,
-            icon='ZOOM_ALL',
-            text='Browse Raw Animation Folder',
+            SUB_OP_import_selected_raw_anim.bl_idname,
+            text="Import Selected Raw Animation",
         )
-        row.operator(SUB_OP_refresh_raw_animation_list.bl_idname, icon='FILE_REFRESH', text='')
-
         row = import_box.row()
         row.operator(
-            SUB_OP_import_raw_anim_file.bl_idname,
-            icon='IMPORT',
-            text='Import Raw Animation File',
+            SUB_OP_import_all_raw_anims.bl_idname,
+            text="Import All Raw Animations",
         )
+    elif display_raw_folder:
+        row = import_box.row()
+        row.label(text="No .rawanim files found in this folder.", icon='INFO')
 
-        display_raw_folder = get_raw_anim_import_directory(ssp)
-        if display_raw_folder:
-            row = import_box.row()
-            row.label(text=f"Folder: {display_raw_folder}")
-
-        if len(ssp.raw_animation_import_files) > 0:
-            row = import_box.row()
-            row.template_list(
-                "SUB_UL_raw_animation_import_list",
-                "",
-                ssp,
-                "raw_animation_import_files",
-                ssp,
-                "raw_animation_import_files_index",
-                rows=3,
-            )
-            row = import_box.row()
-            row.operator(
-                SUB_OP_import_selected_raw_anim.bl_idname,
-                text="Import Selected Raw Animation",
-            )
-            row = import_box.row()
-            row.operator(
-                SUB_OP_import_all_raw_anims.bl_idname,
-                text="Import All Raw Animations",
-            )
-        elif display_raw_folder:
-            row = import_box.row()
-            row.label(text="No .rawanim files found in this folder.", icon='INFO')
-
-        export_box = layout.box()
-        export_box.label(text="Export", icon='EXPORT')
-        export_box.prop(ssp, "anim_include_raw_animation", text="Include Raw with .NUANMB Export")
-        row = export_box.row()
-        row.scale_y = 1.0
-        row.operator('sub.raw_anim_export', icon='EXPORT', text='Export Raw Animation')
-
-    def draw_header_preset(self, context):
-        from ..core.ui_help import draw_panel_help
-        draw_panel_help(self.layout, self)
+    export_box = layout.box()
+    export_box.label(text="Export", icon='EXPORT')
+    export_box.prop(ssp, "anim_include_raw_animation", text="Include Raw with .NUANMB Export")
+    row = export_box.row()
+    row.scale_y = 1.0
+    row.operator('sub.raw_anim_export', icon='EXPORT', text='Export Raw Animation')
 
 
 class SUB_OP_import_anim(Operator):

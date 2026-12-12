@@ -78,7 +78,7 @@ Use **Ultimate → Raw Animations** when you want to save and re-edit unbaked, s
 
 ### Model Folders and Export Settings
 
-- Set named **Default Model Import Folders** (shown in the Model Importer's `Folder:` dropdown), default vanilla `.nusktb`, and export folders in add-on preferences, or map individual source model directories to their export folders with **Add Model Folder** (follows symlinks and Windows junctions).
+- Set named **Default Model Import Folders** (shown in the Model I/O panel's `Folder:` dropdown), default vanilla `.nusktb`, and export folders in add-on preferences, or map individual source model directories to their export folders with **Add Model Folder** (follows symlinks and Windows junctions).
 - **Auto-import Default Eyelid** checks itself automatically when the selected costume's motion folder (or `c00` fallback) contains `a00defaulteyelid.nuanmb`.
 - Model export defaults to **Order Only** (keeps vanilla bone order with your Blender bone transforms), with **Order & Values** and **No Link** options available. See [Model workflow folders](docs/model-workflow-folders.md).
 
@@ -105,7 +105,7 @@ Runs 18 preflight checks before model or animation export (materials, texture di
 
 ### Smash Toolbar
 
-Switch any Blender editor area to **Smash Toolbar** to build a strip of your favorite buttons and lists. Right-click commands, settings, or Animation Importer / Idle Pose Library lists and pick **Add to Smash Toolbar**, then organize groups and icons from its gear menu.
+Switch any Blender editor area to **Smash Toolbar** to build a strip of your favorite buttons and lists. Right-click commands, settings, or the Animation I/O / Idle Pose Library lists and pick **Add to Smash Toolbar**, then organize groups and icons from its gear menu.
 
 ### Model Tools
 
@@ -162,9 +162,17 @@ Embeds Expy Kit in a six-step workflow (**Groundwork → Line Up → Map Bones �
 - Full Blender 5.x Action Slots / F-Curve support with automatic SAP action sync so visibility and material tracks stay attached to the active animation.
 - `ParamLabels.csv` lives outside the add-on folder (`%APPDATA%/Smash Ultimate Labels` on Windows) so updates never wipe custom hashes, with **Append New Hashes** for quick batch additions.
 
-### Panel Presets
+### Studio Hub
 
-Pick which panels show in the Ultimate tab and what order they appear in — comes with **All Panels**, **Animate**, and **Modeling**, plus custom presets saved to your Blender config and `.blend` files. Includes an optional [Simple Tabs startup patch](patches/simple-tabs-immediate-startup.patch).
+The Ultimate tab opens with five workflow tabs — **Model**, **Anim**, **Rig**, **Prep**, and **Stage** — and shows only the panels for the tab you pick:
+
+- **Model**: Model I/O (Import | Export), Materials & Renamer, Armature Collection Presets
+- **Anim**: Animation I/O (Import | Export | Raw), Poses, Mirror & Utilities, Loop & Transition Lab, Retargeting
+- **Rig**: Animation Rig & IK, Easy Facial Animation, Eye Look, Swing
+- **Prep**: Export Doctor, Model Tools, Smash Viewport & Utilities
+- **Stage**: Stage Tools
+
+Includes an optional [Simple Tabs startup patch](patches/simple-tabs-immediate-startup.patch).
 
 ### Helper Bones (`BL_*`)
 
@@ -189,7 +197,7 @@ Everything from the original [ssbucarlos/smash-ultimate-blender](https://github.
 3. Enable **Smash Ultimate Blender Deluxe**.
 4. Press `N` in the 3D Viewport and open the **Ultimate** tab.
    - *Don't see the tab?* Switch to **Object** or **Pose** mode (Edit Mesh hides most panels).
-   - *Missing a specific panel?* Check the active preset in **Panel Presets** at the bottom of the Ultimate tab.
+   - *Missing a specific panel?* Switch tabs in the **Studio Hub** bar at the top of the Ultimate tab.
 
 ## System Requirements
 

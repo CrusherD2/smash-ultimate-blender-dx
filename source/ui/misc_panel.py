@@ -15,11 +15,159 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from ..anim.anim_data import SUB_PG_sub_anim_data
 
+def _section(layout, idname, text, icon='NONE', default_closed=True):
+    """Flat native collapsible sub-section; returns its body, or None when closed."""
+    header, body = layout.panel(idname, default_closed=default_closed)
+    header.label(text=text, icon=icon)
+    return body
+
+
+def _bone_picker_row(layout, ssp, arm_obj, prop, text):
+    row = layout.row(align=True)
+    row.prop_search(ssp, prop, arm_obj.data, "bones", text=text)
+    row.operator("sub.bulk_ik_pick_bone", text="", icon='EYEDROPPER').target_property = prop
+
+
+class SUB_PT_rig_tools(Panel):
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = 'Ultimate'
+    bl_label = 'Animation Rig & IK'
+
+    @classmethod
+    def poll(cls, context):
+        modes = ['POSE', 'OBJECT', 'EDIT_ARMATURE']
+        return context.mode in modes or bool(context.scene.sub_shape_edit_object)
+
+    def draw(self, context):
+        self.layout.use_property_decorate = False
+        ssp: SUB_PG_sub_anim_data = context.scene.sub_scene_properties
+
+        layout = self.layout
+        layout.use_property_split = False
+
+        editor = context.scene.sub_component_editor
+        if editor.is_open:
+            # The component editor takes over the whole panel while it is open.
+            layout.operator("sub.custom_components", text="Custom Components", icon="TRIA_DOWN")
+            from ..rig.components.custom_components import draw_editor
+            draw_editor(layout.box(), context)
+            layout.operator("sub.custom_components", text="Back to Animation Rig & IK", icon="BACK")
+            return
+
+        row = layout.row(align=True)
+        row.scale_y = 1.15
+        row.prop(ssp, "rig_panel_mode", expand=True)
+        layout.separator(factor=0.5)
+
+        arm = find_anim_rig_armature(context)
+        if ssp.rig_panel_mode == 'IK':
+            self._draw_ik_tools(layout, context, ssp, arm)
+        else:
+            self._draw_anim_rig(layout, context, ssp, arm)
+
+    @staticmethod
+    def _draw_anim_rig(layout, context, ssp, arm):
+        row = layout.row(align=True)
+        row.scale_y = 1.3
+        row.operator("sub.create_animation_rig", text="Create Animation Rig", icon="OUTLINER_OB_ARMATURE")
+        row.operator("sub.remove_animation_rig", text="", icon="X")
+        layout.prop(ssp, "clean_keyframes_after_rig", text="Clean keyframes after creation")
+        layout.operator("sub.custom_components", text="Make Custom Components", icon="PREFERENCES")
+
+        from ..rig.anim_rig_extras import draw_anim_rig_extras
+        draw_anim_rig_extras(layout, context, arm)
+
+        from ..rig.finger_sliders import has_finger_sliders, finger_sliders_are_enabled
+        if arm is not None and has_finger_sliders(arm):
+            layout.label(text="Fingers", icon="HAND")
+            both = bool(arm.data.get("sub_finger_show_both", False))
+            sliders = finger_sliders_are_enabled(arm)
+            row = layout.row(align=True)
+            for label, enabled, show_both in (("Circles", False, False), ("Sliders", True, False), ("Both", True, True)):
+                active = both if show_both else (not both and sliders == enabled)
+                op = row.operator("sub.toggle_finger_sliders", text=label, depress=active)
+                op.set_enabled = True
+                op.enable_sliders = enabled
+                op.show_both = show_both
+
+        if arm is not None and armature_has_animation_rig(arm):
+            layout.separator()
+            layout.operator("sub.bake_and_remove_rig", text="Bake & Remove Rig", icon="ACTION")
+
+    @staticmethod
+    def _draw_ik_tools(layout, context, ssp, arm):
+        if context.mode == 'EDIT_ARMATURE':
+            layout.label(text="Switch to Object or Pose Mode for IK tools.", icon="INFO")
+            return
+
+        layout.label(text="Create IK Controls", icon="CON_KINEMATIC")
+        col = layout.column(align=True)
+        big = col.row(align=True)
+        big.scale_y = 1.3
+        big.operator("sub.create_ik_bones", text="Arms + Legs", icon="CON_KINEMATIC")
+        row = col.row(align=True)
+        row.operator("sub.create_arm_ik", text="Arms Only")
+        row.operator("sub.create_foot_ik", text="Legs Only")
+
+        if arm is not None and armature_has_ik(arm):
+            from ..rig.anim_rig_extras import _draw_ik_fk_switch_rows
+            layout.separator(factor=0.5)
+            _draw_ik_fk_switch_rows(layout.column(), arm)
+
+        layout.separator(factor=0.5)
+        layout.label(text="Bake & Influence", icon="ACTION")
+        row = layout.row(align=True)
+        row.operator("sub.apply_ik_animation", text="Bake & Remove IK")
+        row.operator("sub.toggle_ik_influence", text="Toggle Influence")
+        if hasattr(bpy.types, 'SUB_OP_advanced_ik_fk_control'):
+            layout.operator("sub.advanced_ik_fk_control", text="Advanced IK/FK Control")
+
+        layout.separator(factor=0.5)
+        body = _section(layout, "sub_rig_custom_ik", "Custom IK Bones", icon="BONE_DATA")
+        if body is not None:
+            from ..rig.ik import custom_ik
+            custom_ik.draw(body, context, arm, flat=True)
+
+        if arm is not None and hasattr(arm, 'sub_floor_contact'):
+            body = _section(layout, "sub_rig_floor_contact", "Live Floor Contact", icon="CON_FLOOR")
+            if body is not None:
+                from ..rig.ik import ik_floor_contact
+                ik_floor_contact.draw(body, context, arm, flat=True)
+
+        if arm is not None and arm.type == 'ARMATURE':
+            body = _section(layout, "sub_rig_pin", "Pin in Place", icon="PINNED")
+            if body is not None:
+                from ..rig.ik import ik_pin
+                ik_pin.draw(body, context, arm, flat=True)
+
+        body = _section(layout, "sub_rig_bulk_ik", "Bulk IK (All Animations)", icon="RENDER_ANIMATION")
+        if body is not None:
+            arm_obj = context.object
+            if arm_obj and arm_obj.type == 'ARMATURE':
+                col = body.column(align=True)
+                for side, suffix in (("Left Leg", "l"), ("Right Leg", "r")):
+                    col.label(text=side)
+                    _bone_picker_row(col, ssp, arm_obj, f"bulk_ik_leg_{suffix}", "Leg")
+                    _bone_picker_row(col, ssp, arm_obj, f"bulk_ik_knee_{suffix}", "Knee")
+                    _bone_picker_row(col, ssp, arm_obj, f"bulk_ik_foot_{suffix}", "Foot")
+                    col.separator()
+                col = body.column(align=True)
+                col.operator("sub.bulk_ik_match_all", text="Run Bulk IK on All Animations", icon='RENDER_ANIMATION')
+                col.operator("sub.bulk_ik_bake_all", text="Bulk Bake & Remove IK on All", icon='EXPORT')
+            else:
+                body.label(text="Select an armature to configure Bulk IK", icon='INFO')
+
+    def draw_header_preset(self, context):
+        from ..core.ui_help import draw_panel_help
+        draw_panel_help(self.layout, self)
+
+
 class SUB_PT_animation_tools(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = 'Ultimate'
-    bl_label = 'Animation Tools'
+    bl_label = 'Poses, Mirror & Utilities'
     bl_options = {'DEFAULT_CLOSED'}
 
     @classmethod
@@ -34,325 +182,170 @@ class SUB_PT_animation_tools(Panel):
         layout = self.layout
         layout.use_property_split = False
 
+        # Quick actions
         row = layout.row(align=True)
-        row.scale_y = 1.0
-        row.operator("sub.create_animation_rig", text="Create Animation Rig", icon="OUTLINER_OB_ARMATURE")
-        row.operator("sub.remove_animation_rig", text="", icon="X")
-        editor = context.scene.sub_component_editor
-        layout.operator("sub.custom_components", text="Custom Components" if editor.is_open else "Make Custom Components",
-                        icon="TRIA_DOWN" if editor.is_open else "TRIA_RIGHT")
-        if editor.is_open:
-            from ..rig.components.custom_components import draw_editor
-            draw_editor(layout.box(), context)
-            layout.operator("sub.custom_components", text="Back to Animation Tools", icon="BACK")
-            return
-        layout.prop(ssp, "clean_keyframes_after_rig", text="Clean keyframes after creation")
+        row.scale_y = 1.2
+        row.operator("sub.mirror_action", text="Mirror Anim", icon="MOD_MIRROR")
+        row.operator("sub.rotate_animation", text="Rotate Anim", icon="DRIVER_ROTATIONAL_DIFFERENCE")
 
-        arm = find_anim_rig_armature(context)
-        from ..rig.anim_rig_extras import draw_anim_rig_extras, _draw_ik_fk_switch_rows
-        draw_anim_rig_extras(layout, context, arm)
-
-        from ..rig.finger_sliders import has_finger_sliders, finger_sliders_are_enabled
-        if arm is not None and has_finger_sliders(arm):
-            row = layout.row(align=True)
-            row.label(text="Fingers")
-            both = bool(arm.data.get("sub_finger_show_both", False))
-            sliders = finger_sliders_are_enabled(arm)
-            row = layout.row(align=True)
-            for label, enabled, show_both in (("Circles", False, False), ("Sliders", True, False), ("Both", True, True)):
-                active = both if show_both else (not both and sliders == enabled)
-                op = row.operator("sub.toggle_finger_sliders", text=label, depress=active)
-                op.set_enabled = True
-                op.enable_sliders = enabled
-                op.show_both = show_both
-
-        if arm is not None and armature_has_animation_rig(arm):
-            layout.operator("sub.bake_and_remove_rig", text="Bake and Remove Rig", icon="ACTION")
-
-        layout.operator("sub.rotate_animation", icon="DRIVER_ROTATIONAL_DIFFERENCE")
-        layout.separator()
-
-        # Add IK Tools collapsible section (similar to Idle Pose Library)
-        box = layout.box()
-
-        # Collapsible header with toggle
-        header_row = box.row()
-        header_row.prop(ssp, "ik_tools_expanded",
-                       icon="TRIA_DOWN" if ssp.ik_tools_expanded else "TRIA_RIGHT",
-                       icon_only=True, emboss=False)
-        header_row.label(text="IK Tools")
-
-        # Only show content if expanded
-        if ssp.ik_tools_expanded:
-            if context.mode != 'EDIT_ARMATURE':
-                # IK Setup section (using OG operators)
-                col = box.column(align=True)
-                col.label(text="Create IK Controls", icon="BONE_DATA")
-                col.operator("sub.create_ik_bones", text="Create IK Bones (Arms + Legs)")
-                col.operator("sub.create_arm_ik", text="Create Arm IK Bones")
-                col.operator("sub.create_foot_ik", text="Create Foot IK Bones")
-                from ..rig.ik import custom_ik
-                custom_ik.draw(box, context, find_anim_rig_armature(context))
-                col.separator()
-
-                # Same IK/FK switches + Match as Animation Rig
-                arm_ik = find_anim_rig_armature(context)
-                if arm_ik is not None and armature_has_ik(arm_ik):
-                    box_ik = box.box()
-                    _draw_ik_fk_switch_rows(box_ik, arm_ik)
-                    col = box.column(align=True)
-                    col.separator()
-
-                # Animation Tools section
-                from ..rig.ik import ik_floor_contact
-                ik_floor_contact.draw(box, context, arm_ik)
-                from ..rig.ik import ik_pin
-                ik_pin.draw(box, context, arm_ik)
-
-                col.label(text="Bake IK", icon="ACTION")
-                col.operator("sub.apply_ik_animation", text="Bake & Remove IK/FK")
-                col.separator()
-
-                # Legacy influence toggle
-                col.label(text="Advanced Controls")
-                if hasattr(bpy.types, 'SUB_OP_advanced_ik_fk_control'):
-                    col.operator("sub.advanced_ik_fk_control", text="Advanced IK/FK Control")
-                col.operator("sub.toggle_ik_influence", text="Toggle IK Influence")
-
-                # Bulk IK sub-section
-                bulk_box = box.box()
-                bulk_header = bulk_box.row()
-                bulk_header.prop(ssp, "bulk_ik_expanded",
-                                 icon="TRIA_DOWN" if ssp.bulk_ik_expanded else "TRIA_RIGHT",
-                                 icon_only=True, emboss=False)
-                bulk_header.label(text="Bulk IK")
-
-                if ssp.bulk_ik_expanded:
-                    arm_obj = context.object
-                    if arm_obj and arm_obj.type == 'ARMATURE':
-                        bulk_col = bulk_box.column(align=True)
-                        bulk_col.label(text="Left Leg:")
-                        row = bulk_col.row(align=True)
-                        row.prop_search(ssp, "bulk_ik_leg_l", arm_obj.data, "bones", text="Leg")
-                        op = row.operator("sub.bulk_ik_pick_bone", text="", icon='EYEDROPPER')
-                        op.target_property = "bulk_ik_leg_l"
-                        row = bulk_col.row(align=True)
-                        row.prop_search(ssp, "bulk_ik_knee_l", arm_obj.data, "bones", text="Knee")
-                        op = row.operator("sub.bulk_ik_pick_bone", text="", icon='EYEDROPPER')
-                        op.target_property = "bulk_ik_knee_l"
-                        row = bulk_col.row(align=True)
-                        row.prop_search(ssp, "bulk_ik_foot_l", arm_obj.data, "bones", text="Foot")
-                        op = row.operator("sub.bulk_ik_pick_bone", text="", icon='EYEDROPPER')
-                        op.target_property = "bulk_ik_foot_l"
-
-                        bulk_col.separator()
-                        bulk_col.label(text="Right Leg:")
-                        row = bulk_col.row(align=True)
-                        row.prop_search(ssp, "bulk_ik_leg_r", arm_obj.data, "bones", text="Leg")
-                        op = row.operator("sub.bulk_ik_pick_bone", text="", icon='EYEDROPPER')
-                        op.target_property = "bulk_ik_leg_r"
-                        row = bulk_col.row(align=True)
-                        row.prop_search(ssp, "bulk_ik_knee_r", arm_obj.data, "bones", text="Knee")
-                        op = row.operator("sub.bulk_ik_pick_bone", text="", icon='EYEDROPPER')
-                        op.target_property = "bulk_ik_knee_r"
-                        row = bulk_col.row(align=True)
-                        row.prop_search(ssp, "bulk_ik_foot_r", arm_obj.data, "bones", text="Foot")
-                        op = row.operator("sub.bulk_ik_pick_bone", text="", icon='EYEDROPPER')
-                        op.target_property = "bulk_ik_foot_r"
-
-                        bulk_col.separator()
-                        bulk_col.operator("sub.bulk_ik_match_all", text="Run Bulk IK on All Animations", icon='RENDER_ANIMATION')
-                        bulk_col.operator("sub.bulk_ik_bake_all", text="Bulk Bake & Remove IK on All Animations", icon='EXPORT')
-                    else:
-                        bulk_box.label(text="Select an armature to configure Bulk IK", icon='INFO')
-
-
-        # Add idle pose library (moved to top)
-        box = layout.box()
-
-        # Collapsible header with toggle
-        header_row = box.row()
-        header_row.prop(ssp, "idle_pose_library_expanded",
-                       icon="TRIA_DOWN" if ssp.idle_pose_library_expanded else "TRIA_RIGHT",
-                       icon_only=True, emboss=False)
-        header_row.label(text="Idle Pose Library")
-
-        # Only show content if expanded
-        if ssp.idle_pose_library_expanded:
-            from ..anim.tools.idle_pose_library import SUB_MT_idle_pose_folders, effective_idle_pose_folder
-            idle_folder = effective_idle_pose_folder(ssp)
-            if idle_folder or len(ssp.animation_import_folders) > 0:
-                folder_row = box.row()
-                folder_row.menu(
-                    SUB_MT_idle_pose_folders.bl_idname,
-                    text=f"Folder: {idle_folder}" if idle_folder else "Folder: (Select)",
-                )
-            else:
-                box.label(text='No active animation folder', icon='FILE_FOLDER')
-            # Checkboxes
-            row = box.row(align=True)
-            row.prop(ssp, "idle_pose_include_trans", text="Include Trans Bone")
-
-            row = box.row(align=True)
-            row.prop(ssp, "idle_pose_mirrored", text="Mirrored")
-            row.prop(ssp, "idle_pose_180_rotate", text="180 Rotate")
-
-            # Store custom pose button (moved above dropdown)
-            row = box.row(align=True)
-            row.operator("sub.store_idle_pose", text="Store Custom Pose")
-
-            # Dropdown for pose selection using template_list
-            row = box.row()
-            row.template_list("UI_UL_list", "idle_pose_list", ssp, "idle_pose_list", ssp, "idle_pose_list_index")
-
-            # Apply button for selected pose
-            row = box.row(align=True)
-            if ssp.idle_pose_list and ssp.idle_pose_list_index < len(ssp.idle_pose_list):
-                row.operator("sub.apply_idle_pose_from_list", text="Apply Selected Pose")
-            else:
-                row.enabled = False
-                row.operator("sub.apply_idle_pose_from_list", text="Apply Selected Pose (None Selected)")
-
-        layout.separator()
-
-        # User Poses section (below Idle Pose Library)
-        box = layout.box()
-
-        header_row = box.row()
-        header_row.prop(ssp, "user_poses_expanded",
-                        icon="TRIA_DOWN" if ssp.user_poses_expanded else "TRIA_RIGHT",
-                        icon_only=True, emboss=False)
-        header_row.label(text="User Poses")
-
-        if ssp.user_poses_expanded:
-            # Controls above list
-            controls = box.row(align=True)
-            controls.operator("sub.user_pose_add", text="Save Pose", icon='ADD')
-            controls.operator("sub.user_pose_remove", text="Remove Pose", icon='REMOVE')
-
-            # List
-            row = box.row()
-            row.template_list("UI_UL_list", "user_pose_list", ssp, "user_pose_list", ssp, "user_pose_list_index")
-
-            # Options and Apply below list
-            box.prop(ssp, "user_pose_apply_only_selected", text="Apply to only selected bones")
-
-            apply_row = box.row(align=True)
-            if ssp.user_pose_list and ssp.user_pose_list_index < len(ssp.user_pose_list):
-                apply_row.operator("sub.user_pose_apply_selected", text="Apply to Current Frame")
-            else:
-                apply_row.enabled = False
-                apply_row.operator("sub.user_pose_apply_selected", text="Apply to Current Frame (None Selected)")
-
-        # Mirror Animation section
-        layout.separator()
-        box = layout.box()
-
-        # Collapsible header with toggle
-        ssp = context.scene.sub_scene_properties
-        header_row = box.row()
-        header_row.prop(ssp, "mirror_animation_expanded",
-                       icon="TRIA_DOWN" if ssp.mirror_animation_expanded else "TRIA_RIGHT",
-                       icon_only=True, emboss=False)
-        header_row.label(text="Mirror Animation")
-
-        # Only show content if expanded
-        if ssp.mirror_animation_expanded:
-            col = box.column(align=True)
-
-            # Add some spacing
-            col.separator()
-
-            # Mirror space option
-            col.prop(ssp, "mirror_space", text="Space")
-            col.prop(ssp, "mirror_smash_y_anim_flip", text="Smash Y Anim Flip")
-            col.prop(ssp, "mirror_include_fingers", text="Include Fingers")
-
-            col.separator()
-            col.operator("sub.find_custom_mirror_bones", text="Find Custom Bones")
-            if ssp.mirror_custom_bones:
-                included = sum(1 for item in ssp.mirror_custom_bones if item.include)
-                col.label(text=f"Custom bones: {included}/{len(ssp.mirror_custom_bones)} set to mirror")
-                col.template_list(
-                    "SUB_UL_mirror_custom_bones",
-                    "",
-                    ssp,
-                    "mirror_custom_bones",
-                    ssp,
-                    "mirror_custom_bones_index",
-                    rows=6,
-                )
-                row = col.row(align=True)
-                op_all = row.operator("sub.mirror_custom_bones_set_all", text="Check All")
-                op_all.include = True
-                op_none = row.operator("sub.mirror_custom_bones_set_all", text="Uncheck All")
-                op_none.include = False
-            else:
-                col.label(text="Scan the armature to list extra bones")
-
-            # Add spacing between dropdown and button
-            col.separator()
-
-            # Mirror Animation button
-            col.operator("sub.mirror_action", text="Mirror Animation")
-            col.operator("sub.mirror_all_actions", text="Mirror All Loaded Animations", icon='RENDER_ANIMATION')
-
-            # Add bottom spacing
-            col.separator()
+        layout.separator(factor=0.5)
+        layout.label(text="Poses", icon="POSE_HLT")
+        layout.row(align=True).prop(ssp, "pose_panel_mode", expand=True)
+        if ssp.pose_panel_mode == 'USER':
+            self._draw_user_poses(layout.column(), ssp)
         else:
-            # Show simple button when collapsed
-            row = box.row(align=True)
-            row.operator("sub.mirror_action", text="Mirror Animation")
+            self._draw_idle_library(layout.column(), ssp)
+
+        layout.separator(factor=0.5)
+        body = _section(layout, "sub_anim_mirror_options", "Mirror Options", icon="MOD_MIRROR")
+        if body is not None:
+            self._draw_mirror_options(body, ssp)
 
         # Animation Layers (only when that addon is enabled and the integration is on)
         from ..anim.layers import anim_layers_compat
         if anim_layers_compat.integration_enabled():
-            from ..anim.layers import data_layers
-            layout.separator()
-            data_layers.draw_layers_section(
-                layout,
-                context,
-                context.object,
-                show_tools=True,
-                expanded_prop="anim_layers_panel_expanded",
+            body = _section(layout, "sub_anim_layers", "Animation Layers", icon="NLA")
+            if body is not None:
+                from ..anim.layers import data_layers
+                data_layers.draw_layers_section(
+                    body,
+                    context,
+                    context.object,
+                    show_tools=True,
+                    expanded_prop="anim_layers_panel_expanded",
+                    flat=True,
+                )
+
+        body = _section(layout, "sub_anim_utilities", "Animation Utilities", icon="TOOL_SETTINGS")
+        if body is not None:
+            self._draw_utilities(body, context)
+
+        body = _section(layout, "sub_anim_objects", "Animation Objects", icon="OBJECT_DATA")
+        if body is not None:
+            self._draw_anim_objects(body, context, ssp)
+
+    @staticmethod
+    def _draw_idle_library(layout, ssp):
+        from ..anim.tools.idle_pose_library import SUB_MT_idle_pose_folders, effective_idle_pose_folder
+        idle_folder = effective_idle_pose_folder(ssp)
+        if idle_folder or len(ssp.animation_import_folders) > 0:
+            layout.menu(
+                SUB_MT_idle_pose_folders.bl_idname,
+                text=f"Folder: {idle_folder}" if idle_folder else "Folder: (Select)",
+                icon="FILE_FOLDER",
             )
+        else:
+            layout.label(text='No active animation folder', icon='FILE_FOLDER')
+        row = layout.row(align=True)
+        row.prop(ssp, "idle_pose_include_trans", text="Trans Bone", toggle=True)
+        row.prop(ssp, "idle_pose_mirrored", text="Mirrored", toggle=True)
+        row.prop(ssp, "idle_pose_180_rotate", text="180°", toggle=True)
+        layout.template_list("UI_UL_list", "idle_pose_list", ssp, "idle_pose_list", ssp, "idle_pose_list_index", rows=3)
+        row = layout.row(align=True)
+        row.operator("sub.store_idle_pose", text="Store Custom", icon="ADD")
+        apply = row.row(align=True)
+        apply.enabled = bool(ssp.idle_pose_list) and ssp.idle_pose_list_index < len(ssp.idle_pose_list)
+        apply.operator("sub.apply_idle_pose_from_list", text="Apply Selected Pose", icon="CHECKMARK")
 
-        # Misc Anim Stuff
-        layout.separator()
-        misc_box = layout.box()
-        misc_header = misc_box.row()
-        misc_header.prop(
-            ssp,
-            "misc_anim_stuff_expanded",
-            icon="TRIA_DOWN" if ssp.misc_anim_stuff_expanded else "TRIA_RIGHT",
-            icon_only=True,
-            emboss=False,
-        )
-        misc_header.label(text="Animation Utilities")
-        if ssp.misc_anim_stuff_expanded:
-            col = misc_box.column(align=True)
-            col.operator("sub.transfer_hip_animation", text="Transfer Hip Animation to Trans")
-            col.operator("sub.reset_bone_locations", text="Reset Bone Locations")
-            col.operator("sub.ground_character", text="Ground Character")
+    @staticmethod
+    def _draw_user_poses(layout, ssp):
+        row = layout.row()
+        row.template_list("UI_UL_list", "user_pose_list", ssp, "user_pose_list", ssp, "user_pose_list_index", rows=3)
+        side = row.column(align=True)
+        side.operator("sub.user_pose_add", text="", icon='ADD')
+        side.operator("sub.user_pose_remove", text="", icon='REMOVE')
+        layout.prop(ssp, "user_pose_apply_only_selected", text="Apply to only selected bones")
+        apply = layout.row(align=True)
+        apply.enabled = bool(ssp.user_pose_list) and ssp.user_pose_list_index < len(ssp.user_pose_list)
+        apply.operator("sub.user_pose_apply_selected", text="Apply to Current Frame", icon="CHECKMARK")
 
-            row = col.row(align=True)
-            if context.mode == 'POSE' and context.selected_pose_bones:
-                row.operator("sub.invert_rotation_values", text="Invert Positive and Negative")
-            else:
-                row.enabled = False
-                if context.mode != 'POSE':
-                    row.operator(
-                        "sub.invert_rotation_values",
-                        text="Invert Positive and Negative (Pose Mode Only)",
-                    )
-                else:
-                    row.operator(
-                        "sub.invert_rotation_values",
-                        text="Invert Positive and Negative (Select Bones)",
-                    )
+    @staticmethod
+    def _draw_mirror_options(layout, ssp):
+        col = layout.column(align=True)
+        col.prop(ssp, "mirror_space", text="Space")
+        col.prop(ssp, "mirror_smash_y_anim_flip", text="Smash Y Anim Flip")
+        col.prop(ssp, "mirror_include_fingers", text="Include Fingers")
 
-            col.operator("sub.remove_swing_bone_animation", text="Remove Animation from Swing Bones")
-            col.operator("sub.gif_or_photo", text="GIF or Photo", icon="RENDER_ANIMATION")
+        layout.operator("sub.find_custom_mirror_bones", text="Find Custom Bones", icon="VIEWZOOM")
+        if ssp.mirror_custom_bones:
+            included = sum(1 for item in ssp.mirror_custom_bones if item.include)
+            layout.label(text=f"Custom bones: {included}/{len(ssp.mirror_custom_bones)} set to mirror")
+            layout.template_list(
+                "SUB_UL_mirror_custom_bones",
+                "",
+                ssp,
+                "mirror_custom_bones",
+                ssp,
+                "mirror_custom_bones_index",
+                rows=6,
+            )
+            row = layout.row(align=True)
+            row.operator("sub.mirror_custom_bones_set_all", text="Check All").include = True
+            row.operator("sub.mirror_custom_bones_set_all", text="Uncheck All").include = False
+        else:
+            layout.label(text="Scan the armature to list extra bones")
+        layout.operator("sub.mirror_all_actions", text="Mirror All Loaded Animations", icon='RENDER_ANIMATION')
+
+    @staticmethod
+    def _draw_utilities(layout, context):
+        col = layout.column(align=True)
+        col.operator("sub.transfer_hip_animation", text="Transfer Hip Animation to Trans")
+        col.operator("sub.reset_bone_locations", text="Reset Bone Locations")
+        col.operator("sub.ground_character", text="Ground Character")
+
+        row = col.row(align=True)
+        if context.mode == 'POSE' and context.selected_pose_bones:
+            row.operator("sub.invert_rotation_values", text="Invert Positive and Negative")
+        else:
+            row.enabled = False
+            hint = "Pose Mode Only" if context.mode != 'POSE' else "Select Bones"
+            row.operator("sub.invert_rotation_values", text=f"Invert Positive and Negative ({hint})")
+
+        col.operator("sub.remove_swing_bone_animation", text="Remove Animation from Swing Bones")
+        col.operator("sub.gif_or_photo", text="GIF or Photo", icon="RENDER_ANIMATION")
+
+    @staticmethod
+    def _draw_anim_objects(layout, context, ssp):
+        from ..core.addon_preferences import get_addon_preferences
+        from ..anim import anim_preview_objects
+
+        layout.prop(ssp, "auto_load_anim_objects", text="Load related object to animation")
+        prefs = get_addon_preferences(context)
+        if prefs is not None:
+            layout.prop(prefs, "game_dump_folder", text="Game Dump")
+        row = layout.row(align=True)
+        row.prop(ssp, "anim_preview_load_items", toggle=True)
+        row.prop(ssp, "anim_preview_load_throws", toggle=True)
+        if ssp.anim_preview_load_items:
+            layout.prop(ssp, "anim_preview_swing_item", text="Swing")
+            layout.prop(ssp, "anim_preview_shoot_item", text="Shoot")
+        if ssp.anim_preview_load_throws:
+            layout.prop(ssp, "anim_preview_victim_fighter", text="Victim")
+            anim_row = layout.row(align=True)
+            override_raw = getattr(ssp, "anim_preview_victim_anim", "") or ""
+            override_label = os.path.basename(override_raw) if override_raw else "Auto (Match Animation)"
+            anim_row.operator("sub.pick_victim_anim", text=f"Victim Anim: {override_label}", icon="ANIM")
+            if override_raw:
+                anim_row.operator("sub.clear_victim_anim", text="", icon="X")
+            layout.operator(
+                "sub.load_victim_on_current_anim",
+                text="Load Victim on Current Animation",
+                icon="ARMATURE_DATA",
+            )
+            active_obj = getattr(context, "active_object", None)
+            if active_obj is not None and active_obj.type == "ARMATURE" and not anim_preview_objects.is_preview_object(active_obj):
+                from ..anim import throw_preview
+                throw_preview.draw(layout, active_obj)
+        btn_row = layout.row(align=True)
+        btn_row.operator("sub.refresh_anim_preview_objects", text="Refresh", icon="FILE_REFRESH")
+        btn_row.operator("sub.clear_anim_preview_objects", text="Clear", icon="TRASH")
+        note = anim_preview_objects.get_status_note()
+        if not note and ssp.auto_load_anim_objects and (
+            prefs is None or not anim_preview_objects.resolve_dump_roots(prefs.game_dump_folder)
+        ):
+            note = "Select your Smash Ultimate Game Dump folder."
+        if note:
+            layout.label(text=note, icon="INFO")
 
     def draw_header_preset(self, context):
         from ..core.ui_help import draw_panel_help
@@ -508,11 +501,155 @@ class SUB_PT_model_tools(Panel):
         from ..core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
 
+class SUB_PT_eye_look(Panel):
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = 'Ultimate'
+    bl_label = 'Eye Look'
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode in {'POSE', 'OBJECT', 'EDIT_ARMATURE'}
+
+    _STEPS = (('SETUP', 'Set Up', 'ready'), ('BONES', 'Add Bones', 'bones'),
+              ('AIM', 'Aim', 'aimed'), ('BAKE', 'Bake', 'baked'))
+
+    def draw(self, context):
+        self.layout.use_property_decorate = False
+        layout = self.layout
+        layout.use_property_split = False
+        ssp = context.scene.sub_scene_properties
+
+        from ..rig.facial.eye_rig import eye_look_status
+        arma = context.object if (context.object and context.object.type == 'ARMATURE') else None
+        status = eye_look_status(arma)
+
+        # Step rail: the workflow order, with a check on every finished step.
+        rail = layout.row(align=True)
+        rail.scale_y = 1.3
+        for number, (step, label, key) in enumerate(self._STEPS, start=1):
+            done = status[key]
+            rail.prop_enum(ssp, "eye_look_step", step,
+                           text=label if done else f"{number}  {label}",
+                           icon='CHECKMARK' if done else 'NONE')
+
+        if arma is None:
+            layout.label(text="Select an armature.", icon='INFO')
+            return
+
+        col = layout.column()
+        step = ssp.eye_look_step
+        if step == 'SETUP':
+            self._draw_setup(col, status)
+        elif step == 'BONES':
+            self._draw_bones(col, status)
+        elif step == 'AIM':
+            self._draw_aim(col, ssp, status)
+        else:
+            self._draw_bake(col, status)
+
+        if status['baked'] and not status['bones']:
+            layout.separator(factor=0.5)
+            layout.label(text="Eye look is baked and will export.", icon='CHECKMARK')
+        elif status['bones']:
+            layout.separator(factor=0.5)
+            row = layout.row()
+            row.alert = True
+            row.label(text="Not baked yet. Bake before exporting.", icon='ERROR')
+
+    @staticmethod
+    def _hint(layout, *lines, alert=False):
+        col = layout.column(align=True)
+        col.alert = alert
+        for index, line in enumerate(lines):
+            col.label(text=line, icon=('ERROR' if alert else 'INFO') if index == 0 else 'BLANK1')
+
+    @staticmethod
+    def _state(layout, title, icon, done, done_text, todo_text):
+        row = layout.row()
+        row.label(text=title, icon=icon)
+        sub = row.row()
+        sub.alignment = 'RIGHT'
+        sub.label(text=done_text if done else todo_text, icon='CHECKMARK' if done else 'NONE')
+
+    def _draw_setup(self, layout, status):
+        self._state(layout, "Eye material", 'DRIVER', status['ready'], "Ready", "Not set up")
+        self._hint(layout, "Adds CustomVector31 to EyeL and EyeR", "so the eyes have something to aim.")
+        row = layout.row()
+        row.scale_y = 1.4
+        row.operator("sub.setup_eye_cv31", text="Set Up Again" if status['ready'] else "Set Up Eye Look",
+                     icon='DRIVER')
+        row = layout.row()
+        row.enabled = status['ready']
+        row.operator("sub.eye_material_custom_vector_31_modal", text="Aim Eyes with Mouse", icon='MOUSE_MOVE')
+
+    def _draw_bones(self, layout, status):
+        self._state(layout, "Control bones", 'BONE_DATA', status['bones'], "Added", "None yet")
+        if not status['ready']:
+            self._hint(layout, "Set up the eye material first,", "or aiming will do nothing.", alert=True)
+        row = layout.row()
+        row.scale_y = 1.4
+        row.enabled = status['ready']
+        row.operator("sub.add_eye_look_control", text="Add Control Bones", icon='BONE_DATA')
+        layout.operator("sub.match_eye_look_from_material", text="Match Bones to Material", icon='KEYINGSET')
+        self._hint(layout, "Move BL_EyeLook to aim both eyes,", "or BL_EyeLookL / R to offset one.")
+
+    def _draw_aim(self, layout, ssp, status):
+        if not status['bones']:
+            self._hint(layout, "Add the control bones first.", alert=True)
+        layout.prop(ssp, "eye_look_live_preview", text="Live Preview in Viewport")
+        layout.row(align=True).prop(ssp, "eye_look_mode", expand=True)
+        row = layout.row(align=True)
+        if ssp.eye_look_mode == 'LOOK_AT':
+            row.prop(ssp, "eye_look_gain", text="Gain X")
+            row.prop(ssp, "eye_look_gain_y", text="Gain Y")
+        else:
+            row.prop(ssp, "eye_look_sensitivity", text="Sens X")
+            row.prop(ssp, "eye_look_sensitivity_y", text="Sens Y")
+        layout.prop(ssp, "eye_look_clamp")
+        row = layout.row(align=True)
+        row.prop(ssp, "eye_look_invert_x", toggle=True)
+        row.prop(ssp, "eye_look_invert_y", toggle=True)
+
+        body = _section(layout, "sub_eye_look_pupil", "Pupil Size", icon='HIDE_OFF')
+        if body is not None:
+            body.prop(ssp, "eye_look_pupil_from_scale", text="Size From Bone Scale")
+            if ssp.eye_look_pupil_from_scale:
+                sub = body.column()
+                sub.separator(factor=0.25)
+                sub.prop(ssp, "eye_look_scale_about_pupil")
+                if ssp.eye_look_scale_about_pupil:
+                    sub.prop(ssp, "eye_pupil_centre_auto")
+                    if not ssp.eye_pupil_centre_auto:
+                        sub.prop(ssp, "eye_pupil_centre", text="Centre UV")
+                    sub.operator("sub.measure_pupil_centre", icon="EYEDROPPER")
+                self._hint(sub, "Scale the control bone (S):", "a smaller bone makes a smaller pupil.")
+
+        layout.separator(factor=0.5)
+        layout.prop_enum(ssp, "eye_look_step", 'BAKE', text="Done Aiming", icon='FORWARD')
+
+    def _draw_bake(self, layout, status):
+        self._state(layout, "Bake for export", 'KEYFRAME', status['baked'], "Baked", "Not baked")
+        self._hint(layout, "Export reads keyframes, not drivers.",
+                   "Baking keys CustomVector31 and", "removes the control bones.")
+        row = layout.row()
+        row.scale_y = 1.4
+        row.enabled = status['bones']
+        row.operator("sub.bake_eye_look", text="Bake Again" if status['baked'] else "Bake Eye Look", icon='KEYFRAME')
+        if not status['bones']:
+            self._hint(layout, "Add control bones to bake a new look.")
+
+    def draw_header_preset(self, context):
+        from ..core.ui_help import draw_panel_help
+        draw_panel_help(self.layout, self)
+
+
 class SUB_PT_misc_utilities(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = 'Ultimate'
-    bl_label = 'Misc.'
+    bl_label = 'Smash Viewport & Utilities'
     bl_options = {'DEFAULT_CLOSED'}
 
     @classmethod
@@ -546,151 +683,6 @@ class SUB_PT_misc_utilities(Panel):
             draw_smash_viewport_ui(viewport_box, context)
             from . import performance_probe
             performance_probe.draw(viewport_box)
-
-        layout.separator()
-        anim_obj_box = layout.box()
-        header = anim_obj_box.row()
-        header.prop(
-            ssp,
-            "anim_preview_objects_expanded",
-            icon="TRIA_DOWN" if ssp.anim_preview_objects_expanded else "TRIA_RIGHT",
-            icon_only=True,
-            emboss=False,
-        )
-        header.label(text="Animation Objects", icon="OBJECT_DATA")
-        if ssp.anim_preview_objects_expanded:
-            from ..core.addon_preferences import get_addon_preferences
-            from ..anim import anim_preview_objects
-
-            anim_obj_box.prop(ssp, "auto_load_anim_objects", text="Load related object to animation")
-            prefs = get_addon_preferences(context)
-            if prefs is not None:
-                anim_obj_box.prop(prefs, "game_dump_folder", text="Game Dump")
-            row = anim_obj_box.row(align=True)
-            row.prop(ssp, "anim_preview_load_items", toggle=True)
-            row.prop(ssp, "anim_preview_load_throws", toggle=True)
-            if ssp.anim_preview_load_items:
-                anim_obj_box.prop(ssp, "anim_preview_swing_item", text="Swing")
-                anim_obj_box.prop(ssp, "anim_preview_shoot_item", text="Shoot")
-            if ssp.anim_preview_load_throws:
-                anim_obj_box.prop(ssp, "anim_preview_victim_fighter", text="Victim")
-                anim_row = anim_obj_box.row(align=True)
-                override_raw = getattr(ssp, "anim_preview_victim_anim", "") or ""
-                override_label = os.path.basename(override_raw) if override_raw else "Auto (Match Animation)"
-                anim_row.operator(
-                    "sub.pick_victim_anim",
-                    text=f"Victim Anim: {override_label}",
-                    icon="ANIM",
-                )
-                if override_raw:
-                    anim_row.operator("sub.clear_victim_anim", text="", icon="X")
-                anim_obj_box.operator(
-                    "sub.load_victim_on_current_anim",
-                    text="Load Victim on Current Animation",
-                    icon="ARMATURE_DATA",
-                )
-                active_obj = getattr(context, "active_object", None)
-                if active_obj is not None and active_obj.type == "ARMATURE" and not anim_preview_objects.is_preview_object(active_obj):
-                    from ..anim import throw_preview
-                    throw_preview.draw(anim_obj_box, active_obj)
-            btn_row = anim_obj_box.row(align=True)
-            btn_row.operator("sub.refresh_anim_preview_objects", text="Refresh", icon="FILE_REFRESH")
-            btn_row.operator("sub.clear_anim_preview_objects", text="Clear", icon="TRASH")
-            note = anim_preview_objects.get_status_note()
-            if not note and ssp.auto_load_anim_objects and (
-                prefs is None or not anim_preview_objects.resolve_dump_roots(prefs.game_dump_folder)
-            ):
-                note = "Select your Smash Ultimate Game Dump folder."
-            if note:
-                info_box = anim_obj_box.box()
-                info_box.label(text=note, icon="INFO")
-
-        layout.separator()
-        eye_box = layout.box()
-        header = eye_box.row()
-        header.prop(ssp, "eye_look_expanded", icon="TRIA_DOWN" if ssp.eye_look_expanded else "TRIA_RIGHT", icon_only=True, emboss=False)
-        header.label(text="Eye Look", icon="HIDE_OFF")
-        if ssp.eye_look_expanded:
-            eye_box.operator("sub.setup_eye_cv31", icon="DRIVER")
-            eye_box.operator("sub.eye_material_custom_vector_31_modal", icon="MOUSE_MOVE")
-
-            arma = context.object if (context.object and context.object.type == 'ARMATURE') else None
-            if arma is not None:
-                sap = arma.data.sub_anim_properties
-                ready = any(
-                    (t := sap.mat_tracks.get(n)) is not None
-                    and t.properties.get('CustomVector31') is not None
-                    for n in ('EyeL', 'EyeR')
-                )
-                if not ready:
-                    warn = eye_box.box()
-                    warn.alert = True
-                    warn.label(text="No EyeL/EyeR CustomVector31 yet -", icon="ERROR")
-                    warn.label(text="aiming will do nothing. Run Set Up first.")
-
-            eye_box.separator()
-            eye_box.label(text="Look Control Rig", icon="BONE_DATA")
-            eye_box.operator("sub.add_eye_look_control", icon="BONE_DATA")
-            eye_box.operator("sub.match_eye_look_from_material", icon="KEYINGSET")
-            eye_box.operator("sub.bake_eye_look", icon="KEYFRAME")
-            eye_box.prop(ssp, "eye_look_live_preview")
-            eye_box.prop(ssp, "eye_look_mode")
-            rowlc = eye_box.row(align=True)
-            if ssp.eye_look_mode == 'LOOK_AT':
-                rowlc.prop(ssp, "eye_look_gain", text="Gain X")
-                rowlc.prop(ssp, "eye_look_gain_y", text="Gain Y")
-            else:
-                rowlc.prop(ssp, "eye_look_sensitivity", text="Sens X")
-                rowlc.prop(ssp, "eye_look_sensitivity_y", text="Sens Y")
-            eye_box.prop(ssp, "eye_look_clamp")
-            rowinv = eye_box.row(align=True)
-            rowinv.prop(ssp, "eye_look_invert_x", toggle=True)
-            rowinv.prop(ssp, "eye_look_invert_y", toggle=True)
-            eye_box.prop(ssp, "eye_look_pupil_from_scale")
-            if ssp.eye_look_pupil_from_scale:
-                eye_box.prop(ssp, "eye_look_scale_about_pupil")
-                if ssp.eye_look_scale_about_pupil:
-                    eye_box.prop(ssp, "eye_pupil_centre_auto")
-                    if not ssp.eye_pupil_centre_auto:
-                        eye_box.prop(ssp, "eye_pupil_centre", text="Centre UV")
-                    eye_box.operator("sub.measure_pupil_centre", icon="EYEDROPPER")
-                pupil_box = eye_box.box()
-                pupil_box.label(text="Scale the control bone (S) to resize", icon="INFO")
-                pupil_box.label(text="the pupil. Smaller bone = smaller pupil.")
-            hint = eye_box.box()
-            hint.label(text="Move BL_EyeLook for both eyes, or", icon="INFO")
-            hint.label(text="BL_EyeLookL/R to offset each eye.")
-            hint.label(text="Bake Eyes so the look exports")
-            hint.label(text="and the control bones are removed.")
-            hint.label(text="Live preview alone won't export -")
-            hint.label(text="export reads keyframes, not drivers.")
-            hint.label(text="Turn on Live Preview for Solid Texture")
-            hint.label(text="and Material look, including imported")
-            hint.label(text="EyeL/EyeR material anims. Turn it off when done.")
-
-        layout.separator()
-        box = layout.box()
-        box.label(text="Armature Materials", icon="MATERIAL")
-        armature = find_material_armature(context)
-        if armature is None:
-            row = box.row()
-            row.enabled = False
-            row.operator("sub.convert_armature_smash_materials", text="Convert All to Principled BSDF", icon="MATERIAL")
-            box.label(text="Select an armature.")
-        elif armature_has_converted_smash_materials(armature):
-            box.operator(
-                "sub.revert_armature_smash_materials",
-                text="Revert to Smash Material",
-                icon="LOOP_BACK",
-            )
-        else:
-            row = box.row()
-            row.enabled = armature_has_unconverted_smash_materials(armature)
-            row.operator(
-                "sub.convert_armature_smash_materials",
-                text="Convert All to Principled BSDF",
-                icon="MATERIAL",
-            )
 
     def draw_header_preset(self, context):
         from ..core.ui_help import draw_panel_help
@@ -982,7 +974,9 @@ class SUB_OT_append_param_labels(Operator):
 
 
 def register():
+    bpy.utils.register_class(SUB_PT_rig_tools)
     bpy.utils.register_class(SUB_PT_animation_tools)
+    bpy.utils.register_class(SUB_PT_eye_look)
     bpy.utils.register_class(SUB_PT_model_tools)
     bpy.utils.register_class(SUB_PT_misc_utilities)
     bpy.utils.register_class(SUB_OP_mirror_vertex_groups)
@@ -1002,6 +996,8 @@ def unregister():
     bpy.utils.unregister_class(SUB_OP_mirror_vertex_groups)
     bpy.utils.unregister_class(SUB_PT_misc_utilities)
     bpy.utils.unregister_class(SUB_PT_model_tools)
+    bpy.utils.unregister_class(SUB_PT_eye_look)
     bpy.utils.unregister_class(SUB_PT_animation_tools)
+    bpy.utils.unregister_class(SUB_PT_rig_tools)
 
 

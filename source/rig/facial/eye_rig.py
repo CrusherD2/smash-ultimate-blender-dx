@@ -74,6 +74,47 @@ _solid_preview_engaged = False
 _eye_preview_running = False
 
 
+def eye_look_status(arma):
+    """Where the armature is in the Eye Look workflow, for the panel's step rail.
+
+    ready:  EyeL/EyeR have a CustomVector31 to aim.
+    bones:  the BL_EyeLook control bones exist.
+    aimed:  the control bones have keyframes on the object's action.
+    baked:  the armature data's action holds EyeL/EyeR CustomVector31 keys.
+    """
+    status = {'ready': False, 'bones': False, 'aimed': False, 'baked': False}
+    if arma is None or getattr(arma, 'type', None) != 'ARMATURE':
+        return status
+    from ...anim.fcurve_compat import get_all_action_fcurves, is_eye_control_fcurve
+
+    sap = arma.data.sub_anim_properties
+    cv31_paths = set()
+    for track_index, track in enumerate(sap.mat_tracks):
+        if track.name not in EYE_TRACKS:
+            continue
+        prop_index = track.properties.find(CV31)
+        if prop_index >= 0:
+            status['ready'] = True
+            cv31_paths.add(f'sub_anim_properties.mat_tracks[{track_index}].properties[{prop_index}].custom_vector')
+    status['bones'] = has_eye_look_controls(arma)
+    if status['bones'] and arma.animation_data is not None:
+        status['aimed'] = any(
+            is_eye_control_fcurve(fc) for fc in get_all_action_fcurves(arma.animation_data.action)
+        )
+    data_anim = arma.data.animation_data
+    if cv31_paths and data_anim is not None and data_anim.action is not None:
+        status['baked'] = any(
+            fc.data_path in cv31_paths for fc in get_all_action_fcurves(data_anim.action, id_type='ARMATURE')
+        )
+    return status
+
+
+def _set_eye_look_step(context, step):
+    ssp = getattr(getattr(context, 'scene', None), 'sub_scene_properties', None)
+    if ssp is not None and hasattr(ssp, 'eye_look_step'):
+        ssp.eye_look_step = step
+
+
 def has_eye_look_controls(arma):
     if arma is None or getattr(arma, 'type', None) != 'ARMATURE':
         return False
@@ -3079,6 +3120,7 @@ class SUB_OT_setup_eye_cv31(Operator):
                 "Re-import the material for that eye so its value nodes exist"
             )
         self.report({'WARNING'} if missing_nodes else {'INFO'}, msg)
+        _set_eye_look_step(context, 'BONES')
         return {'FINISHED'}
 
 
@@ -3127,6 +3169,7 @@ class SUB_OT_add_eye_look_control(Operator):
             self.report({'ERROR'}, message)
             return {'CANCELLED'}
         self.report({'INFO'}, message + ". Move it in Pose Mode, then Bake Eye Look.")
+        _set_eye_look_step(context, 'AIM')
         return {'FINISHED'}
 
 

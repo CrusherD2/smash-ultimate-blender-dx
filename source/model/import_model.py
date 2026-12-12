@@ -325,8 +325,7 @@ class SUB_PT_import_model(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = 'Ultimate'
-    bl_label = 'Model Importer'
-    bl_options = {'DEFAULT_CLOSED'}
+    bl_label = 'Model I/O'
 
     @classmethod
     def poll(cls, context):
@@ -337,6 +336,13 @@ class SUB_PT_import_model(Panel):
         ssp: SubSceneProperties = context.scene.sub_scene_properties
         layout = self.layout
         layout.use_property_split = False
+
+        mode_row = layout.row(align=True)
+        mode_row.prop(ssp, "model_io_mode", expand=True)
+        if getattr(ssp, "model_io_mode", "IMPORT") == "EXPORT":
+            from .export_model import draw_export_model_ui
+            draw_export_model_ui(layout, context)
+            return
 
         # Try to load last directory when panel is first drawn
         if ssp.model_import_folder_path == '' and ssp.last_model_folder and os.path.exists(ssp.last_model_folder):

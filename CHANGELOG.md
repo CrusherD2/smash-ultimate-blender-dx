@@ -10,6 +10,14 @@ The updater shows every section newer than the user's installed version, and
 the "What's New" popup shows them once after the update installs. Sections
 that aren't headed by a version number (like "Unreleased") are never shown.
 
+## Unreleased
+
+- The Ultimate tab is reorganized around a Studio Hub with Model, Anim, Rig, Prep, and Stage tabs; Model and Animation importers and exporters are merged into Model I/O and Animation I/O panels.
+- Panel Presets are removed; the Studio Hub tabs replace them, and a saved Panel Presets Smash Toolbar button is hidden.
+- Animation Rig & IK splits into Anim Rig and IK Tools modes with flat collapsible sections for Custom IK Bones, Live Floor Contact, Pin in Place, and Bulk IK.
+- Poses, Mirror & Utilities puts Mirror and Rotate side by side and combines the Idle Pose Library and User Poses behind one switch.
+- Materials & Renamer shares one target armature across Re-Import, Copy, and Renamer modes, with Convert to Principled BSDF always at the bottom.
+
 ## 0.9.2 - 2026-12-11
 
 - Animation Objects (Misc. panel) auto-loads held items and grab/throw victims from your Game Dump folder, attaches them to `HaveR`, `Throw`, or `Trans` with in-game item scales, and hides or switches them automatically as you change animations (including with Animation Layers / NLA).

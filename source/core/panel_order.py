@@ -1,40 +1,44 @@
 """Shared registry of top-level Ultimate panels, plus the sidebar ordering engine.
 
-Panel visibility (the presets checklist) and panel order are two halves of one
-feature, so they share this registry: one list of controllable panels, one set
-of labels, one default order. ``source/ui/panel_presets.py`` owns the UI and
-the per-preset state; this module owns discovery and the ``bl_order`` writes.
+Panel visibility (the Studio Hub tabs) and panel order share this registry:
+one list of controllable panels, one set of labels, one default order.
+``source/ui/studio_hub.py`` owns the tab UI and filtering; this module owns
+discovery and the ``bl_order`` writes.
 """
 
 import bpy
 
 
-# Always visible and always pinned to the bottom, so it is never orderable and
-# never hideable.
-PRESETS_PANEL_ID = "SUB_PT_panel_presets"
+# Always visible and pinned to the top, so it is never orderable and never
+# hideable.
+HUB_PANEL_ID = "SUB_PT_studio_hub"
 
 
 # The add-on's default top-level order, with the label shown in the Panel
 # Presets list. Panels registered outside this table are appended in bl_order
 # then alphabetical order, so new features show up without a code change here.
 PANEL_META = (
-    ("SUB_PT_import_model", "Model Importer"),
-    ("SUB_PT_export_model", "Model Exporter"),
-    ("SUB_PT_import_anim", "Animation Importer"),
-    ("SUB_PT_raw_animations", "Raw Animations"),
-    ("SUB_PT_export_anim", "Animation Exporter"),
-    ("SUB_PT_smash_export_doctor", "Export Doctor"),
-    ("SUB_PT_animation_tools", "Animation Tools"),
-    ("SUB_PT_loop_lab", "Loop & Transition Lab"),
-    ("SUB_PT_model_tools", "Model Tools"),
+    # Model tab
+    ("SUB_PT_import_model", "Model I/O"),
+    ("SUB_PT_reimport_materials", "Materials & Renamer"),
     ("SUB_PT_collection_presets", "Armature Collection Presets"),
-    ("SUB_PT_face_picker", "Easy Facial Animation"),
-    ("SUB_PT_misc_utilities", "Misc."),
-    ("SUB_PT_stage_tools", "Stage Tools"),
-    ("SUB_PT_reimport_materials", "Material Re-Importer"),
-    ("SUB_PT_attribute_renamer", "Attribute Renamer"),
-    ("SUB_PT_swing_io", "Swing"),
+    # Anim tab
+    ("SUB_PT_import_anim", "Animation I/O"),
+    ("SUB_PT_animation_tools", "Poses, Mirror & Utilities"),
+    ("SUB_PT_loop_lab", "Loop & Transition Lab"),
     ("SUB_PT_retargeting_main", "Retargeting"),
+    # Rig tab
+    ("SUB_PT_rig_tools", "Animation Rig & IK"),
+    ("SUB_PT_face_picker", "Easy Facial Animation"),
+    ("SUB_PT_eye_look", "Eye Look"),
+    ("SUB_PT_swing_io", "Swing"),
+    # Prep tab
+    ("SUB_PT_smash_export_doctor", "Export Doctor"),
+    ("SUB_PT_model_tools", "Model Tools"),
+    ("SUB_PT_misc_utilities", "Smash Viewport & Utilities"),
+    # Stage tab
+    ("SUB_PT_stage_tools", "Stage Tools"),
+    # Always-visible notifications
     ("SUB_PT_update_plugin", "Update Available!"),
 )
 
@@ -101,7 +105,7 @@ def discover_panels():
     """
     found = {}
     for panel_id, cls in _iter_ultimate_panel_classes():
-        if panel_id == PRESETS_PANEL_ID:
+        if panel_id == HUB_PANEL_ID:
             continue
         if getattr(cls, "bl_parent_id", None):
             continue
