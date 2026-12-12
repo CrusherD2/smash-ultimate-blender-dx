@@ -24,8 +24,7 @@ HUB_TABS = (
 )
 
 # Below this sidebar width (in pixels at 100% Resolution Scale) the tab names
-# no longer fit, so the tabs show icons only and the active tab's name is
-# written beside them.
+# no longer fit, so the tabs show icons only (their tooltips still name them).
 COMPACT_WIDTH = 300
 
 
@@ -195,15 +194,8 @@ class SUB_PT_studio_hub(Panel):
 
         row = layout.row(align=True)
         row.scale_y = 1.2
-        if hub_tabs_compact(context):
-            tabs = row.row(align=True)
-            for identifier, name, _desc, icon, _num in HUB_TABS:
-                tabs.prop_enum(ssp, "ui_hub_tab", identifier, text="", icon=icon)
-            active = next((t[1] for t in HUB_TABS if t[0] == ssp.ui_hub_tab), "")
-            row.separator(factor=0.5)
-            row.label(text=active)
-        else:
-            row.prop(ssp, "ui_hub_tab", expand=True)
+        row.prop(ssp, "ui_hub_tab", expand=True,
+                 icon_only=hub_tabs_compact(context))
         # The header is hidden, so the help button sits at the end of the tabs.
         from ..core.ui_help import draw_panel_help
         draw_panel_help(row, self)
