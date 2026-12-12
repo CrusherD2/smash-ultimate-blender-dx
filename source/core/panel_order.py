@@ -21,6 +21,7 @@ PANEL_META = (
     # Model tab
     ("SUB_PT_import_model", "Model I/O"),
     ("SUB_PT_reimport_materials", "Materials & Renamer"),
+    ("SUB_PT_model_tools", "Model Tools"),
     ("SUB_PT_collection_presets", "Armature Collection Presets"),
     # Anim tab
     ("SUB_PT_import_anim", "Animation I/O"),
@@ -34,7 +35,6 @@ PANEL_META = (
     ("SUB_PT_swing_io", "Swing"),
     # Prep tab
     ("SUB_PT_smash_export_doctor", "Export Doctor"),
-    ("SUB_PT_model_tools", "Model Tools"),
     ("SUB_PT_misc_utilities", "Smash Viewport & Utilities"),
     # Stage tab
     ("SUB_PT_stage_tools", "Stage Tools"),

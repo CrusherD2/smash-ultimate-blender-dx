@@ -166,10 +166,10 @@ Embeds Expy Kit in a six-step workflow (**Groundwork → Line Up → Map Bones �
 
 The Ultimate tab opens with five workflow tabs — **Model**, **Anim**, **Rig**, **Prep**, and **Stage** — and shows only the panels for the tab you pick:
 
-- **Model**: Model I/O (Import | Export), Materials & Renamer, Armature Collection Presets
+- **Model**: Model I/O (Import | Export), Materials & Renamer, Model Tools, Armature Collection Presets
 - **Anim**: Animation I/O (Import | Export | Raw), Poses, Mirror & Utilities, Loop & Transition Lab, Retargeting
 - **Rig**: Animation Rig & IK, Easy Facial Animation, Eye Look, Swing
-- **Prep**: Export Doctor, Model Tools, Smash Viewport & Utilities
+- **Prep**: Export Doctor, Smash Viewport & Utilities
 - **Stage**: Stage Tools
 
 Includes an optional [Simple Tabs startup patch](patches/simple-tabs-immediate-startup.patch).

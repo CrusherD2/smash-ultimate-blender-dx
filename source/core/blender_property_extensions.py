@@ -823,6 +823,20 @@ class SubSceneProperties(PropertyGroup):
         description="The UV the pupil scales about, when Auto Pupil Centre is off",
         size=2, default=(0.5, 0.5), soft_min=0.0, soft_max=1.0,
     )
+    model_tools_mode: EnumProperty(
+        name="Model Tools Tab",
+        description="Show the Model Tools for meshes or for armatures",
+        items=(
+            ("MESH", "Mesh", "Weights, vertex groups, geometry, and shape keys", "MESH_DATA", 0),
+            ("ARMATURE", "Armature", "Bones, rolls, and the Magic Exo Skel Maker", "ARMATURE_DATA", 1),
+        ),
+        default="MESH",
+    )
+    model_tools_tab_object: StringProperty(
+        name="Model Tools Tab Object",
+        description="Active object when the Model Tools tab was last picked by hand",
+        default="",
+    )
     eye_look_step: EnumProperty(
         name="Eye Look Step",
         description="Which step of the Eye Look workflow the panel shows",
@@ -1119,10 +1133,10 @@ class SubSceneProperties(PropertyGroup):
         name="Studio Hub Tab",
         description="Active workflow tab in the Ultimate sidebar",
         items=(
-            ("MODEL", "Model", "Model I/O, Materials, Attribute Renamer, and Collection Presets", "MESH_CUBE", 0),
+            ("MODEL", "Model", "Model I/O, Materials, Model Tools, and Collection Presets", "MESH_CUBE", 0),
             ("ANIM", "Anim", "Animation I/O, Raw Animations, Poses, Mirror, Loop Lab, and Retargeting", "ACTION", 1),
             ("RIG", "Rig", "Animation Rig, IK Tools, Facial & Eye Look, and Swing Physics", "ARMATURE_DATA", 2),
-            ("PREP", "Prep", "Export Doctor, Model Tools, VIS Bake, Exo Skel, Smash Viewport, and Hashes", "TOOL_SETTINGS", 3),
+            ("PREP", "Prep", "Export Doctor, Smash Viewport, and Hashes", "TOOL_SETTINGS", 3),
             ("STAGE", "Stage", "Stage Render Folder, Light Sets, Cubemap, SHPC Anim, and Battlefield Reference", "WORLD", 4),
         ),
         default="MODEL",

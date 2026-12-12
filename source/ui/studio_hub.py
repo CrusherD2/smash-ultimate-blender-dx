@@ -16,10 +16,10 @@ from ..core.panel_order import (
 
 
 HUB_TABS = (
-    ("MODEL", "Model", "Model I/O, Materials, Attribute Renamer, and Collection Presets", "MESH_CUBE", 0),
+    ("MODEL", "Model", "Model I/O, Materials, Model Tools, and Collection Presets", "MESH_CUBE", 0),
     ("ANIM", "Anim", "Animation I/O, Raw Animations, Poses, Mirror, Loop Lab, and Retargeting", "ACTION", 1),
     ("RIG", "Rig", "Animation Rig, IK Tools, Facial & Eye Look, and Swing Physics", "ARMATURE_DATA", 2),
-    ("PREP", "Prep", "Export Doctor, Model Tools, VIS Bake, Exo Skel, Smash Viewport, and Hashes", "TOOL_SETTINGS", 3),
+    ("PREP", "Prep", "Export Doctor, Smash Viewport, and Hashes", "TOOL_SETTINGS", 3),
     ("STAGE", "Stage", "Stage Render Folder, Light Sets, Cubemap, SHPC Anim, and Battlefield Reference", "WORLD", 4),
 )
 
@@ -30,6 +30,7 @@ PANEL_TAB_MAP = {
     # Model tab
     "SUB_PT_import_model": "MODEL",
     "SUB_PT_reimport_materials": "MODEL",
+    "SUB_PT_model_tools": "MODEL",
     "SUB_PT_collection_presets": "MODEL",
     # Anim tab
     "SUB_PT_import_anim": "ANIM",
@@ -43,7 +44,6 @@ PANEL_TAB_MAP = {
     "SUB_PT_swing_io": "RIG",
     # Prep tab
     "SUB_PT_smash_export_doctor": "PREP",
-    "SUB_PT_model_tools": "PREP",
     "SUB_PT_misc_utilities": "PREP",
     # Stage tab
     "SUB_PT_stage_tools": "STAGE",

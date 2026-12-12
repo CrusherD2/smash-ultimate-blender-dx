@@ -53,6 +53,19 @@ for step in ('SETUP', 'BONES', 'AIM', 'BAKE'):
     check(log, ('eye look', step))
     assert sum(1 for c in log if c[0] == 'prop_enum' and c[1][1] == 'eye_look_step') >= 4, step
 
+# Model Tools follows the active object's type until a tab is picked by hand.
+misc = importlib.import_module(MODULE + '.source.ui.misc_panel')
+ssp.model_tools_tab_object = ''
+assert misc.model_tools_tab(bpy.context) == 'ARMATURE'
+for tab in ('MESH', 'ARMATURE'):
+    assert bpy.ops.sub.model_tools_tab(tab=tab) == {'FINISHED'}
+    assert misc.model_tools_tab(bpy.context) == tab
+    log = F.draw_panel('SUB_PT_model_tools')
+    check(log, ('model tools', tab))
+    has_exo = any(c[0] == 'panel' and c[1][0] == 'sub_model_exo_skel' for c in log)
+    assert has_exo == (tab == 'ARMATURE'), tab
+ssp.model_tools_tab_object = ''
+
 # Every hub tab owns at least one registered panel.
 for tab in ('MODEL', 'ANIM', 'RIG', 'PREP', 'STAGE'):
     owned = [pid for pid, owner in hub.PANEL_TAB_MAP.items() if owner == tab]

@@ -351,6 +351,32 @@ class SUB_PT_animation_tools(Panel):
         from ..core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
 
+def model_tools_tab(context):
+    """Model Tools tab: follows the active object's type unless the user picked a
+    tab while this same object was active."""
+    ssp = context.scene.sub_scene_properties
+    active = context.active_object
+    if active is not None and active.type in {'MESH', 'ARMATURE'} and active.name != ssp.model_tools_tab_object:
+        return active.type
+    return ssp.model_tools_mode
+
+
+class SUB_OT_model_tools_tab(Operator):
+    bl_idname = "sub.model_tools_tab"
+    bl_label = "Model Tools Tab"
+    bl_description = "Show the Model Tools for meshes or for armatures"
+    bl_options = {'INTERNAL'}
+
+    tab: bpy.props.EnumProperty(items=(('MESH', 'Mesh', ''), ('ARMATURE', 'Armature', '')))
+
+    def execute(self, context):
+        ssp = context.scene.sub_scene_properties
+        ssp.model_tools_mode = self.tab
+        active = context.active_object
+        ssp.model_tools_tab_object = active.name if active is not None else ""
+        return {'FINISHED'}
+
+
 class SUB_PT_model_tools(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -369,90 +395,95 @@ class SUB_PT_model_tools(Panel):
         layout.use_property_split = False
         ssp = context.scene.sub_scene_properties
 
+        tab = model_tools_tab(context)
         row = layout.row(align=True)
-        row.operator("sub.limit_weights", text="Limit Weights to 4")
+        row.scale_y = 1.15
+        for value, text, icon in (('MESH', 'Mesh', 'MESH_DATA'), ('ARMATURE', 'Armature', 'ARMATURE_DATA')):
+            row.operator(SUB_OT_model_tools_tab.bl_idname, text=text, icon=icon, depress=tab == value).tab = value
 
+        if tab == 'ARMATURE':
+            SUB_PT_model_tools._draw_armature_tools(layout, context, ssp)
+        else:
+            SUB_PT_model_tools._draw_mesh_tools(layout, context, ssp)
+
+    @staticmethod
+    def _group(layout, title, ready, ready_text, need_text):
+        """Group heading that says once what its tools need."""
+        layout.separator(factor=0.5)
         row = layout.row()
-        row.enabled = bool(context.mode == 'EDIT_ARMATURE' and context.selected_bones)
-        row.operator("sub.mirror_bone", text="Mirror Selected Bones")
+        row.label(text=title)
+        status = row.row()
+        status.alignment = 'RIGHT'
+        status.active = ready
+        status.label(text=ready_text if ready else need_text, icon='CHECKMARK' if ready else 'INFO')
+        return layout.column(align=True)
 
-        row = layout.row(align=True)
-        if context.mode == 'OBJECT':
-            row.operator("sub.mirror_vertex_groups", text="Mirror Vertex Groups")
-        else:
-            row.enabled = False
-            row.operator("sub.mirror_vertex_groups", text="Mirror Vertex Groups (Object Mode Only)")
+    @staticmethod
+    def _draw_mesh_tools(layout, context, ssp):
+        selected = context.selected_objects or []
+        active = context.active_object
+        has_mesh = any(obj.type == 'MESH' for obj in selected) or bool(active and active.type == 'MESH')
+        object_mode = context.mode == 'OBJECT'
+        need = "Object Mode" if has_mesh else "Select a mesh"
 
-        row = layout.row(align=True)
-        if context.mode == 'OBJECT':
-            row.operator("sub.mirror_mesh_as_separate_object", text="Mirror Mesh as Separate Object")
-        else:
-            row.enabled = False
-            row.operator("sub.mirror_mesh_as_separate_object", text="Mirror Mesh as Separate Object (Object Mode Only)")
+        col = SUB_PT_model_tools._group(layout, "Weights & Groups", has_mesh, "Mesh selected", "Select a mesh")
+        col.operator("sub.limit_weights", text="Limit Weights to 4")
+        sub = col.row(align=True)
+        sub.enabled = object_mode
+        sub.operator("sub.mirror_vertex_groups", text="Mirror Vertex Groups")
 
-        row = layout.row(align=True)
-        selected_objects = context.selected_objects or []
-        if context.mode not in {'POSE', 'EDIT_ARMATURE'} and (
-            (context.active_object and context.active_object.type == 'MESH')
-            or any(obj.type == 'MESH' for obj in selected_objects)
-        ):
-            row.operator("sub.unstack_uv_islands", text="Unstack UV Islands")
-        else:
-            row.enabled = False
-            row.operator("sub.unstack_uv_islands", text="Unstack UV Islands (Select a Mesh)")
+        col = SUB_PT_model_tools._group(layout, "Geometry", has_mesh and object_mode, "Ready", need)
+        sub = col.row(align=True)
+        sub.enabled = object_mode
+        sub.operator("sub.mirror_mesh_as_separate_object", text="Mirror as Separate Object")
+        sub = col.row(align=True)
+        sub.enabled = has_mesh and context.mode not in {'POSE', 'EDIT_ARMATURE'}
+        sub.operator("sub.unstack_uv_islands", text="Unstack UV Islands")
 
-        row = layout.row(align=True)
-        if context.mode == 'OBJECT':
-            row.label(text="Shape Keys Prefix:")
-            row.prop(ssp, "shape_keys_prefix", text="")
-        else:
-            row.enabled = False
-            row.label(text="Shape Keys Prefix (Object Mode Only)")
+        col = SUB_PT_model_tools._group(layout, "Shape Keys", has_mesh and object_mode, "Ready", need)
+        col.enabled = object_mode
+        split = col.split(factor=0.3, align=True)
+        split.alignment = 'RIGHT'
+        split.label(text="Prefix")
+        split.prop(ssp, "shape_keys_prefix", text="")
+        col.separator(factor=0.5)
+        col.operator("sub.convert_shape_keys_to_meshes", text="Convert Shape Keys to Meshes")
 
-        row = layout.row(align=True)
-        if context.mode == 'OBJECT':
-            row.operator("sub.convert_shape_keys_to_meshes", text="Convert Shape Keys to Meshes")
-        else:
-            row.enabled = False
-            row.operator("sub.convert_shape_keys_to_meshes", text="Convert Shape Keys to Meshes (Object Mode Only)")
-
-        row = layout.row(align=True)
-        if context.mode in {'EDIT_ARMATURE', 'POSE'}:
-            row.operator("sub.remove_selected_bones")
-        else:
-            row.enabled = False
-            row.operator("sub.remove_selected_bones", text="Remove Bones (Edit or Pose Mode)")
-
-        row = layout.row(align=True)
-        selected_bones = context.selected_bones if context.mode == 'EDIT_ARMATURE' else None
-        selected_pose_bones = context.selected_pose_bones if context.mode == 'POSE' else None
-        if (context.mode == 'EDIT_ARMATURE' and selected_bones) or (
-            context.mode == 'POSE' and selected_pose_bones
-        ):
-            row.operator("sub.connect_bone_chain", text="Connect Bone Chain")
-        else:
-            row.enabled = False
-            row.operator("sub.connect_bone_chain", text="Connect Bone Chain (Select Bones)")
-
-        row = layout.row(align=True)
-        selected_objects = context.selected_objects or []
+    @staticmethod
+    def _draw_armature_tools(layout, context, ssp):
+        selected = context.selected_objects or []
         active = context.active_object
         has_armature = bool(
             (active and active.type == 'ARMATURE')
-            or any(obj.type == 'ARMATURE' for obj in selected_objects)
+            or any(obj.type == 'ARMATURE' for obj in selected)
             or (active and active.type == 'MESH' and active.find_armature())
         )
-        if has_armature:
-            row.operator("sub.delete_unweighted_bones", text="Delete Unweighted Bones")
-        else:
-            row.enabled = False
-            row.operator("sub.delete_unweighted_bones", text="Delete Unweighted Bones (Select Armature)")
+        bone_mode = context.mode in {'EDIT_ARMATURE', 'POSE'}
+        edit_bones = context.selected_bones if context.mode == 'EDIT_ARMATURE' else None
+        pose_bones = context.selected_pose_bones if context.mode == 'POSE' else None
+        has_bones = bool(edit_bones or pose_bones)
+        need = "Select bones" if bone_mode else ("Edit or Pose Mode" if has_armature else "Select an armature")
 
-        row = layout.row(align=True)
-        row.operator("sub.set_armature_rolls")
-        sel_col = row.row(align=True)
-        sel_col.enabled = context.mode in {'EDIT_ARMATURE', 'POSE'}
-        sel_col.prop(ssp, "armature_roll_selected_only")
+        col = SUB_PT_model_tools._group(layout, "Selected Bones", has_bones, "Bones selected", need)
+        sub = col.row(align=True)
+        sub.enabled = bool(edit_bones)
+        sub.operator("sub.mirror_bone", text="Mirror Selected Bones")
+        row = col.row(align=True)
+        sub = row.row(align=True)
+        sub.enabled = has_bones
+        sub.operator("sub.connect_bone_chain", text="Connect Chain")
+        sub = row.row(align=True)
+        sub.enabled = bone_mode
+        sub.operator("sub.remove_selected_bones", text="Remove Bones")
+
+        col = SUB_PT_model_tools._group(layout, "Whole Armature", has_armature, "Armature selected", "Select an armature")
+        sub = col.row(align=True)
+        sub.enabled = has_armature
+        sub.operator("sub.delete_unweighted_bones", text="Delete Unweighted Bones")
+        col.operator("sub.set_armature_rolls", text="Set Roll Values")
+        sub = layout.row()
+        sub.enabled = bone_mode
+        sub.prop(ssp, "armature_roll_selected_only", text="Only selected bones")
         if active and active.type == 'ARMATURE':
             unmatched = pending_bones(active.data)
             if unmatched:
@@ -467,26 +498,29 @@ class SUB_PT_model_tools(Panel):
                 actions.operator("sub.set_unmatched_rolls")
                 actions.operator("sub.clear_unmatched_rolls", text="", icon="X")
 
-        col = layout.column(align=True)
-        col.separator()
-        col.label(text="Roll Value Copier", icon="BONE_DATA")
-        col.prop(ssp, "roll_copy_source")
-        col.prop(ssp, "roll_copy_target")
-        col.prop(ssp, "roll_copy_selected_only")
-        button_row = layout.row()
-        source = ssp.roll_copy_source
-        target = ssp.roll_copy_target
-        button_row.enabled = (
-            source is not None
-            and target is not None
-            and source != target
-            and source.type == "ARMATURE"
-            and target.type == "ARMATURE"
-        )
-        button_row.operator("sub.copy_bone_rolls", icon="DUPLICATE")
-        help_box = layout.box()
-        help_box.label(text="Matches bone names exactly (case-sensitive).", icon="INFO")
-        help_box.label(text="Only roll values are changed.")
+        layout.separator(factor=0.5)
+        body = _section(layout, "sub_model_roll_copier", "Roll Value Copier", icon="BONE_DATA")
+        if body is not None:
+            col = body.column()
+            for prop, text in (("roll_copy_source", "Source"), ("roll_copy_target", "Target")):
+                split = col.split(factor=0.3, align=True)
+                split.alignment = 'RIGHT'
+                split.label(text=text)
+                split.prop(ssp, prop, text="")
+            col.prop(ssp, "roll_copy_selected_only", text="Selected target bones only")
+            source = ssp.roll_copy_source
+            target = ssp.roll_copy_target
+            row = col.row()
+            row.enabled = (
+                source is not None
+                and target is not None
+                and source != target
+                and source.type == "ARMATURE"
+                and target.type == "ARMATURE"
+            )
+            row.operator("sub.copy_bone_rolls", text="Copy Matching Roll Values", icon="DUPLICATE")
+            col.label(text="Matches bone names exactly.", icon="INFO")
+            col.label(text="Only roll values change.", icon="BLANK1")
 
         header, body = layout.panel('sub_model_exo_skel', default_closed=True)
         header.label(text='Magic Exo Skel Maker', icon='ARMATURE_DATA')
@@ -977,6 +1011,7 @@ def register():
     bpy.utils.register_class(SUB_PT_rig_tools)
     bpy.utils.register_class(SUB_PT_animation_tools)
     bpy.utils.register_class(SUB_PT_eye_look)
+    bpy.utils.register_class(SUB_OT_model_tools_tab)
     bpy.utils.register_class(SUB_PT_model_tools)
     bpy.utils.register_class(SUB_PT_misc_utilities)
     bpy.utils.register_class(SUB_OP_mirror_vertex_groups)
@@ -996,6 +1031,7 @@ def unregister():
     bpy.utils.unregister_class(SUB_OP_mirror_vertex_groups)
     bpy.utils.unregister_class(SUB_PT_misc_utilities)
     bpy.utils.unregister_class(SUB_PT_model_tools)
+    bpy.utils.unregister_class(SUB_OT_model_tools_tab)
     bpy.utils.unregister_class(SUB_PT_eye_look)
     bpy.utils.unregister_class(SUB_PT_animation_tools)
     bpy.utils.unregister_class(SUB_PT_rig_tools)

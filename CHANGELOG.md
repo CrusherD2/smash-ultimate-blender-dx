@@ -16,6 +16,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Panel Presets are removed; the Studio Hub tabs replace them, and a saved Panel Presets Smash Toolbar button is hidden.
 - Animation Rig & IK splits into Anim Rig and IK Tools modes with flat collapsible sections for Custom IK Bones, Live Floor Contact, Pin in Place, and Bulk IK.
 - Poses, Mirror & Utilities puts Mirror and Rotate side by side and combines the Idle Pose Library and User Poses behind one switch.
+- Model Tools moves to the Model tab and splits into Mesh and Armature tabs that follow the active object; each group says once what it needs, and Roll Value Copier and Magic Exo Skel Maker fold away on the Armature tab.
 - Materials & Renamer shares one target armature across Re-Import, Copy, and Renamer modes, with Convert to Principled BSDF always at the bottom.
 
 ## 0.9.2 - 2026-12-11

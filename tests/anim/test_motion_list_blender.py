@@ -101,6 +101,10 @@ assert [s for s in mapping_layout.sections if s.startswith('sub_retarget_mapping
 assert {'hips', 'arm', 'leg', 'a', 'root'} <= set(mapping_layout.searches)
 model_layout = Layout()
 model_ui = importlib.import_module(MODULE + '.source.ui.misc_panel')
+# The Exo Skel Maker lives on the Armature tab of Model Tools.
+_active = bpy.context.active_object
+bpy.context.scene.sub_scene_properties.model_tools_mode = 'ARMATURE'
+bpy.context.scene.sub_scene_properties.model_tools_tab_object = _active.name if _active else ''
 model_ui.SUB_PT_model_tools.draw(SimpleNamespace(layout=model_layout), bpy.context)
 assert 'sub_model_exo_skel' in model_layout.sections
 assert any(button.name == 'sub.add_single_exo_constraint' for button in model_layout.buttons)
