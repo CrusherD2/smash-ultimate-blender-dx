@@ -70,4 +70,26 @@ ssp.model_tools_tab_object = ''
 for tab in ('MODEL', 'ANIM', 'RIG', 'PREP', 'STAGE'):
     owned = [pid for pid, owner in hub.PANEL_TAB_MAP.items() if owner == tab]
     assert any(bpy.types.Panel.bl_rna_get_subclass_py(pid) for pid in owned), tab
+# Narrow sidebars show icon-only tabs plus the active tab's name; wide ones
+# show the full names.
+from types import SimpleNamespace
+for scale in (1.0, 2.0):
+    prefs = SimpleNamespace(system=SimpleNamespace(ui_scale=scale))
+    for width, compact in ((int(250 * scale), True), (int(400 * scale), False)):
+        ctx = SimpleNamespace(scene=bpy.context.scene, preferences=prefs,
+                              region=SimpleNamespace(width=width))
+        assert hub.hub_tabs_compact(ctx) == compact, (scale, width)
+        ssp.ui_hub_tab = 'RIG'
+        log = F.draw_panel(hub.HUB_PANEL_ID, ctx)
+        icon_tabs = [c for c in log if c[0] == 'prop_enum' and c[1][1] == 'ui_hub_tab']
+        expanded = [c for c in log if c[0] == 'prop' and c[1][1] == 'ui_hub_tab']
+        labels = [c[2].get('text') for c in log if c[0] == 'label']
+        if compact:
+            assert len(icon_tabs) == len(hub.HUB_TABS) and not expanded, log
+            assert all(c[2].get('text') == '' and c[2].get('icon') for c in icon_tabs)
+            assert 'Rig' in labels, labels
+        else:
+            assert expanded and not icon_tabs, log
+assert not hub.hub_tabs_compact(SimpleNamespace(region=None))
+ssp.ui_hub_tab = 'MODEL'
 print('STUDIO HUB PANELS PASSED')

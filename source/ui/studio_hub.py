@@ -23,6 +23,23 @@ HUB_TABS = (
     ("STAGE", "Stage", "Stage Render Folder, Light Sets, Cubemap, SHPC Anim, and Battlefield Reference", "WORLD", 4),
 )
 
+# Below this sidebar width (in pixels at 100% Resolution Scale) the tab names
+# no longer fit, so the tabs show icons only and the active tab's name is
+# written beside them.
+COMPACT_WIDTH = 300
+
+
+def hub_tabs_compact(context) -> bool:
+    """True when the sidebar is too narrow to show every tab's name."""
+    region = getattr(context, 'region', None)
+    width = getattr(region, 'width', 0)
+    if not width:
+        return False
+    prefs = getattr(context, 'preferences', None)
+    scale = getattr(getattr(prefs, 'system', None), 'ui_scale', 1.0) or 1.0
+    return width / scale < COMPACT_WIDTH
+
+
 # Which Studio Hub tab owns each top-level Ultimate sidebar panel.
 # Panels not listed here (e.g. Update Available!, future panels) remain visible
 # on every tab so nothing is ever silently hidden.
@@ -178,7 +195,15 @@ class SUB_PT_studio_hub(Panel):
 
         row = layout.row(align=True)
         row.scale_y = 1.2
-        row.prop(ssp, "ui_hub_tab", expand=True)
+        if hub_tabs_compact(context):
+            tabs = row.row(align=True)
+            for identifier, name, _desc, icon, _num in HUB_TABS:
+                tabs.prop_enum(ssp, "ui_hub_tab", identifier, text="", icon=icon)
+            active = next((t[1] for t in HUB_TABS if t[0] == ssp.ui_hub_tab), "")
+            row.separator(factor=0.5)
+            row.label(text=active)
+        else:
+            row.prop(ssp, "ui_hub_tab", expand=True)
         # The header is hidden, so the help button sits at the end of the tabs.
         from ..core.ui_help import draw_panel_help
         draw_panel_help(row, self)
