@@ -636,15 +636,9 @@ def _wrap(text, width):
 
 
 def reveal_export_doctor(context):
-    from ..ui import panel_presets
-
-    preset = panel_presets._active_preset(context.scene)
-    if preset is not None and not preset.show_all:
-        entry = next((entry for entry in preset.panels if entry.panel_id == PANEL_ID), None)
-        if entry is None:
-            entry = preset.panels.add()
-            entry.panel_id = PANEL_ID
-        entry.enabled = True
+    ssp = getattr(context.scene, 'sub_scene_properties', None)
+    if ssp is not None and hasattr(ssp, 'ui_hub_tab'):
+        ssp.ui_hub_tab = 'PREP'
 
     state = context.scene.sub_doctor
     state.show_errors = state.show_warnings = state.show_info = True

@@ -163,10 +163,10 @@ def _register_impl():
     from .source.model import collada_import
     _register_step(collada_import.register, collada_import.unregister)
 
-    # Last, once every panel exists: Panel Presets owns both sidebar visibility
-    # and sidebar order, and its registration applies the saved layout.
-    from .source.ui import panel_presets
-    _register_step(panel_presets.register, panel_presets.unregister)
+    # Last, once every panel exists: Studio Hub pins the 5-tab switcher at the
+    # top of the Ultimate sidebar, filters panels by active tab, and applies order.
+    from .source.ui import studio_hub
+    _register_step(studio_hub.register, studio_hub.unregister)
 
     print('Loaded Smash Ultimate Blender Deluxe!')
 
@@ -189,9 +189,9 @@ def _unregister_legacy():
     from .source.model.material import texture
     from .source import swing
 
-    # Unregister panel presets first (restores original panel polls)
-    from .source.ui import panel_presets
-    panel_presets.unregister()
+    # Unregister studio hub first (restores original panel polls)
+    from .source.ui import studio_hub
+    studio_hub.unregister()
 
     from .source.model import collada_import
     collada_import.unregister()
