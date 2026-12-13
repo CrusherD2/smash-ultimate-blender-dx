@@ -26,12 +26,6 @@ class SUB_PT_reimport_materials(Panel):
         layout = self.layout
         layout.use_property_split = False
 
-        # Shared target armature for every mode.
-        split = layout.split(factor=0.25, align=True)
-        split.alignment = 'RIGHT'
-        split.label(text='Target')
-        split.prop(ssp, 'material_reimport_arma', text='', icon='ARMATURE_DATA')
-
         row = layout.row(align=True)
         row.scale_y = 1.15
         row.prop(ssp, 'materials_panel_mode', expand=True)
@@ -40,18 +34,24 @@ class SUB_PT_reimport_materials(Panel):
         mode = ssp.materials_panel_mode
         if mode == 'RENAME':
             self._draw_renamer(col, context)
-        elif not ssp.material_reimport_arma:
-            col.label(text='Pick a target armature above.', icon='INFO')
-        elif mode == 'COPY':
+        else:
+            # Shared target armature for Re-Import and Copy modes.
             split = col.split(factor=0.25, align=True)
             split.alignment = 'RIGHT'
-            split.label(text='Source')
-            split.prop(ssp, 'material_reimport_copy_source_arma', text='', icon='ARMATURE_DATA')
-            row = col.row(align=True)
-            row.enabled = ssp.material_reimport_copy_source_arma is not None
-            row.operator('sub.copy_materials_from_armature', icon='PASTEDOWN', text='Copy Materials to Target')
-        else:
-            self._draw_reimport(col, ssp)
+            split.label(text='Target')
+            split.prop(ssp, 'material_reimport_arma', text='', icon='ARMATURE_DATA')
+            if not ssp.material_reimport_arma:
+                col.label(text='Pick a target armature above.', icon='INFO')
+            elif mode == 'COPY':
+                split = col.split(factor=0.25, align=True)
+                split.alignment = 'RIGHT'
+                split.label(text='Source')
+                split.prop(ssp, 'material_reimport_copy_source_arma', text='', icon='ARMATURE_DATA')
+                row = col.row(align=True)
+                row.enabled = ssp.material_reimport_copy_source_arma is not None
+                row.operator('sub.copy_materials_from_armature', icon='PASTEDOWN', text='Copy Materials to Target')
+            else:
+                self._draw_reimport(col, ssp)
 
         layout.separator()
         self._draw_bsdf_footer(layout, context)
@@ -85,6 +85,11 @@ class SUB_PT_reimport_materials(Panel):
         col.operator("sub.rename_texture_to_material")
         if context.mode not in {'POSE', 'OBJECT'}:
             layout.label(text='Object or Pose Mode only.', icon='INFO')
+        else:
+            info = layout.column(align=True)
+            info.scale_y = 0.85
+            info.label(text='Attributes: selected meshes.', icon='INFO')
+            info.label(text='Materials & textures: all in file.', icon='BLANK1')
 
     @staticmethod
     def _draw_bsdf_footer(layout, context):
@@ -102,7 +107,7 @@ class SUB_PT_reimport_materials(Panel):
         row.enabled = armature is not None and armature_has_unconverted_smash_materials(armature)
         row.operator("sub.convert_armature_smash_materials", text="Convert All to Principled BSDF", icon="MATERIAL")
         if armature is None:
-            layout.label(text="Select an armature.", icon="INFO")
+            layout.label(text="Pick a target or select an armature.", icon="INFO")
 
     def draw_header_preset(self, context):
         from ...core.ui_help import draw_panel_help

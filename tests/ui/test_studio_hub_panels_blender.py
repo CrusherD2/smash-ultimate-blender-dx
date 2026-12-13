@@ -46,6 +46,15 @@ for mode in ('REIMPORT', 'COPY', 'RENAME'):
     log = F.draw_panel('SUB_PT_reimport_materials')
     check(log, ('materials', mode))
     assert any(c[0] == 'operator' and c[1] and 'smash_materials' in c[1][0] for c in log), mode
+    has_target = any(c[0] == 'prop' and len(c[1]) >= 2 and c[1][1] == 'material_reimport_arma' for c in log)
+    assert has_target == (mode != 'RENAME'), mode
+
+# Viewport Shading footer / BSDF operators honor the picked Target armature even without selection.
+csm = importlib.import_module(MODULE + '.source.model.material.convert_smash_material')
+from types import SimpleNamespace
+assert csm.find_target_armature(SimpleNamespace(scene=bpy.context.scene, object=None, selected_objects=[])) is rig
+ssp.material_reimport_arma = None
+assert csm.find_target_armature(SimpleNamespace(scene=bpy.context.scene, object=None, selected_objects=[])) is None
 
 for step in ('SETUP', 'BONES', 'AIM', 'BAKE'):
     ssp.eye_look_step = step
@@ -53,7 +62,8 @@ for step in ('SETUP', 'BONES', 'AIM', 'BAKE'):
     check(log, ('eye look', step))
     assert sum(1 for c in log if c[0] == 'prop_enum' and c[1][1] == 'eye_look_step') >= 4, step
 
-# Model Tools follows the active object's type until a tab is picked by hand.
+# Model Tools follows the active object's type until a tab is picked by hand,
+# and clears a stale override once the user selects another object and comes back.
 misc = importlib.import_module(MODULE + '.source.ui.misc_panel')
 ssp.model_tools_tab_object = ''
 assert misc.model_tools_tab(bpy.context) == 'ARMATURE'
@@ -64,14 +74,45 @@ for tab in ('MESH', 'ARMATURE'):
     check(log, ('model tools', tab))
     has_exo = any(c[0] == 'panel' and c[1][0] == 'sub_model_exo_skel' for c in log)
     assert has_exo == (tab == 'ARMATURE'), tab
+mesh_data = bpy.data.meshes.new('HubTestMesh')
+mesh_obj = bpy.data.objects.new('HubTestMesh', mesh_data)
+bpy.context.scene.collection.objects.link(mesh_obj)
+assert bpy.ops.sub.model_tools_tab(tab='MESH') == {'FINISHED'}
+assert misc.model_tools_tab(bpy.context) == 'MESH'
+bpy.context.view_layer.objects.active = mesh_obj
+assert misc.model_tools_tab(bpy.context) == 'MESH'
+bpy.context.view_layer.objects.active = rig
+assert misc.model_tools_tab(bpy.context) == 'ARMATURE'
+bpy.data.objects.remove(mesh_obj, do_unlink=True)
+bpy.data.meshes.remove(mesh_data)
 ssp.model_tools_tab_object = ''
+
+# Animation I/O's import-only subpanel hides in Export and Raw modes.
+overlays = bpy.types.Panel.bl_rna_get_subclass_py('SUB_PT_data_overlays')
+for io_mode in ('EXPORT', 'RAW'):
+    ssp.anim_io_mode = io_mode
+    assert not overlays.poll(bpy.context), io_mode
+ssp.anim_io_mode = 'IMPORT'
+
+# Studio Hub stays at bl_order == 0 (within RNA hard_min == 0) ahead of every ordered panel.
+order_mod = importlib.import_module(MODULE + '.source.core.panel_order')
+order_mod.apply_order(order_mod.default_order())
+assert hub.SUB_PT_studio_hub.bl_order == 0
+for pid, cls, _label in order_mod.discover_panels():
+    assert cls.bl_order >= 10, (pid, cls.bl_order)
+
+# Help links for the new panels point at documented anchors.
+ui_help = importlib.import_module(MODULE + '.source.core.ui_help')
+for cls, expected_doc in ((misc.SUB_PT_eye_look, 'README.md#misc'),
+                          (hub.SUB_PT_studio_hub, 'README.md#studio-hub')):
+    stub_panel = type(cls.__name__, (), {'__module__': cls.__module__})()
+    assert ui_help.panel_doc_path(stub_panel) == expected_doc, (cls.__name__, ui_help.panel_doc_path(stub_panel))
 
 # Every hub tab owns at least one registered panel.
 for tab in ('MODEL', 'ANIM', 'RIG', 'PREP', 'STAGE'):
     owned = [pid for pid, owner in hub.PANEL_TAB_MAP.items() if owner == tab]
     assert any(bpy.types.Panel.bl_rna_get_subclass_py(pid) for pid in owned), tab
 # Narrow sidebars show icon-only tabs; wide ones show the full names.
-from types import SimpleNamespace
 for scale in (1.0, 2.0):
     prefs = SimpleNamespace(system=SimpleNamespace(ui_scale=scale))
     for width, compact in ((int(250 * scale), True), (int(400 * scale), False)):

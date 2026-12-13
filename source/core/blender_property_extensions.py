@@ -100,6 +100,14 @@ def _update_ui_hub_tab(self, context):
         pass
 
 
+def _update_model_tools_tab_object(self, context):
+    try:
+        from ..ui.misc_panel import clear_model_tools_tab_override
+        clear_model_tools_tab_override()
+    except Exception:
+        pass
+
+
 def _update_anim_preview_objects(self, context):
     try:
         from ..anim import anim_preview_objects
@@ -836,6 +844,7 @@ class SubSceneProperties(PropertyGroup):
         name="Model Tools Tab Object",
         description="Active object when the Model Tools tab was last picked by hand",
         default="",
+        update=_update_model_tools_tab_object,
     )
     eye_look_step: EnumProperty(
         name="Eye Look Step",

@@ -48,8 +48,6 @@ def unregister_retired_panels():
 def panel_doc_path(panel):
     module = type(panel).__module__
     name = type(panel).__name__
-    if 'attribute_renamer' in module:
-        return 'docs/attribute-renamer.md'
     if 'reimport_materials' in module:
         return 'docs/material-reimporter.md'
     if 'motion_list' in module:
@@ -83,7 +81,7 @@ def panel_doc_path(panel):
     elif 'helper_bone_data' in module:
         anchor = 'helper-bones-bl_'
     elif ('.exo' in module or '.model.tools' in module or 'model_tools' in name
-          or 'attribute_renamer' in module or 'vis_mesh_bake' in module):
+          or 'vis_mesh_bake' in module):
         anchor = 'model-tools'
     elif '.model' in module:
         anchor = 'model-folders-and-export-settings'
@@ -99,7 +97,7 @@ def panel_doc_path(panel):
         return 'docs/ik-fk-workflow.md'
     elif 'smash_viewport' in module:
         anchor = 'misc'
-    elif 'misc_utilities' in name:
+    elif 'misc_utilities' in name or 'eye_look' in name:
         anchor = 'misc'
     else:
         anchor = 'animation-tools'

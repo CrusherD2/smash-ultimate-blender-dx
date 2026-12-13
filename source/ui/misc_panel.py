@@ -8,7 +8,6 @@ import bpy
 from bpy.types import Panel, Operator
 from bpy.props import StringProperty
 
-from ..model.material.convert_smash_material import find_target_armature as find_material_armature, armature_has_converted_smash_materials, armature_has_unconverted_smash_materials
 from ..rig.create_animation_rig import armature_has_animation_rig, armature_has_ik, find_target_armature as find_anim_rig_armature
 
 from typing import TYPE_CHECKING
@@ -204,9 +203,15 @@ class SUB_PT_animation_tools(Panel):
         # Animation Layers (only when that addon is enabled and the integration is on)
         from ..anim.layers import anim_layers_compat
         if anim_layers_compat.integration_enabled():
-            body = _section(layout, "sub_anim_layers", "Animation Layers", icon="NLA")
+            from ..anim.layers import data_layers
+            header, body = layout.panel("sub_anim_layers", default_closed=True)
+            title = (
+                anim_layers_compat.layers_summary(context.object)
+                if body is None
+                else "Animation Layers"
+            )
+            header.label(text=title, icon="NLA")
             if body is not None:
-                from ..anim.layers import data_layers
                 data_layers.draw_layers_section(
                     body,
                     context,
@@ -215,6 +220,11 @@ class SUB_PT_animation_tools(Panel):
                     expanded_prop="anim_layers_panel_expanded",
                     flat=True,
                 )
+            elif data_layers.out_of_sync_reasons(context.object):
+                row = layout.row(align=True)
+                row.alert = True
+                row.label(text="Data layers out of sync", icon="ERROR")
+                row.operator(data_layers.SUB_OP_sync_data_layers.bl_idname, text="Sync", icon="FILE_REFRESH")
 
         body = _section(layout, "sub_anim_utilities", "Animation Utilities", icon="TOOL_SETTINGS")
         if body is not None:
@@ -351,13 +361,28 @@ class SUB_PT_animation_tools(Panel):
         from ..core.ui_help import draw_panel_help
         draw_panel_help(self.layout, self)
 
+_stale_model_tools_override = None
+
+
+def clear_model_tools_tab_override():
+    global _stale_model_tools_override
+    _stale_model_tools_override = None
+
+
 def model_tools_tab(context):
     """Model Tools tab: follows the active object's type unless the user picked a
     tab while this same object was active."""
+    global _stale_model_tools_override
     ssp = context.scene.sub_scene_properties
     active = context.active_object
-    if active is not None and active.type in {'MESH', 'ARMATURE'} and active.name != ssp.model_tools_tab_object:
-        return active.type
+    scene_name = getattr(getattr(context, "scene", None), "name", "")
+    if active is not None and active.type in {'MESH', 'ARMATURE'}:
+        if active.name != ssp.model_tools_tab_object:
+            if ssp.model_tools_tab_object:
+                _stale_model_tools_override = (scene_name, ssp.model_tools_tab_object)
+            return active.type
+        if _stale_model_tools_override == (scene_name, active.name):
+            return active.type
     return ssp.model_tools_mode
 
 
@@ -374,6 +399,7 @@ class SUB_OT_model_tools_tab(Operator):
         ssp.model_tools_mode = self.tab
         active = context.active_object
         ssp.model_tools_tab_object = active.name if active is not None else ""
+        clear_model_tools_tab_override()
         return {'FINISHED'}
 
 
@@ -424,20 +450,28 @@ class SUB_PT_model_tools(Panel):
         active = context.active_object
         has_mesh = any(obj.type == 'MESH' for obj in selected) or bool(active and active.type == 'MESH')
         object_mode = context.mode == 'OBJECT'
+        can_unstack = has_mesh and context.mode not in {'POSE', 'EDIT_ARMATURE'}
         need = "Object Mode" if has_mesh else "Select a mesh"
 
         col = SUB_PT_model_tools._group(layout, "Weights & Groups", has_mesh, "Mesh selected", "Select a mesh")
         col.operator("sub.limit_weights", text="Limit Weights to 4")
         sub = col.row(align=True)
         sub.enabled = object_mode
-        sub.operator("sub.mirror_vertex_groups", text="Mirror Vertex Groups")
+        sub.operator(
+            "sub.mirror_vertex_groups",
+            text="Mirror Vertex Groups" if object_mode else "Mirror Vertex Groups (Object Mode)",
+        )
 
-        col = SUB_PT_model_tools._group(layout, "Geometry", has_mesh and object_mode, "Ready", need)
+        geo_ready = has_mesh and (object_mode or can_unstack)
+        col = SUB_PT_model_tools._group(layout, "Geometry", geo_ready, "Ready", need)
         sub = col.row(align=True)
         sub.enabled = object_mode
-        sub.operator("sub.mirror_mesh_as_separate_object", text="Mirror as Separate Object")
+        sub.operator(
+            "sub.mirror_mesh_as_separate_object",
+            text="Mirror as Separate Object" if object_mode else "Mirror as Separate Object (Object Mode)",
+        )
         sub = col.row(align=True)
-        sub.enabled = has_mesh and context.mode not in {'POSE', 'EDIT_ARMATURE'}
+        sub.enabled = can_unstack
         sub.operator("sub.unstack_uv_islands", text="Unstack UV Islands")
 
         col = SUB_PT_model_tools._group(layout, "Shape Keys", has_mesh and object_mode, "Ready", need)
@@ -467,7 +501,10 @@ class SUB_PT_model_tools(Panel):
         col = SUB_PT_model_tools._group(layout, "Selected Bones", has_bones, "Bones selected", need)
         sub = col.row(align=True)
         sub.enabled = bool(edit_bones)
-        sub.operator("sub.mirror_bone", text="Mirror Selected Bones")
+        sub.operator(
+            "sub.mirror_bone",
+            text="Mirror Selected Bones" if context.mode == 'EDIT_ARMATURE' else "Mirror Selected Bones (Edit Mode)",
+        )
         row = col.row(align=True)
         sub = row.row(align=True)
         sub.enabled = has_bones

@@ -14,9 +14,9 @@ import bpy
 HUB_PANEL_ID = "SUB_PT_studio_hub"
 
 
-# The add-on's default top-level order, with the label shown in the Panel
-# Presets list. Panels registered outside this table are appended in bl_order
-# then alphabetical order, so new features show up without a code change here.
+# The add-on's default top-level order, with display labels for Ultimate panels.
+# Panels registered outside this table are appended in bl_order then
+# alphabetical order, so new features show up without a code change here.
 PANEL_META = (
     # Model tab
     ("SUB_PT_import_model", "Model I/O"),
@@ -100,8 +100,8 @@ def _sort_key(panel_id, cls, label):
 def discover_panels():
     """Controllable top-level Ultimate panels as ``(panel_id, cls, label)``.
 
-    Returned in the add-on's default order. Panel Presets is excluded: it is
-    pinned to the bottom and must stay reachable to undo a bad preset.
+    Returned in the add-on's default order. Studio Hub is excluded: it is
+    pinned to the top and always stays visible to switch tabs.
     """
     found = {}
     for panel_id, cls in _iter_ultimate_panel_classes():
@@ -237,10 +237,10 @@ def apply_order(ordered_ids, *, defer=False):
     changed = []
     for index, panel_id in enumerate(final):
         cls = panels[panel_id]
-        # Blender sorts bl_order across the entire region, not just this tab.
-        # Start at the normal default (0), so tab managers can position Ultimate
-        # alongside other tabs. Gaps still allow ordering within Ultimate.
-        order = index * 10
+        # Blender sorts bl_order across the entire region, not just this tab,
+        # and Panel.bl_order has RNA hard_min == 0. Reserve 0 for Studio Hub
+        # so it stays pinned above every controllable panel in valid RNA range.
+        order = (index + 1) * 10
         if _applied_orders.get(cls) != order or cls.bl_order != order:
             cls.bl_order = order
             changed.append(panel_id)

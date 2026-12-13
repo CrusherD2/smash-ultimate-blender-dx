@@ -70,7 +70,7 @@ Panels in the 3D Viewport's **Ultimate** sidebar tab (`N`) have a small **?** bu
 
 ### Raw Animations
 
-Use **Ultimate → Raw Animations** when you want to save and re-edit unbaked, sparse keyframe clips (`.rawanim`) instead of working back from baked `.nuanmb` files.
+Use **Ultimate → Anim → Animation I/O → Raw** when you want to save and re-edit unbaked, sparse keyframe clips (`.rawanim`) instead of working back from baked `.nuanmb` files.
 
 - Browse a `rawanims` folder (auto-discovered beside fighter `motion/body` folders) and import selected, all, or individual files.
 - **Export Raw Animation** saves your active clip along with its rig setup (controller bones, widgets, constraints, drivers, finger modes, and keyframe handles) so re-importing doesn't need an FK-to-IK rematch.
@@ -115,7 +115,7 @@ Switch any Blender editor area to **Smash Toolbar** to build a strip of your fav
 - **Magic Exo Skel Maker** lives inside Model Tools (build, preview modifiers, un-exo, bone align, weight transfer, and cleanup).
 - **VIS Mesh Bake:** Bake facial poses into new Smash vis meshes with transferred weights and linked visibility tracks.
 - **`flip.prc` Export:** Generate `flip.prc` alongside `update.prc` from a vanilla reference for custom bones, FLIP meshes, left/right materials, and swing bones.
-- **Attribute Renamer:** Separate panel for fixing UV/color attribute names and renaming material/image datablocks. See [Attribute Renamer](docs/attribute-renamer.md).
+- **Attribute Renamer:** Built into **Materials & Renamer → Renamer** for fixing UV/color attribute names and renaming material/image datablocks. See [Attribute Renamer](docs/attribute-renamer.md).
 
 ### Texture Resizing
 

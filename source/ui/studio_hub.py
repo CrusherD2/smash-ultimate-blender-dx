@@ -15,14 +15,6 @@ from ..core.panel_order import (
 )
 
 
-HUB_TABS = (
-    ("MODEL", "Model", "Model I/O, Materials, Model Tools, and Collection Presets", "MESH_CUBE", 0),
-    ("ANIM", "Anim", "Animation I/O, Raw Animations, Poses, Mirror, Loop Lab, and Retargeting", "ACTION", 1),
-    ("RIG", "Rig", "Animation Rig, IK Tools, Facial & Eye Look, and Swing Physics", "ARMATURE_DATA", 2),
-    ("PREP", "Prep", "Export Doctor, Smash Viewport, and Hashes", "TOOL_SETTINGS", 3),
-    ("STAGE", "Stage", "Stage Render Folder, Light Sets, Cubemap, SHPC Anim, and Battlefield Reference", "WORLD", 4),
-)
-
 # Below this sidebar width (in pixels at 100% Resolution Scale) the tab names
 # no longer fit, so the tabs show icons only (their tooltips still name them).
 COMPACT_WIDTH = 300
@@ -178,7 +170,7 @@ class SUB_PT_studio_hub(Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "Ultimate"
-    bl_order = -100
+    bl_order = 0
     bl_options = {"HIDE_HEADER"}
 
     @classmethod
@@ -198,7 +190,9 @@ class SUB_PT_studio_hub(Panel):
                  icon_only=hub_tabs_compact(context))
         # The header is hidden, so the help button sits at the end of the tabs.
         from ..core.ui_help import draw_panel_help
-        draw_panel_help(row, self)
+        help_row = row.row(align=True)
+        help_row.alignment = "RIGHT"
+        draw_panel_help(help_row, self)
 
     def draw_header_preset(self, context):
         from ..core.ui_help import draw_panel_help

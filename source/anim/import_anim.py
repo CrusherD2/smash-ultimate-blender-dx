@@ -1312,6 +1312,9 @@ class SUB_PT_data_overlays(Panel):
 
     @classmethod
     def poll(cls, context):
+        ssp = getattr(getattr(context, 'scene', None), 'sub_scene_properties', None)
+        if ssp is not None and getattr(ssp, 'anim_io_mode', 'IMPORT') != 'IMPORT':
+            return False
         return SUB_OP_import_animation_data_layer.poll(context)
 
     def draw(self, context):

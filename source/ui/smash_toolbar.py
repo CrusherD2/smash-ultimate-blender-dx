@@ -818,7 +818,7 @@ class SUB_PT_toolbar_edit(_ToolbarPanel, Panel):
 def draw_animation_list(layout, context):
     ssp = context.scene.sub_scene_properties
     if not len(ssp.animation_import_files):
-        layout.label(text="No animations: pick a folder in Animation Importer", icon="ACTION")
+        layout.label(text="No animations: pick a folder in Animation I/O", icon="ACTION")
         return
     row = layout.row(align=True)
     strip = row.row()
