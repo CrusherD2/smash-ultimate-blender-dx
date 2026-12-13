@@ -195,7 +195,7 @@ Animation import matches finger sliders for shared motion and finger circles for
 individual joint motion. Both remain active regardless of which controls are
 shown. Match Custom Components to Animation also includes finger controls.
 
-Enable **Also Export Raw Animation** in Animation Exporter to write an unbaked
+Enable **Also Export Raw Animation** in Animation I/O → Export to write an unbaked
 `.rawanim` with single or batch regular exports. Fighter motion folders use the
 existing sibling `rawanims` folder convention. New raw files include controller
 bones, widgets, constraints, drivers, rig settings, both finger control modes,
