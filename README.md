@@ -111,7 +111,7 @@ Switch any Blender editor area to **Smash Toolbar** to build a strip of your fav
 
 ![Model Tools and the rest of the Ultimate tab](docs/readme/model-tools.png)
 
-- Limit weights to 4, mirror vertex groups/meshes, unstack UVs, convert shape keys to meshes, clean up unweighted/selected bones, copy bone roll, and refresh bone display.
+- Limit weights to 4, mirror vertex groups/meshes, unstack UVs, convert shape keys to meshes, **Bulk Blend from Shape** (also in Edit Mode under **Vertex → Bulk Blend from Shape** to blend selected vertices from any shape key across all shape keys at once, with Basis, source, and lock controls), clean up unweighted/selected bones, copy bone roll, and refresh bone display.
 - **Magic Exo Skel Maker** lives inside Model Tools (build, preview modifiers, un-exo, bone align, weight transfer, and cleanup).
 - **VIS Mesh Bake:** Bake facial poses into new Smash vis meshes with transferred weights and linked visibility tracks.
 - **`flip.prc` Export:** Generate `flip.prc` alongside `update.prc` from a vanilla reference for custom bones, FLIP meshes, left/right materials, and swing bones.
