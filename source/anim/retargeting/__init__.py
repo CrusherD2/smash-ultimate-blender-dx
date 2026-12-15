@@ -1721,7 +1721,7 @@ class ULTIMATE_OT_bake_actions(bpy.types.Operator):
 
     keep_ik_bones: bpy.props.BoolProperty(
         name="Keep IK Bones",
-        description="Include IK control bones in the bake and preserve their keyframes (FootIK, KneeIK, HandIK, etc.)",
+        description="Bake the IK controls and keep their solver, drivers and output constraints active",
         default=True,
     )
     
@@ -1743,7 +1743,25 @@ class ULTIMATE_OT_bake_actions(bpy.types.Operator):
         ob = context.object
         return bool(ob and ob.type == 'ARMATURE')
     
+    def _select_bake_target(self, context):
+        from ...core.progress import operation_in_progress
+        if operation_in_progress():
+            self.report({'WARNING'}, 'Wait for the current operation to finish')
+            return False
+        receiver, driver = guided.bound_pair(context.scene)
+        if not context.scene.expykit_bind_is_active or not receiver or not driver:
+            driver = context.object
+            receiver = operators.find_retarget_source_armature(driver)
+        if receiver and (context.object != receiver or len(context.selected_objects) != 1):
+            guided.select_only_constrained(context, receiver, driver)
+            if context.object != receiver:
+                self.report({'ERROR'}, "Could not select the Apply To armature")
+                return False
+        return True
+
     def invoke(self, context, event):
+        if not self._select_bake_target(context):
+            return {'CANCELLED'}
         if context.mode != 'POSE':
             try:
                 bpy.ops.object.mode_set(mode='POSE')
@@ -1774,7 +1792,7 @@ class ULTIMATE_OT_bake_actions(bpy.types.Operator):
             if len(context.selected_objects) > 1:
                 column.label(text="No need to select two Armatures anymore", icon='ERROR')
             
-            column.label(text="Mouse cursor fills as a clock while baking")
+            column.label(text="Progress follows the cursor. Esc stops the bake.")
             
             row = column.split(factor=0.30, align=True)
             row.label(text="")
@@ -1819,6 +1837,10 @@ class ULTIMATE_OT_bake_actions(bpy.types.Operator):
 
             row = column.split(factor=0.30, align=True)
             row.label(text="")
+            row.prop(self, "keep_ik_bones")
+
+            row = column.split(factor=0.30, align=True)
+            row.label(text="")
             row.prop(self, "skip_unkeyed_bones")
     
     def _get_trg_ob(self, ob):
@@ -1842,12 +1864,50 @@ class ULTIMATE_OT_bake_actions(bpy.types.Operator):
         return None
     
     def execute(self, context):
-        if self.bake_mode == 'VISIBLE':
-            return self._execute_bake_visible(context)
-        else:
-            return self._execute_bake_constrained(context)
-    
-    def _execute_bake_visible(self, context):
+        from .fast_bake import run_bake_steps
+        if not self._select_bake_target(context):
+            return {'CANCELLED'}
+        interactive = self.options.is_invoke and not bpy.app.background and context.window is not None
+        steps = (self._execute_bake_visible(context, interactive) if self.bake_mode == 'VISIBLE'
+                 else self._execute_bake_constrained(context, interactive))
+        if not interactive:
+            return run_bake_steps(steps)
+
+        self._steps = steps
+        self._badge = None
+        self._timer = context.window_manager.event_timer_add(0.02, window=context.window)
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def modal(self, context, event):
+        if event.type == 'ESC':
+            if self._badge is None:
+                self.cancel(context)
+                return {'CANCELLED'}
+            self._badge.request_cancel()
+        if event.type == 'MOUSEMOVE' and self._badge is not None:
+            self._badge.follow_mouse(event)
+        if event.type == 'TIMER':
+            try:
+                self._badge = next(self._steps)
+            except StopIteration as done:
+                self.cancel(context)
+                return done.value
+            except Exception as error:
+                self.cancel(context)
+                self.report({'ERROR'}, f"Bake failed: {error}")
+                return {'CANCELLED'}
+        return {'RUNNING_MODAL'}
+
+    def cancel(self, context):
+        if getattr(self, '_timer', None) is not None:
+            try:
+                context.window_manager.event_timer_remove(self._timer)
+            finally:
+                self._timer = None
+                self._steps.close()
+
+    def _execute_bake_visible(self, context, interactive):
         """Bake using visual keying - bulk bakes all actions like the constrained mode"""
         from ..fcurve_compat import collect_actions_for_bake
         from ....dependencies.expy_kit.operators import resolve_bake_armature_pair
@@ -1888,17 +1948,23 @@ class ULTIMATE_OT_bake_actions(bpy.types.Operator):
                     bones_with_constraints.append(pb.name)
         
         try:
-            from .fast_bake import bake_visible_actions
-            baked_count = bake_visible_actions(
+            from .fast_bake import bake_visual_steps
+            pairs = yield from bake_visual_steps(
                 context,
                 action_armature,
                 bake_armature,
                 actions_to_bake,
                 fake_user_new=self.fake_user_new,
                 clear_users_old=self.clear_users_old,
+                log_label='Bake Visible',
                 keep_ik_bones=self.keep_ik_bones,
+                interactive=interactive,
                 skip_unkeyed=self.skip_unkeyed_bones,
             )
+            baked_count = len(pairs)
+            if baked_count < total_actions:
+                self.report({'WARNING'}, f"Bake cancelled. Kept {baked_count}/{total_actions} actions")
+                return {'CANCELLED'}
             
             # Clear constraints after all baking is done
             if self.clear_constraints_after:
@@ -1907,6 +1973,7 @@ class ULTIMATE_OT_bake_actions(bpy.types.Operator):
                     bake_armature,
                     bones_with_constraints,
                     action_armature=action_armature,
+                    keep_ik_bones=self.keep_ik_bones,
                 )
             
             self.report({'INFO'}, f"Bake Visible completed - {baked_count}/{total_actions} actions baked")
@@ -1922,29 +1989,8 @@ class ULTIMATE_OT_bake_actions(bpy.types.Operator):
         
         return {'FINISHED'}
     
-    def _execute_bake_constrained(self, context):
-        """Use the shared evaluated-preview baker through Expy Kit."""
-        bake_kwargs = dict(
-            clear_users_old=self.clear_users_old,
-            fake_user_new=self.fake_user_new,
-            exclude_deform=self.exclude_deform,
-            copy_visibility_fcurves=self.copy_visibility_fcurves,
-            keep_ik_bones=self.keep_ik_bones,
-            skip_unkeyed_bones=self.skip_unkeyed_bones,
-        )
-        try:
-            result = bpy.ops.armature.expykit_bake_constrained_actions(
-                'EXEC_DEFAULT',
-                **bake_kwargs,
-            )
-        except TypeError:
-            # Older bundled expy_kit builds may not expose keep_ik_bones yet.
-            bake_kwargs.pop('keep_ik_bones', None)
-            bake_kwargs.pop('skip_unkeyed_bones', None)
-            result = bpy.ops.armature.expykit_bake_constrained_actions(
-                'EXEC_DEFAULT',
-                **bake_kwargs,
-            )
+    def _execute_bake_constrained(self, context, interactive):
+        result = yield from operators.BakeConstrainedActions.bake_steps(self, context, interactive)
         if 'CANCELLED' in result:
             return {'CANCELLED'}
         ob = context.object
