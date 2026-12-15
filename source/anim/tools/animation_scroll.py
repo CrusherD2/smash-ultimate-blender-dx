@@ -316,7 +316,13 @@ class SUB_OP_animation_scroll_modal(Operator):
         # Blender can retain a deselected object as active. Let normal wheel
         # events through until an armature is actually selected.
         armature = context.active_object
-        if not (armature and armature.type == 'ARMATURE' and armature.select_get()):
+        if armature and armature.type == 'ARMATURE':
+            try:
+                if not armature.select_get():
+                    armature = None
+            except RuntimeError:
+                armature = None
+        else:
             armature = None
         if armature != _last_action_armature:
             self._last_action_box_hit = None

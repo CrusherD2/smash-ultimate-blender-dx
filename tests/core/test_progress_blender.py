@@ -162,7 +162,6 @@ assert (out / 'progress_col.nutexb').is_file() and (out / 'progress_nor.nutexb')
 assert any(abs(value - 0.5) < 1e-9 for value in seen) and seen == sorted(seen), seen
 progress._Root.refresh = classmethod(real_refresh)
 
-from unittest.mock import patch
 # Cancel before any work, then cancel after the first light set has loaded.
 stage = importlib.import_module(MODULE + '.source.stage.render_folder')
 with tempfile.TemporaryDirectory() as directory:
@@ -172,6 +171,12 @@ with tempfile.TemporaryDirectory() as directory:
         (light / f'light{i}.nuanmb').touch()
     op = SimpleNamespace(directory=directory, report=Mock())
     steps = stage.SUB_OP_import_stage_render_folder.batch_steps(op, bpy.context)
+    next(steps)
+    progress._stack[0].request_cancel()
+    assert progress.finish_steps(steps) == {'CANCELLED'}
+    # Cancelling after only "missing" SHPC entries must also return CANCELLED.
+    steps = stage.SUB_OP_import_stage_render_folder.batch_steps(op, bpy.context)
+    next(steps)
     next(steps)
     progress._stack[0].request_cancel()
     assert progress.finish_steps(steps) == {'CANCELLED'}
@@ -186,6 +191,14 @@ with tempfile.TemporaryDirectory() as directory:
         assert report[-1] == ('light/light0.nuanmb', 'loaded')
         activate.assert_called_once_with(bpy.context, collection)
 assert not progress.operation_in_progress()
+
+# Non-cancellable BatchOperator steps ignore ESC presses rather than aborting.
+cancelled_op = Mock()
+batch_stub = SimpleNamespace(cancel=cancelled_op)
+with Progress(total=1, label='Locked', cancellable=False):
+    assert progress.BatchOperator.modal(batch_stub, bpy.context, SimpleNamespace(type='ESC', value='PRESS')) == {'RUNNING_MODAL'}
+    assert not cancelled_op.called
+    assert progress.operation_in_progress()
 
 print('PROGRESS PASSED')
 profile.cleanup()

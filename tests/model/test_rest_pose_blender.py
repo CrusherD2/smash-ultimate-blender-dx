@@ -79,3 +79,15 @@ assert expected.y > .7, expected
 assert bpy.ops.sub.apply_pose_as_rest_pose() == {'FINISHED'}
 assert (smooth.data.corner_normals[0].vector - expected).length < .001
 assert tuple(disabled.data.vertices[0].co) == (1, 0, 0)
+
+# Selecting another armature alongside rig must not apply the other armature's pose.
+other_head_before = other.data.bones[0].head_local.copy()
+other.pose.bones[0].location.y = 3.0
+other.select_set(True)
+rig.select_set(True)
+bpy.context.view_layer.objects.active = rig
+rig.pose.bones[0].location.x = 0.5
+assert bpy.ops.sub.apply_pose_as_rest_pose() == {'FINISHED'}
+assert (other.data.bones[0].head_local - other_head_before).length < 1e-5
+assert abs(other.pose.bones[0].location.y - 3.0) < 1e-5
+assert other.select_get() and rig.select_get()

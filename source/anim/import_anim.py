@@ -449,7 +449,7 @@ def import_animation_steps(context, operator, filepaths, succeeded=None, *, raw=
     include_material = not raw and ssp.anim_include_material
     include_visibility = not raw and ssp.anim_include_visibility
     old_auto_key = context.scene.tool_settings.use_keyframe_insert_auto
-    old_mode = context.mode
+    old_mode = obj.mode if obj is not None else 'OBJECT'
     imported = 0
     failed = 0
     context.scene.tool_settings.use_keyframe_insert_auto = False
@@ -478,7 +478,8 @@ def import_animation_steps(context, operator, filepaths, succeeded=None, *, raw=
                         1,
                     ):
                         imported += 1
-                        ssp.last_anim_import_dir = str(path.parent)
+                        if not raw:
+                            ssp.last_anim_import_dir = str(path.parent)
                         if succeeded is not None:
                             succeeded.append(path)
                     else:
@@ -491,7 +492,7 @@ def import_animation_steps(context, operator, filepaths, succeeded=None, *, raw=
     finally:
         progress.__exit__(None, None, None)
         context.scene.tool_settings.use_keyframe_insert_auto = old_auto_key
-        if obj.type == 'ARMATURE' and context.mode != old_mode:
+        if obj is not None and obj.type == 'ARMATURE' and obj.mode != old_mode:
             try:
                 bpy.ops.object.mode_set(mode=old_mode, toggle=False)
             except Exception:
@@ -652,10 +653,16 @@ class SUB_OP_import_all_animations(BatchOperator, bpy.types.Operator):
 
     def batch_steps(self, context):
         ssp = context.scene.sub_scene_properties
-        start = max(0, ssp.animation_import_files_index) if self.import_mode == 'FROM_SELECTED' else 0
-        paths = [item.path for item in ssp.animation_import_files][start:]
+        items = ssp.animation_import_files
+        if self.import_mode == 'FROM_SELECTED' and items:
+            start = max(0, min(ssp.animation_import_files_index, len(items) - 1))
+        else:
+            start = 0
+        paths = [item.path for item in items][start:]
         imported, failed = yield from import_animation_steps(context, self, paths, ordered=True)
-        self.report({'WARNING'} if failed else {'INFO'}, f"Imported {imported}/{len(paths)} animations")
+        cancelled = imported + failed < len(paths)
+        if not cancelled:
+            self.report({'WARNING'} if failed else {'INFO'}, f"Imported {imported}/{len(paths)} animations")
         return {'FINISHED'} if imported else {'CANCELLED'}
 
 
@@ -714,10 +721,11 @@ class SUB_OP_import_selected_anim(BatchOperator, bpy.types.Operator):
                 item.selected = False
         if imported == 0:
             return {'CANCELLED'}
-        message = f'Imported {imported} selected animation(s)'
-        if failed:
-            message += f'; {failed} failed'
-        self.report({'WARNING'} if failed else {'INFO'}, message)
+        if imported + failed >= len(paths):
+            message = f'Imported {imported} selected animation(s)'
+            if failed:
+                message += f'; {failed} failed'
+            self.report({'WARNING'} if failed else {'INFO'}, message)
         return {'FINISHED'}
 
 
@@ -875,7 +883,8 @@ class SUB_OP_import_all_raw_anims(BatchOperator, Operator):
         ssp = context.scene.sub_scene_properties
         paths = [item.path for item in ssp.raw_animation_import_files]
         imported, failed = yield from import_animation_steps(context, self, paths, raw=True, ordered=True)
-        self.report({'WARNING'} if failed else {'INFO'}, f"Imported {imported}/{len(paths)} raw animations")
+        if imported + failed >= len(paths):
+            self.report({'WARNING'} if failed else {'INFO'}, f"Imported {imported}/{len(paths)} raw animations")
         return {'FINISHED'} if imported else {'CANCELLED'}
 
 
@@ -937,23 +946,30 @@ class SUB_OP_import_selected_data_overlays(BatchOperator, Operator):
         browser = animation_browser(context, True)
         imported = 0
         errors = []
-        items = [item for item in browser.animation_import_files if item.selected]
+        items = [(item.name, item.path) for item in browser.animation_import_files if item.selected]
+        cancelled = False
         with Progress(context, total=len(items), label='Importing overlays', cancellable=True,
                       modal=getattr(self, '_batch_timer', None) is not None) as progress:
-            for index, item in enumerate(items):
-                if not (yield from progress.before_item(index, item.name)):
+            for index, (name, path) in enumerate(items):
+                if not (yield from progress.before_item(index, name)):
+                    cancelled = True
                     break
                 try:
-                    _import_data_overlay(context, item.path, browser.start_frame)
+                    _import_data_overlay(context, path, browser.start_frame)
                     imported += 1
                 except Exception as error:
-                    errors.append(f'{item.name}: {error}')
+                    errors.append(f'{name}: {error}')
+            if not cancelled:
+                progress.update(len(items))
         if errors:
             self.report({'WARNING'} if imported else {'ERROR'}, '\n'.join(errors))
         if not imported:
+            if cancelled:
+                self.report({'WARNING'}, 'Overlay import cancelled.')
             return {'CANCELLED'}
         _refresh_data_overlay(context)
-        self.report({'INFO'}, f'Imported {imported} material and visibility layer(s)')
+        self.report({'WARNING'} if cancelled else {'INFO'},
+                    f'Imported {imported}/{len(items)} material and visibility layer(s)' + (' (cancelled)' if cancelled else ''))
         return {'FINISHED'}
 
 
@@ -1303,10 +1319,11 @@ class SUB_OP_import_anim(BatchOperator, Operator):
         imported, failed = yield from import_animation_steps(context, self, paths)
         if imported == 0:
             return {'CANCELLED'}
-        message = f'Imported {imported} animation(s)'
-        if failed:
-            message += f'; {failed} failed'
-        self.report({'WARNING'} if failed else {'INFO'}, message)
+        if imported + failed >= len(paths):
+            message = f'Imported {imported} animation(s)'
+            if failed:
+                message += f'; {failed} failed'
+            self.report({'WARNING'} if failed else {'INFO'}, message)
         return {'FINISHED'}
   
 def poll_cameras(self, obj):

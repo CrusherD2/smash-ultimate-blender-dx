@@ -366,7 +366,8 @@ class SUB_OP_bulk_ik_match_all(BatchOperator, bpy.types.Operator):
                     continue
                 processed += 1
 
-            badge.update(total_actions)
+            if cancelled_at is None:
+                badge.update(total_actions)
             if cancelled_at is not None:
                 self.report({"WARNING"}, f"Bulk IK cancelled at {cancelled_at}/{total_actions}: {processed} animations converted")
                 return {"CANCELLED"}
@@ -457,9 +458,6 @@ class SUB_OP_bulk_ik_bake_all(BatchOperator, bpy.types.Operator):
         from .. import exo_bake
         bake_exo = self.bake_exo and exo_bake.has_exo_bones(armature_object)
         total_actions = len(actions)
-        badge = Progress(context, total=total_actions, label='Baking IK to FK', cancellable=True,
-                         modal=getattr(self, '_batch_timer', None) is not None)
-        badge.__enter__()
         cancelled_at = None
 
         data = armature_object.data
@@ -475,6 +473,9 @@ class SUB_OP_bulk_ik_bake_all(BatchOperator, bpy.types.Operator):
             'sub_ik_stretch_follow_arms', 'sub_ik_stretch_follow_legs')}
         processed = 0
         removed_fcurves_total = 0
+        badge = Progress(context, total=total_actions, label='Baking IK to FK', cancellable=True,
+                         modal=getattr(self, '_batch_timer', None) is not None)
+        badge.__enter__()
         try:
             with anim_layers_compat.layer_edit_session(armature_object, context):
                 for action_index, action in enumerate(actions):
@@ -516,7 +517,8 @@ class SUB_OP_bulk_ik_bake_all(BatchOperator, bpy.types.Operator):
                         exo_bake.mute_exo_constraints(armature_object)
                     remove_constraints_from_bones(armature_object, fk_bone_names)
                     delete_ik_bones_from_armature(armature_object)
-            badge.update(total_actions)
+            if cancelled_at is None:
+                badge.update(total_actions)
             if cancelled_at is not None:
                 self.report(
                     {"WARNING"},

@@ -238,7 +238,9 @@ class SUB_OP_import_stage_render_folder(BatchOperator, Operator, _FolderPicker):
         except Exception as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
-        if not report:
+        if not report or not any(status != "missing" for _name, status in report):
+            if report:
+                self.report({"WARNING"}, _summary(report)[0])
             return {"CANCELLED"}
         text, problems = _summary(report)
         for problem in problems:

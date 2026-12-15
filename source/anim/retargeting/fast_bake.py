@@ -545,25 +545,47 @@ _DELTA_DEFAULTS = {
 }
 
 
-def _placement_curves(obj, actions):
-    from ..fcurve_compat import get_all_action_fcurves, get_fcurves_for_assigned_slot
+def _action_slot_fcurves(obj, action):
+    from ..fcurve_compat import get_all_action_fcurves
 
-    yield from obj.animation_data.drivers
+    slot = _driving_slot(obj, action)
+    if slot is None:
+        yield from get_all_action_fcurves(action, id_type='OBJECT')
+        return
+    for layer in action.layers:
+        for strip in layer.strips:
+            bag = strip.channelbag(slot, ensure=False)
+            if bag is not None:
+                yield from bag.fcurves
+
+
+def _placement_curves(obj, actions):
+    from ..fcurve_compat import get_fcurves_for_assigned_slot
+
+    anim = getattr(obj, 'animation_data', None)
+    if anim is None:
+        return
+    yield from anim.drivers
     yield from get_fcurves_for_assigned_slot(obj)
+    if anim.use_nla:
+        for track in anim.nla_tracks:
+            if track.mute:
+                continue
+            for strip in track.strips:
+                if not strip.mute and strip.action is not None:
+                    yield from _action_slot_fcurves(obj, strip.action)
     # A pose-only action leaves object channels at the last evaluated value
     # of the previous clip. Use the same slots the sampler will actually bind.
     for action in actions:
-        if action == obj.animation_data.action:
+        if action == anim.action:
             continue
-        slot = _driving_slot(obj, action)
-        if slot is None:
-            yield from get_all_action_fcurves(action, id_type='OBJECT')
-            continue
-        for layer in action.layers:
-            for strip in layer.strips:
-                bag = strip.channelbag(slot, ensure=False)
-                if bag is not None:
-                    yield from bag.fcurves
+        yield from _action_slot_fcurves(obj, action)
+
+
+def _curve_has_data(curve) -> bool:
+    if getattr(curve, 'driver', None) is not None:
+        return True
+    return bool(len(curve.keyframe_points) or len(curve.sampled_points) or len(curve.modifiers))
 
 
 def _object_channels(obj, *, static=False, actions=()):
@@ -574,7 +596,7 @@ def _object_channels(obj, *, static=False, actions=()):
         # Leave unkeyed axes alone, including offsets on partially keyed rigs.
         for curve in _placement_curves(obj, actions):
             path, i = curve.data_path, curve.array_index
-            if path in channels and not curve.mute and 0 <= i < len(channels[path]):
+            if path in channels and not curve.mute and _curve_has_data(curve) and 0 <= i < len(channels[path]):
                 channels[path][i] = obj.bl_rna.properties[path].default_array[i]
     return channels
 
@@ -826,14 +848,13 @@ def _sample_steps(
                         raw[idx] = ev_bones[names[idx]].matrix
 
             offset = pose_offset(evaluated)
-            for bi in range(n_bones) if read_all else read_indices:
-                raw[bi] = offset @ raw[bi]
             raw_inv = [None] * n_bones
             for bi in active_indices:
                 pi = parent_idx[bi]
                 if pi < 0:
+                    root_mat = offset @ raw[bi]
                     if fast_ok[bi]:
-                        mat = rest_inv[bi] @ raw[bi]
+                        mat = rest_inv[bi] @ root_mat
                     else:
                         bone = ev_bones[bi] if in_order else ev_bones[names[bi]]
                         kwargs = {}
@@ -843,7 +864,7 @@ def _sample_steps(
                                 parent_matrix_local=bone.parent.bone.matrix_local,
                             )
                         mat = bone.bone.convert_local_to_pose(
-                            raw[bi], bone.bone.matrix_local, invert=True, **kwargs)
+                            root_mat, bone.bone.matrix_local, invert=True, **kwargs)
                 elif fast_ok[bi]:
                     pinv = raw_inv[pi]
                     if pinv is None:
@@ -1300,8 +1321,12 @@ def is_rig_ik_constraint(armature, owner, constraint):
         return False
     if constraint.type == 'LIMIT_LOCATION' and owner.name.startswith('BL_SUB_IK_'):
         return True
-    if getattr(constraint, 'target', None) != armature:
+    target = getattr(constraint, 'target', None)
+    rig_owned = target == armature or (target is not None and target.get('sub_floor_owner') == armature)
+    if not rig_owned:
         return False
+    if constraint.name == 'SUB Floor Body Height':
+        return True
     # Bulk IK accepts arbitrary FK names. Its rotation outputs are identified
     # by the control on this rig, not by the name of the constrained bone.
     if constraint.type == 'COPY_ROTATION' and re.fullmatch(r'(?:Foot|Hand)IK[LR]\d*(?:\.\d{3})?', constraint.subtarget):
@@ -1309,6 +1334,52 @@ def is_rig_ik_constraint(armature, owner, constraint):
     return (owner.name.startswith('BL_SUB_IK_') or constraint.name.startswith('SUB IK ')
             or constraint.type in {'IK', 'SPLINE_IK'}
             or getattr(constraint, 'subtarget', '').startswith('BL_SUB_IK_'))
+
+
+def _stored_ik_prop_info(armature):
+    """Return (data_path_set, [(pose_bone, prop_name), ...]) for matched Smash IK custom properties."""
+    from ...rig.ik import ik_channels
+    paths = set()
+    props = []
+    for pb in armature.pose.bones:
+        owner = ik_channels.store_owner(armature, pb)
+        if owner is not None:
+            for _attr, _size, prop in ik_channels.stored_channels(pb):
+                paths.add(owner.path_from_id() + '["' + bpy.utils.escape_identifier(prop) + '"]')
+                props.append((owner, prop))
+        if ik_channels.POLE_ANGLE_PROP in pb:
+            paths.add(pb.path_from_id() + '["' + ik_channels.POLE_ANGLE_PROP + '"]')
+            props.append((pb, ik_channels.POLE_ANGLE_PROP))
+    return paths, props
+
+
+def _copy_fcurves(src_action, dst_action, dest, data_paths):
+    """Copy matching F-curves (e.g. stored Smash IK properties) onto a baked action."""
+    if not data_paths:
+        return
+    is_legacy = uses_legacy_action_fcurves(dst_action)
+    if is_legacy:
+        dst_fcurves = dst_action.fcurves
+    else:
+        dst_fcurves = _get_or_create_channelbag(
+            dst_action, id_type='OBJECT', ensure=True, slot_name=dest.name
+        ).fcurves
+    for src_fc in _action_slot_fcurves(dest, src_action):
+        if src_fc.data_path not in data_paths or not _curve_has_data(src_fc):
+            continue
+        points = src_fc.keyframe_points
+        if not points:
+            continue
+        dst_fc = dst_fcurves.new(data_path=src_fc.data_path, index=src_fc.array_index)
+        n = len(points)
+        dst_fc.keyframe_points.add(n)
+        coords = np.empty(n * 2, dtype=np.float32)
+        points.foreach_get('co', coords)
+        dst_fc.keyframe_points.foreach_set('co', coords)
+        interps = np.empty(n, dtype=np.int32)
+        points.foreach_get('interpolation', interps)
+        dst_fc.keyframe_points.foreach_set('interpolation', interps)
+        dst_fc.update()
 
 
 def bake_visual_actions(*args, **kwargs):
@@ -1327,6 +1398,9 @@ def bake_visual_steps(context, source, dest, actions, fake_user_new=True,
     # Full hierarchy, including helpers: any bone may influence a user constraint.
     names = [bone.name for bone in dest.pose.bones]
     live_helpers = {name for name in names if keep_ik_bones and name.startswith('BL_SUB_IK_')}
+    stored_ik_paths, stored_ik_props = _stored_ik_prop_info(dest) if (keep_ik_bones and source == dest) else (set(), [])
+    saved_ik_prop_values = [(owner, prop, list(owner[prop]) if hasattr(owner[prop], '__len__') and not isinstance(owner[prop], str) else owner[prop])
+                            for owner, prop in stored_ik_props if prop in owner]
     if not names:
         raise RuntimeError('Destination armature has no pose bones')
     for obj in {source, dest}:
@@ -1355,7 +1429,8 @@ def bake_visual_steps(context, source, dest, actions, fake_user_new=True,
     original_fake = [action.use_fake_user for action in actions]
     slots = [getattr(source.animation_data, 'action_slot_handle', None)
              if source.animation_data.action == action else None for action in actions]
-    use_workers = _should_use_workers(actions, parallel)
+    has_floor_contact = bool(getattr(getattr(dest, 'sub_floor_contact', None), 'enabled', False))
+    use_workers = (not has_floor_contact) and _should_use_workers(actions, parallel)
     baked = {}
     success = False
     cancelled = False
@@ -1396,6 +1471,8 @@ def bake_visual_steps(context, source, dest, actions, fake_user_new=True,
                         keyed_bones=action_keyed_meta[index],
                         live_helpers=live_helpers,
                     )
+                    if stored_ik_paths:
+                        _copy_fcurves(actions[index], baked[index], dest, stored_ik_paths)
                     badge.update(max(badge.done, len(baked)), original_names[index])
                     if interactive:
                         yield badge
@@ -1430,6 +1507,8 @@ def bake_visual_steps(context, source, dest, actions, fake_user_new=True,
             _set_channels(obj, basis)
             for bone, matrix in zip(obj.pose.bones, pose):
                 bone.matrix_basis = matrix
+        for owner, prop, value in saved_ik_prop_values:
+            owner[prop] = value
         if success and not cancelled:
             _set_channels(dest, bases[1])
             _set_channels(dest, _DELTA_DEFAULTS)

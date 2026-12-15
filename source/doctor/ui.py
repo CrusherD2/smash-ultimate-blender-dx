@@ -714,6 +714,7 @@ def preflight_steps(context, operator, scope, actions, progress=None):
             yield
             if progress.cancel_requested:
                 checks.close()
+                operator.report({'WARNING'}, 'Export cancelled during preflight checks')
                 return False
     store_results(state, results, scope)
 

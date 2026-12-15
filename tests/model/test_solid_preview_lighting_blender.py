@@ -110,3 +110,26 @@ preview.unregister()
 assert preset.is_file()
 assert not bpy.context.preferences.studio_lights.get(preview._STUDIO_LIGHT)
 preview.register()
+
+# Non-eye CustomVector31 materials must not be hijacked by Eye Look or enabled in Texture mode.
+from unittest.mock import patch
+choose(False)
+visor_obj = obj.copy()
+visor_obj.data = mesh.copy()
+visor_obj.hide_set(False)
+scene.collection.objects.link(visor_obj)
+visor_mat = mat.copy()
+visor_mat.name = 'VisorOverlay'
+visor_mat.animation_data_clear()
+visor_obj.data.materials[0] = visor_mat
+arm = bpy.data.objects.new('EyeLookRig', bpy.data.armatures.new('EyeLookRig'))
+scene.collection.objects.link(arm)
+visor_obj.modifiers.new('Arm', 'ARMATURE').object = arm
+scene.sub_scene_properties.eye_look_live_preview = True
+with patch.object(eye, 'has_eye_look_controls', return_value=True), patch.object(
+        eye, 'compute_eyes_cv31', side_effect=AssertionError('Eye Look polled non-eye material')):
+    preview._load(None)
+    preview.sync(scene)
+    entry = preview._index['catalog'][visor_mat.as_pointer()]
+    assert not entry['poll'] and not entry['enabled']
+    assert preview.PREVIOUS not in visor_mat

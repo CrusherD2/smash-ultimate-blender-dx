@@ -1749,7 +1749,7 @@ class ULTIMATE_OT_bake_actions(bpy.types.Operator):
             self.report({'WARNING'}, 'Wait for the current operation to finish')
             return False
         receiver, driver = guided.bound_pair(context.scene)
-        if not context.scene.expykit_bind_is_active or not receiver or not driver:
+        if not (context.scene.expykit_bind_is_active and receiver and driver and context.object in (receiver, driver)):
             driver = context.object
             receiver = operators.find_retarget_source_armature(driver)
         if receiver and (context.object != receiver or len(context.selected_objects) != 1):
@@ -1876,11 +1876,15 @@ class ULTIMATE_OT_bake_actions(bpy.types.Operator):
         self._steps = steps
         self._badge = None
         self._timer = context.window_manager.event_timer_add(0.02, window=context.window)
-        context.window_manager.modal_handler_add(self)
+        try:
+            context.window_manager.modal_handler_add(self)
+        except Exception:
+            self.cancel(context)
+            raise
         return {'RUNNING_MODAL'}
 
     def modal(self, context, event):
-        if event.type == 'ESC':
+        if event.type == 'ESC' and event.value == 'PRESS':
             if self._badge is None:
                 self.cancel(context)
                 return {'CANCELLED'}
@@ -1892,7 +1896,7 @@ class ULTIMATE_OT_bake_actions(bpy.types.Operator):
                 self._badge = next(self._steps)
             except StopIteration as done:
                 self.cancel(context)
-                return done.value
+                return done.value or {'FINISHED'}
             except Exception as error:
                 self.cancel(context)
                 self.report({'ERROR'}, f"Bake failed: {error}")

@@ -119,7 +119,7 @@ with tempfile.TemporaryDirectory() as folder:
 
     # Esc at the next file boundary keeps completed imports and releases the UI.
     progress = importlib.import_module(MODULE + '.source.core.progress')
-    paths = sorted(Path(folder).glob('*.nuanmb'))
+    paths = sorted(Path(folder).resolve().glob('*.nuanmb'))
     succeeded = []
     operator = SimpleNamespace(report=lambda *args: None, _batch_timer=object())
     steps = import_anim.import_animation_steps(bpy.context, operator, paths, succeeded)
@@ -186,6 +186,34 @@ with tempfile.TemporaryDirectory() as folder:
     export.export_model_anim_fast(bpy.context, reporter, chain, str(path), True, False, False, 1, 1)
     result = export.ssbh_data_py.anim_data.read_anim(str(path))
     assert any(node.name == 'Joint9' for group in result.groups for node in group.nodes)
+
+# Exported bone parented under a non-exported BL_* control must use root space.
+bpy.ops.object.armature_add(enter_editmode=True)
+ctrl_rig = bpy.context.object
+helper = ctrl_rig.data.edit_bones[0]
+helper.name = 'BL_Master'
+trans = ctrl_rig.data.edit_bones.new('Trans')
+trans.head = (0, 0, 0)
+trans.tail = (0, 1, 0)
+trans.parent = helper
+bpy.ops.object.mode_set(mode='POSE')
+ctrl_rig.pose.bones['Trans'].location = (1.0, 2.0, 3.0)
+ctrl_rig.pose.bones['Trans'].keyframe_insert('location', frame=1)
+bpy.ops.object.mode_set(mode='OBJECT')
+bpy.ops.object.armature_add(enter_editmode=True)
+plain_rig = bpy.context.object
+plain_rig.data.edit_bones[0].name = 'Trans'
+plain_rig.data.edit_bones[0].head = (0, 0, 0)
+plain_rig.data.edit_bones[0].tail = (0, 1, 0)
+bpy.ops.object.mode_set(mode='POSE')
+plain_rig.pose.bones['Trans'].location = (1.0, 2.0, 3.0)
+plain_rig.pose.bones['Trans'].keyframe_insert('location', frame=1)
+bpy.ops.object.mode_set(mode='OBJECT')
+with tempfile.TemporaryDirectory() as folder:
+    p1, p2 = Path(folder) / 'ctrl.nuanmb', Path(folder) / 'plain.nuanmb'
+    export.export_model_anim_fast(bpy.context, reporter, ctrl_rig, str(p1), True, False, False, 1, 1)
+    export.export_model_anim_fast(bpy.context, reporter, plain_rig, str(p2), True, False, False, 1, 1)
+    assert p1.read_bytes() == p2.read_bytes()
 
 # The batch exporter's refresh leaves every listed action unchecked.
 bpy.context.view_layer.objects.active = obj

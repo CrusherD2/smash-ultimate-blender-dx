@@ -697,6 +697,12 @@ class SUB_OP_batch_export_anim(BatchOperator, AnimationExport, Operator):
         context.window_manager.fileselect_add(self)
         return {'RUNNING_MODAL'}
 
+    def execute(self, context):
+        result = BatchOperator.execute(self, context)
+        if 'CANCELLED' in result:
+            _restore_victim_thrown_preset(context)
+        return result
+
     def cancel(self, context):
         BatchOperator.cancel(self, context)
         _restore_victim_thrown_preset(context)
@@ -783,17 +789,13 @@ class SUB_OP_batch_export_anim(BatchOperator, AnimationExport, Operator):
         
         # Store current frame
         current_frame = context.scene.frame_current
-        
-        # Save directory for future use
-        ssp.last_anim_export_dir = self.directory
-        
+
         total_count = len(selected_actions)
         
         if total_count == 0:
             self.report({'WARNING'}, "No actions selected for export")
             return {'CANCELLED'}
         
-        self.report({'INFO'}, f"Starting batch export of {total_count} animations...")
         start_time = time.perf_counter()
         
         export_count = 0
@@ -810,10 +812,13 @@ class SUB_OP_batch_export_anim(BatchOperator, AnimationExport, Operator):
         guard = layers.snapshot(obj, context) if (layered or nla or native_overlays) else nullcontext()
         modal = getattr(self, '_batch_timer', None) is not None
         with Progress(context, total=total_count, label='Exporting animations', cancellable=True, modal=modal) as progress, guard:
-            progress.update(0, 'Checking actions')
-            yield SHOW_PROGRESS
-            if progress.cancel_requested:
-                return {'CANCELLED'}
+            doctor_state = getattr(context.scene, 'sub_doctor', None)
+            if doctor_state is not None and doctor_state.run_before_export:
+                progress.update(0, 'Checking actions')
+                yield SHOW_PROGRESS
+                if progress.cancel_requested:
+                    self.report({'WARNING'}, "Batch export cancelled during preflight checks")
+                    return {'CANCELLED'}
             actions = [item.action for item in selected_actions]
             if modal:
                 from ..doctor.ui import preflight_steps
@@ -823,6 +828,8 @@ class SUB_OP_batch_export_anim(BatchOperator, AnimationExport, Operator):
                 ready = preflight(context, self, 'ANIM', actions=actions)
             if not ready:
                 return {'CANCELLED'}
+            ssp.last_anim_export_dir = self.directory
+            self.report({'INFO'}, f"Starting batch export of {total_count} animations...")
             if not apply_layers:
                 for track in native_overlays:
                     track.mute = True
@@ -1683,8 +1690,9 @@ def _export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: b
             node = node_name_to_node.get(bone.name)
             if node is None:
                 continue
+            has_export_parent = bone.parent is not None and bone.parent.name in export_names
             rest = bone.bone.matrix_local
-            if bone.parent:
+            if has_export_parent:
                 rest = bone.parent.bone.matrix_local.inverted_safe() @ rest
             transforms = sampled.get(bone.name)
             if transforms is None:
@@ -1694,7 +1702,7 @@ def _export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: b
             for index, (location, rotation, scale) in enumerate(transforms):
                 if index and index % 256 == 0:
                     yield
-                if min(scale) <= 0.00001:
+                if any(v <= 0.00001 for v in scale):
                     frame = first_blender_frame + index
                     negative = {axis for axis, v in zip('XYZ', scale) if v < 0}
                     if negative:
@@ -1713,7 +1721,7 @@ def _export_model_anim_fast_steps(context, operator: bpy.types.Operator, arma: b
                     location = (0.0, 0.0, 0.0)
                 basis = Matrix.Translation(location) @ rotation.to_matrix().to_4x4() @ Matrix.Diagonal((*scale, 1.0))
                 blender_pose = rest @ basis
-                if bone.parent is None:
+                if not has_export_parent:
                     smash_rel_matrix = get_smash_root_matrix(blender_pose)
                 else:
                     smash_rel_matrix = get_smash_transform(blender_pose)

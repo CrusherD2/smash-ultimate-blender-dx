@@ -49,34 +49,24 @@ def _deformed_coordinates(context, obj, rig):
                 scratch.modifiers.remove(mod)
 
         # Blender cannot apply a modifier directly to a shape-keyed mesh.
-        # Deform the basis and every key independently, retaining the live keys.
+        # Evaluate the basis and every key through the matching Armature
+        # modifiers in stack order, retaining the live keys and modifiers.
         keys = obj.data.shape_keys
         if keys:
             scratch.shape_key_clear()
         blocks = keys.key_blocks if keys else (None,)
         results = []
         normals = None
-        with context.temp_override(object=scratch, active_object=scratch):
-            for block in blocks:
-                if block is not None:
-                    mesh.vertices.foreach_set("co", _coordinates(block.data))
-                    mesh.update()
-                if not results and mesh.has_custom_normals:
-                    # Capture evaluated basis normals before applying modifiers.
-                    # Later keys deform positions only and must not replace them.
-                    context.view_layer.update()
-                    evaluated = scratch.evaluated_get(context.evaluated_depsgraph_get())
-                    normals = _custom_normals(evaluated.data)
-                for mod in list(scratch.modifiers):
-                    name = mod.name
-                    if block is not None and block != blocks[-1]:
-                        # Keep a copy for the next shape.
-                        if 'FINISHED' not in bpy.ops.object.modifier_copy(modifier=name):
-                            raise RuntimeError(f"Could not duplicate {name} on {obj.name}")
-                    context.view_layer.update()
-                    if 'FINISHED' not in bpy.ops.object.modifier_apply(modifier=name):
-                        raise RuntimeError(f"Could not apply {name} on {obj.name}")
-                results.append(_coordinates(mesh.vertices))
+        for block in blocks:
+            if block is not None:
+                mesh.vertices.foreach_set("co", _coordinates(block.data))
+                mesh.update()
+            context.view_layer.update()
+            evaluated = scratch.evaluated_get(context.evaluated_depsgraph_get())
+            if not results and mesh.has_custom_normals:
+                # Capture evaluated basis normals; later keys deform positions only.
+                normals = _custom_normals(evaluated.data)
+            results.append(_coordinates(evaluated.data.vertices))
         return ([results[0], *results] if keys else results), normals
     finally:
         bpy.data.objects.remove(scratch, do_unlink=True)
@@ -104,6 +94,7 @@ class SUB_OT_apply_pose_as_rest_pose(bpy.types.Operator):
                 self.report({'ERROR'}, f"Cannot edit child mesh {obj.name}")
                 return {'CANCELLED'}
 
+        selected = [obj for obj in context.selected_objects if obj.name in context.view_layer.objects]
         try:
             if mode != 'OBJECT':
                 bpy.ops.object.mode_set(mode='OBJECT')
@@ -121,6 +112,13 @@ class SUB_OT_apply_pose_as_rest_pose(bpy.types.Operator):
                             original.extend(_coordinates(k.data) for k in mesh.shape_keys.key_blocks)
                         rollback.callback(_write_coordinates, mesh, original, _custom_normals(mesh))
                     _write_coordinates(obj.data, coords, normals)
+                # Isolate rig before entering Pose Mode so armature_apply never
+                # mutates other selected armatures whose meshes were not baked.
+                for obj in list(context.selected_objects):
+                    if obj != rig:
+                        obj.select_set(False)
+                rig.select_set(True)
+                context.view_layer.objects.active = rig
                 bpy.ops.object.mode_set(mode='POSE')
                 if 'FINISHED' not in bpy.ops.pose.armature_apply(selected=False):
                     raise RuntimeError("Could not apply the armature pose")
@@ -129,7 +127,15 @@ class SUB_OT_apply_pose_as_rest_pose(bpy.types.Operator):
             self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
         finally:
-            if rig.mode != mode:
+            if rig.mode != 'OBJECT':
+                bpy.ops.object.mode_set(mode='OBJECT')
+            for obj in list(context.selected_objects):
+                obj.select_set(False)
+            for obj in selected:
+                if obj.name in context.view_layer.objects:
+                    obj.select_set(True)
+            context.view_layer.objects.active = rig
+            if mode != 'OBJECT':
                 bpy.ops.object.mode_set(mode=mode)
         self.report({'INFO'}, f"Applied rest pose to {rig.name} and {len(targets)} mesh(es)")
         return {'FINISHED'}

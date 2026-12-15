@@ -436,4 +436,28 @@ def check_partial_cancel():
 
 
 check_partial_cancel()
+
+
+def check_floor_contact_constraints_preserved():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    obj = rig('FloorRig')
+    obj.data.bones['rest'].name = 'BL_SUB_IK_FootL'
+    obj.data.bones['child'].name = 'Trans'
+    solved = bpy.data.objects.new('FloorSolved', None)
+    bpy.context.collection.objects.link(solved)
+    solved['sub_floor_owner'] = obj
+    solve = obj.pose.bones['BL_SUB_IK_FootL'].constraints.new('IK')
+    solve.name = 'SUB IK Solve'
+    solve.target = solved
+    body = obj.pose.bones['Trans'].constraints.new('COPY_LOCATION')
+    body.name = 'SUB Floor Body Height'
+    body.target = solved
+    assert baker.is_rig_ik_constraint(obj, obj.pose.bones['BL_SUB_IK_FootL'], solve)
+    assert baker.is_rig_ik_constraint(obj, obj.pose.bones['Trans'], body)
+    action = clip(obj, 'FloorClip', sparse=True)
+    baker.bake_visual_actions(bpy.context, obj, obj, [action], parallel=False, keep_ik_bones=True)
+    assert not solve.mute and not body.mute
+
+
+check_floor_contact_constraints_preserved()
 print('ALL VISUAL BAKE TESTS PASSED')

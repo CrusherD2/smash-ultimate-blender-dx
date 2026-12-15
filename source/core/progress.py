@@ -90,19 +90,24 @@ class BatchOperator:
     def execute(self, context):
         steps = self.batch_steps(context)
         if bpy.app.background or not self.options.is_invoke or context.window is None:
-            return finish_steps(steps)
+            return finish_steps(steps) or {'FINISHED'}
         if _stack:
             self.report({'WARNING'}, 'Wait for the current operation to finish')
             return {'CANCELLED'}
         self._batch_steps = steps
         self._batch_timer = context.window_manager.event_timer_add(0.015, window=context.window)
-        context.window_manager.modal_handler_add(self)
+        try:
+            context.window_manager.modal_handler_add(self)
+        except Exception:
+            self.cancel(context)
+            raise
         return {'RUNNING_MODAL'}
 
     def modal(self, context, event):
-        if event.type == 'ESC':
-            if _stack and _stack[0].cancellable:
-                _stack[0].request_cancel()
+        if event.type == 'ESC' and event.value == 'PRESS':
+            if _stack:
+                if _stack[0].cancellable:
+                    _stack[0].request_cancel()
             else:
                 self.cancel(context)
                 return {'CANCELLED'}
@@ -324,6 +329,7 @@ def within(start, end):
 # Global status regions aren't in screen.areas. Remember them on normal draws
 # so a blocking operation can tag its window's bar before its first redraw.
 _status_regions = {}
+_registered = False
 
 
 @bpy.app.handlers.persistent
@@ -332,12 +338,16 @@ def _clear_status_regions(*_args):
 
 
 def register():
-    if not bpy.app.background:
+    global _registered
+    if not bpy.app.background and not _registered:
         bpy.types.STATUSBAR_HT_header.prepend(_draw_status_progress)
-        bpy.app.handlers.load_pre.append(_clear_status_regions)
+        if _clear_status_regions not in bpy.app.handlers.load_pre:
+            bpy.app.handlers.load_pre.append(_clear_status_regions)
+        _registered = True
 
 
 def unregister():
+    global _registered
     if not bpy.app.background:
         try:
             bpy.types.STATUSBAR_HT_header.remove(_draw_status_progress)
@@ -346,13 +356,22 @@ def unregister():
         if _clear_status_regions in bpy.app.handlers.load_pre:
             bpy.app.handlers.load_pre.remove(_clear_status_regions)
         _clear_status_regions()
+        _registered = False
 
 
 def _draw_status_progress(self, context):
     if context.window is None:
         return
-    _status_regions[context.window.as_pointer()] = context.region
-    if not _stack or context.window != _Root.status_window:
+    win_ptr = context.window.as_pointer()
+    _status_regions[win_ptr] = context.region
+    if not _stack or _Root.status_window is None:
+        return
+    try:
+        target_ptr = _Root.status_window.as_pointer()
+    except ReferenceError:
+        _Root.status_window = None
+        return
+    if win_ptr != target_ptr:
         return
     step = _stack[0]
     headline, _ = badge_lines()
@@ -532,12 +551,15 @@ def _redraw_cursor_region(context):
 
 
 def _redraw_all(context):
-    window = getattr(context, 'window', None)
-    screen = getattr(window, 'screen', None) if window is not None else None
-    if screen is None:
-        return
-    for area in screen.areas:
-        area.tag_redraw()
+    try:
+        window = getattr(context, 'window', None)
+        screen = getattr(window, 'screen', None) if window is not None else None
+        if screen is None:
+            return
+        for area in screen.areas:
+            area.tag_redraw()
+    except ReferenceError:
+        pass
 
 
 # -- drawing ------------------------------------------------------------------

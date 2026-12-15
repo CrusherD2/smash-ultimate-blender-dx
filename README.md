@@ -57,24 +57,18 @@ After updating native plugins, **fully quit and reopen Blender** (F3 reload isn'
 
 ## Features
 
-Show progress in the status bar and release it when GIF capture is cancelled.
-
-Panels in the 3D Viewport's **Ultimate** sidebar tab (`N`) have a small **?** button in their header linking straight to docs (you can turn those off in add-on preferences). Hover any control for a quick tooltip.
+Panels in the 3D Viewport's **Ultimate** sidebar tab (`N`) have a small **?** button in their header linking straight to docs (you can turn those off in add-on preferences). Hover any control for a quick tooltip. Long operations report progress in Blender's bottom status bar, and batch imports/edits let Blender redraw between items so you can press **Esc** to stop while keeping finished work.
 
 ### Animation Importer and Exporter
-
-Animation export uses evaluated rig samples directly and lets Blender redraw during batch processing.
 
 ![Ultimate tab: model and animation importer](docs/readme/ultimate-tab.png)
 
 - **Folders & multi-select:** Browse single `.nuanmb` files or add animation folders (including parent folders, symlinks, and Windows junctions). Remembered folders stay saved per armature in the `.blend`, with Ctrl/Shift multi-select and **Import Selected / All** (transform, material, and visibility options).
 - **Automatic rig matching:** Importing transforms onto a rig with IK, finger sliders, or custom components fits those controls to the incoming motion automatically, for single and batch imports alike.
-- **Batch export & presets:** Export the active action or batch-export checked actions to any loaded folder. Includes bone override lists, a **Thrown** keep-list preset (omits fingers/helpers and strips location keys), and `Purge Current` / `Purge All Anims` for unused visibility tracks.
+- **Batch export & presets:** Export the active action or batch-export checked actions to any loaded folder (using evaluated rig samples directly and yielding during batch preflight checks and writes). Includes bone override lists, a **Thrown** keep-list preset (omits fingers/helpers and strips location keys), and `Purge Current` / `Purge All Anims` for unused visibility tracks.
 - **Motion List integration:** The **Ultimate Motion List** panel reads and updates `motion_list.bin/.yml/.yaml` alongside exports — cancel frames as timeline markers, blend frames, and Turn/Loop/Move flags. See [Motion list integration](docs/motion-list.md).
 
 ### Raw Animations
-
-Press Esc between items during batch imports and edits to keep finished work.
 
 Use **Ultimate → Anim → Animation I/O → Raw** when you want to save and re-edit unbaked, sparse keyframe clips (`.rawanim`) instead of working back from baked `.nuanmb` files.
 
@@ -98,8 +92,6 @@ Runs 18 preflight checks before model or animation export (materials, texture di
 
 ### Animation Tools
 
-Start Animation Scroll without a selection. Scrolling follows the selected armature.
-
 ![Animation rig controls on Mario](docs/readme/animation-rig.png)
 
 - **Animation Rig & Rig Extras:** One-click control rig on any `smush_blender_import` armature with optional arm/leg IK (including extra arms like `HandL2`), **Finger Sliders** (sliders, Smash finger circles, or both), and **Eye Look** (`BL_EyeLook` driving `CustomVector31`). Add or **Bake & Remove** IK, Eyes, Fingers, and Custom Components individually anytime.
@@ -109,7 +101,7 @@ Start Animation Scroll without a selection. Scrolling follows the selected armat
 - **Loop & Transition Lab:** Scores loop seams per bone with a viewport heatmap, fixes endpoints and tangents (**Reconcile Endpoints** / **Match Tangents**), and previews loops or game-style A → B transitions. See [Loop & Transition Lab](docs/loop-transition-lab.md).
 - **Poses, Mirroring & Utilities:** Includes an **Idle Pose Library**, **User Poses**, Y/X/Z **Mirror Animation** (single or all loaded actions, including **Smash Y Anim Flip**), **Rotate Animation**, **Port Visibility Animation**, and quick helpers under **Misc Anim Stuff** (Transfer Hip to Trans, Ground Character, Remove Swing Anim, and more).
 - **Animation Layers & NLA:** Works with plain NLA tracks and with the separate *Animation Layers* add-on (if you own it), including synced material, visibility, and camera data layers so `.nuanmb` export matches every unmuted layer in the viewport.
-- **Action Navigation & Captures:** On the Action Editor header, use **Start Animation Scroll** (mouse wheel through actions), **Start Sequence**, `Ctrl+Up`/`Ctrl+Down`, Timeline FPS presets, or **GIF or Photo** to copy transparent screenshots and 30/60 FPS GIFs right to the clipboard.
+- **Action Navigation & Captures:** On the Action Editor header, use **Start Animation Scroll** (can start with no selection and follows the selected armature as you mouse wheel through actions), **Start Sequence**, `Ctrl+Up`/`Ctrl+Down`, Timeline FPS presets, or **GIF or Photo** to copy transparent screenshots and 30/60 FPS GIFs right to the clipboard.
 
 ### Smash Toolbar
 
@@ -117,11 +109,9 @@ Switch any Blender editor area to **Smash Toolbar** to build a strip of your fav
 
 ### Model Tools
 
-- In **Model Tools > Whole Armature**, use **Apply Pose as Rest Pose** to update child meshes and their shape keys. It uses enabled Armature modifiers for the selected rig and keeps the modifier stacks intact.
-
 ![Model Tools and the rest of the Ultimate tab](docs/readme/model-tools.png)
 
-- Limit weights to 4, mirror vertex groups/meshes, unstack UVs, convert shape keys to meshes, **Bulk Blend from Shape** (also in Edit Mode under **Vertex → Bulk Blend from Shape** to blend selected vertices from any shape key across all shape keys at once, with Basis, source, and lock controls), clean up unweighted/selected bones, copy bone roll, and refresh bone display.
+- Limit weights to 4, mirror vertex groups/meshes, unstack UVs, convert shape keys to meshes, **Bulk Blend from Shape** (also in Edit Mode under **Vertex → Bulk Blend from Shape** to blend selected vertices from any shape key across all shape keys at once, with Basis, source, and lock controls), **Apply Pose as Rest Pose** (under **Whole Armature**, bakes enabled Armature modifiers into child meshes, shape keys, and custom normals while keeping modifier stacks intact), clean up unweighted/selected bones, copy bone roll, and refresh bone display.
 - **Magic Exo Skel Maker** lives inside Model Tools (build, preview modifiers, un-exo, bone align, weight transfer, and cleanup).
 - **VIS Mesh Bake:** Bake facial poses into new Smash vis meshes with transferred weights and linked visibility tracks.
 - **`flip.prc` Export:** Generate `flip.prc` alongside `update.prc` from a vanilla reference for custom bones, FLIP meshes, left/right materials, and swing bones.
@@ -136,9 +126,9 @@ Open **Resize Textures** from any Ultimate material to downsample (halve dimensi
 
 ### Materials
 
-- In the **Solid** shading popover, choose **Texture** for original textures with animated eyes or **Smash** for material tinting and skin shading. The choice affects textured views of the scene. Both keep your lighting. **Smash Studio** is an optional studio light.
-
 Edit Ultimate shader booleans, floats, vectors, textures, samplers, blend states, and rasterizer states under **Material Properties → Ultimate Material Data**, copy settings from another material, or reload materials from disk with [Material Re-Importer](docs/material-reimporter.md).
+
+- **Solid Shading Preview:** In the **Solid** shading popover, choose **Texture** for original textures with animated eyes or **Smash** for material tinting and skin shading (both keep your lighting, and **Smash Studio** is available as an optional studio light).
 
 ### Swing Physics
 
@@ -162,9 +152,10 @@ Compact floating window (stays on top on Windows unless you toggle **Front** off
 
 ### Retargeting
 
-- In retargeting Step 3, check the mappings before continuing to Bind. **Auto Populate Finger** follows the chain from a mapped joint or selected base bone. A mapped **Lower Spine** appears in Core so you can change or clear it.
-
 Embeds Expy Kit in a six-step workflow (**Groundwork → Line Up → Map Bones → Bind → Check the Motion → Bake**) with an optional **Guided Mode**, Smash / `SmashIK` auto-presets, saved bone-map presets, non-destructive transform offsets, pose/foot/toe matching, and batch action baking.
+
+- **Step 3 Mapping Tools:** Review mappings before continuing to Bind, use **Auto Populate Finger** to fill chains from a mapped joint or selected base bone, mirror sides without an active bone, and edit or clear a populated **Lower Spine** in Core.
+- **Bake Actions:** Bakes object motion onto root bones such as `Trans` (re-bake older clips to replace object keys) and keeps IK controls editable when **Keep IK Bones** is enabled.
 
 ### Stage Tools
 
@@ -173,16 +164,12 @@ Embeds Expy Kit in a six-step workflow (**Groundwork → Line Up → Map Bones �
 
 ### Animation Data and Blender 5
 
-- **Bake Actions** puts object motion on root bones such as `Trans`. Enable **Keep IK Bones** to edit the IK controls afterward. Re-bake older clips to replace object keys.
-
 - Full Blender 5.x Action Slots / F-Curve support with automatic SAP action sync so visibility and material tracks stay attached to the active animation.
 - `ParamLabels.csv` lives outside the add-on folder (`%APPDATA%/Smash Ultimate Labels` on Windows) so updates never wipe custom hashes, with **Append New Hashes** for quick batch additions.
 
 ### Studio Hub
 
-Compact Studio Hub tabs share the available width and keep help on the right.
-
-The Ultimate tab opens with five workflow tabs — **Model**, **Anim**, **Rig**, **Prep**, and **Stage** — and shows only the panels for the tab you pick:
+The Ultimate tab opens with five workflow tabs — **Model**, **Anim**, **Rig**, **Prep**, and **Stage** — and shows only the panels for the tab you pick (narrow sidebars distribute the five icon tabs evenly with the help button on the right):
 
 - **Model**: Model I/O (Import | Export), Materials & Renamer, Model Tools, Armature Collection Presets
 - **Anim**: Animation I/O (Import | Export | Raw), Poses, Mirror & Utilities, Loop & Transition Lab, Retargeting

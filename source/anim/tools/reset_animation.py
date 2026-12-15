@@ -40,11 +40,11 @@ class SUB_OT_reset_bone_locations(BatchOperator, Operator):
         if self.reset_all_animations:
             return BatchOperator.execute(self, context)
         armature = context.object
-        if not armature.animation_data or not armature.animation_data.action:
-            self.report({'ERROR'}, "Armature must have an action/animation")
-            return {'CANCELLED'}
         from ..layers import anim_layers_compat
         with anim_layers_compat.plain_action_mode(armature, context):
+            if not armature.animation_data or not armature.animation_data.action:
+                self.report({'ERROR'}, "Armature must have an action/animation")
+                return {'CANCELLED'}
             return self._reset_bone_locations_for_action(context, armature, armature.animation_data.action)
 
     def batch_steps(self, context):

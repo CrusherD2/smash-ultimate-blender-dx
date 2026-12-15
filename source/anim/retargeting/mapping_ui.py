@@ -153,10 +153,12 @@ class SUB_OT_retarget_populate_finger(bpy.types.Operator):
             if not chain[i]:
                 self.report({'WARNING'}, f'No unique next bone after {chain[i - 1].name}. Pick slot {i + 1} manually')
                 break
+        filled = 0
         for slot, name, bone in zip(FINGER_SLOTS, names, chain):
             if bone and not name:
                 setattr(group, slot, bone.name)
-        return {'FINISHED'}
+                filled += 1
+        return {'FINISHED'} if filled else {'CANCELLED'}
 
 
 def _pick_button(layout, attr_name: str, slot_name: str, sub_attr_name: str = ''):

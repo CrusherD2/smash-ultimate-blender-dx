@@ -82,10 +82,21 @@ def _linear_pixels(image):
     return pixels
 
 
-@lru_cache(maxsize=4)
+_motion_pixel_cache = OrderedDict()
+
+
 def _motion_pixels(image, state):
-    # The state includes the source revision, so edits invalidate the read.
-    return _linear_pixels(image)
+    # Key on immutable metadata (excluding wrap mode), never live StructRNA objects.
+    key = (*state[:4], state[5])
+    pixels = _motion_pixel_cache.get(key)
+    if pixels is not None:
+        _motion_pixel_cache.move_to_end(key)
+        return pixels
+    pixels = _linear_pixels(image)
+    _motion_pixel_cache[key] = pixels
+    if len(_motion_pixel_cache) > 4:
+        _motion_pixel_cache.popitem(last=False)
+    return pixels
 
 
 def _source_pixels(image, motion_state):
@@ -236,7 +247,8 @@ def _eye_transform(material, arma, scene, poses=None):
     from ...rig.facial import eye_rig
     if arma is not None:
         ssp = getattr(scene, 'sub_scene_properties', None)
-        if eye_rig.has_eye_look_controls(arma) and ssp and ssp.eye_look_live_preview:
+        if (eye_rig.is_eye_material(material) and eye_rig.has_eye_look_controls(arma)
+                and ssp and ssp.eye_look_live_preview):
             if poses is None:
                 poses = {}
             if arma not in poses:
@@ -473,7 +485,8 @@ def update_material(material, meshes, arma=None, scene=None, *, check_uv=True,
                 gain = 4.0 * wrapped * weight * weight
                 if skin_key:
                     # Opaque eyes can use contiguous RGBA math. Alpha is reset below.
-                    skin_terms = (np.broadcast_to(fill, color.shape).copy(),
+                    fill_array = np.asarray(fill, dtype=np.float32)
+                    skin_terms = (np.broadcast_to(fill_array, color.shape).copy(),
                                   np.asarray((*tint, 0), dtype=np.float32) * gain)
                 else:
                     rgb = color[..., :3]
@@ -493,7 +506,7 @@ def update_material(material, meshes, arma=None, scene=None, *, check_uv=True,
             color[...,3] = 1.0
         if frame_key is not None:
             _eye_frames[frame_key] = color
-            if len(_eye_frames) > 128:  # 32 MiB at 128? float RGBA.
+            if len(_eye_frames) > 128:  # 32 MiB at 128² float RGBA.
                 _eye_frames.popitem(last=False)
         node = _publish(material, color)
         _cache[pointer] = {'key': key, 'geometry': geometry_key, 'uv': (uv,second) if layered else None,
@@ -665,10 +678,11 @@ def _classify(entries, scene):
     live = bool(getattr(getattr(scene, 'sub_scene_properties', None), 'eye_look_live_preview', False))
     for entry in entries.values():
         arma = entry['arma']
-        entry['poll'] = entry['live'] or bool(entry['eye'] and live and arma
+        is_eye = eye_rig.is_eye_material(entry['material'])
+        entry['poll'] = entry['live'] or bool(entry['eye'] and is_eye and live and arma
                                                and eye_rig.has_eye_look_controls(arma))
         entry['dynamic'] = entry['poll'] or any(animated(data, path) for data, path in entry['readers'])
-        entry['enabled'] = (scene.sub_smash_solid or eye_rig.is_eye_material(entry['material'])
+        entry['enabled'] = (scene.sub_smash_solid or is_eye
                             or (entry['eye'] and entry['dynamic']))
 
 
@@ -865,7 +879,7 @@ def _clear_preview_cache():
     _cache.clear()
     _motion_until.clear()
     _eye_frames.clear()
-    _motion_pixels.cache_clear()
+    _motion_pixel_cache.clear()
     _revisions.clear()
     _mesh_revisions.clear()
     _uv_signatures.clear()
@@ -962,33 +976,43 @@ def _offer_studio_light():
     # Blender deletes user-defined light files when removed in Preferences.
     # Only hand it a disposable copy, never the installed add-on asset.
     global _light_directory
+    directory = None
     try:
         lights = bpy.context.preferences.studio_lights
         path = Path(__file__).with_name(_STUDIO_LIGHT)
         if lights.get(_STUDIO_LIGHT) or not path.is_file():
             return
-        _light_directory = tempfile.TemporaryDirectory(prefix='sub-light-')
-        copy = Path(_light_directory.name) / path.name
+        directory = tempfile.TemporaryDirectory(prefix='sub-light-')
+        copy = Path(directory.name) / path.name
         copy.write_bytes(path.read_bytes())
         lights.load(str(copy), 'STUDIO')
+        _light_directory = directory
     except Exception:
+        if directory is not None:
+            try:
+                directory.cleanup()
+            except OSError:
+                pass
         _log.exception('Could not offer Smash Studio light')
 
 
 def _remove_studio_light():
     global _light_directory
-    if _light_directory is None:
+    directory, _light_directory = _light_directory, None
+    if directory is None:
         return
     try:
         lights = bpy.context.preferences.studio_lights
         light = lights.get(_STUDIO_LIGHT)
-        if light and Path(light.path) == Path(_light_directory.name) / _STUDIO_LIGHT:
+        if light and Path(light.path).resolve() == (Path(directory.name) / _STUDIO_LIGHT).resolve():
             lights.remove(light)
     except Exception:
         _log.exception('Could not remove Smash Studio light')
     finally:
-        _light_directory.cleanup()
-        _light_directory = None
+        try:
+            directory.cleanup()
+        except OSError:
+            _log.exception('Could not clean up temporary Smash Studio light directory')
 
 
 def _timer():
@@ -1004,7 +1028,7 @@ def _timer():
                                       for token, entry in _index['entries'].items()):
             return 1/60
         if not _engaged:
-            _motion_pixels.cache_clear()
+            _motion_pixel_cache.clear()
     return .1
 
 
@@ -1045,11 +1069,13 @@ class SUB_OT_solid_color(bpy.types.Operator):
 def _draw_color_picker(self, context):
     # Blender's color_type enum is fixed. Keep the native buttons for all
     # other modes and split TEXTURE into two mutually exclusive choices.
-    if context.space_data.type != 'VIEW_3D':
-        return _original_color_picker(self, context)
+    if getattr(context.space_data, 'type', None) != 'VIEW_3D':
+        if _original_color_picker is not None:
+            return _original_color_picker(self, context)
+        return None
     shading = context.space_data.shading
     textured = shading.color_type == 'TEXTURE'
-    smash = context.scene.sub_smash_solid
+    smash = bool(getattr(context.scene, 'sub_smash_solid', False))
     col = self.layout.column(align=True)
     items = shading.bl_rna.properties['color_type'].enum_items
     for i, item in enumerate(items):
