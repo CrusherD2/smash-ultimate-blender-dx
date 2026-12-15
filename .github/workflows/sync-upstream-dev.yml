@@ -1,0 +1,36 @@
+name: Sync upstream dev
+
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream-dev
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'CrusherD2/smash-ultimate-blender-dx' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: dev
+          fetch-depth: 0
+      - name: Merge joobert/dev into the fork
+        run: |
+          git fetch --no-tags https://github.com/joobert/smash-ultimate-blender-dx.git refs/heads/dev
+          upstream=$(git rev-parse FETCH_HEAD)
+          if git merge-base --is-ancestor "$upstream" HEAD; then
+            echo "Already up to date with upstream dev at $upstream."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git merge --no-edit -m "Merge joobert/dev into dev" "$upstream"
+          git push origin HEAD:refs/heads/dev
