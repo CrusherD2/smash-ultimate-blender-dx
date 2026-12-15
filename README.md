@@ -61,6 +61,8 @@ Panels in the 3D Viewport's **Ultimate** sidebar tab (`N`) have a small **?** bu
 
 ### Animation Importer and Exporter
 
+Animation export uses evaluated rig samples directly and lets Blender redraw during batch processing.
+
 ![Ultimate tab: model and animation importer](docs/readme/ultimate-tab.png)
 
 - **Folders & multi-select:** Browse single `.nuanmb` files or add animation folders (including parent folders, symlinks, and Windows junctions). Remembered folders stay saved per armature in the `.blend`, with Ctrl/Shift multi-select and **Import Selected / All** (transform, material, and visibility options).
