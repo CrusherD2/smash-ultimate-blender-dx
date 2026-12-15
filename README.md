@@ -72,6 +72,8 @@ Panels in the 3D Viewport's **Ultimate** sidebar tab (`N`) have a small **?** bu
 
 ### Raw Animations
 
+Press Esc between items during batch imports and edits to keep finished work.
+
 Use **Ultimate → Anim → Animation I/O → Raw** when you want to save and re-edit unbaked, sparse keyframe clips (`.rawanim`) instead of working back from baked `.nuanmb` files.
 
 - Browse a `rawanims` folder (auto-discovered beside fighter `motion/body` folders) and import selected, all, or individual files.

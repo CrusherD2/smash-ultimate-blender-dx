@@ -23,6 +23,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Model Tools moves to the Model tab and splits into Mesh and Armature tabs that follow the active object; each group says once what it needs, and Roll Value Copier and Magic Exo Skel Maker fold away on the Armature tab.
 - Apply a whole-armature pose as the rest pose while preserving mesh modifiers, custom normals and shape keys.
 - **Bulk Blend from Shape** (`Vertex -> Bulk Blend from Shape` in Mesh Edit Mode and **Model Tools -> Mesh -> Shape Keys**) blends selected vertices from any shape key across all shape keys at once, matching Blender's Blend/Add behavior with options for Include Basis, Include Source Shape, and Skip Locked plus single-step Undo.
+- Press Esc between items during batch imports and edits to keep finished work.
 - Materials & Renamer combines Re-Import, Copy (sharing one target armature), and Renamer modes, with Convert to Principled BSDF always at the bottom.
 - Choose Smash in Solid shading for material colors and skin shading, or keep Texture for animated eyes.
 
