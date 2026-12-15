@@ -159,6 +159,8 @@ Embeds Expy Kit in a six-step workflow (**Groundwork → Line Up → Map Bones �
 
 ### Animation Data and Blender 5
 
+- **Bake Actions** puts object motion on root bones such as `Trans`. Enable **Keep IK Bones** to edit the IK controls afterward. Re-bake older clips to replace object keys.
+
 - Full Blender 5.x Action Slots / F-Curve support with automatic SAP action sync so visibility and material tracks stay attached to the active animation.
 - `ParamLabels.csv` lives outside the add-on folder (`%APPDATA%/Smash Ultimate Labels` on Windows) so updates never wipe custom hashes, with **Append New Hashes** for quick batch additions.
 

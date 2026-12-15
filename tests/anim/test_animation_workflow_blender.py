@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import importlib
 import tempfile
 import time
+from mathutils import Matrix
 
 # Reuse the isolated profile and actual add-on registration fixture.
 fixture = Path(__file__).resolve().parents[1] / 'core' / 'test_addon_registration_blender.py'
@@ -148,6 +149,47 @@ with tempfile.TemporaryDirectory() as folder:
 bpy.context.view_layer.objects.active = obj
 assert bpy.ops.sub.refresh_actions() == {'FINISHED'}
 assert ssp.action_export_list and not any(item.export for item in ssp.action_export_list)
+
+# Object motion and existing Trans animation must compose in the exported pose.
+baker = importlib.import_module(MODULE + '.source.anim.retargeting.fast_bake')
+curves = importlib.import_module(MODULE + '.source.anim.fcurve_compat')
+for sparse in (False, True):
+    bpy.ops.object.armature_add()
+    rig = bpy.context.object
+    root = rig.pose.bones[0]
+    root.name = 'Trans'
+    for frame in (1, 3):
+        rig.location = (5 + frame, 2, 1)
+        rig.rotation_euler.z = frame * 0.2
+        rig.scale = (1 + frame * 0.1,) * 3
+        root.location.y = frame * 0.5
+        root.keyframe_insert('location', frame=frame)
+        for path in ('location', 'rotation_euler', 'scale'):
+            rig.keyframe_insert(path, frame=frame)
+    reference = []
+    for frame in range(1, 4):
+        bpy.context.scene.frame_set(frame)
+        reference.append(rig.matrix_world @ root.matrix)
+    # Every object component is keyed. Export must include the full motion,
+    # independent of which animated frame happened to be selected.
+    placement = Matrix.Identity(4)
+    pairs = baker.bake_visual_actions(bpy.context, rig, rig, [rig.animation_data.action],
+                                      parallel=False, skip_unkeyed=sparse)
+    paths = {fc.data_path for fc in curves.get_all_action_fcurves(pairs[0][1], id_type='OBJECT')}
+    assert paths and all(path.startswith('pose.bones["Trans"].') for path in paths), paths
+    for frame, expected in enumerate(reference, 1):
+        bpy.context.scene.frame_set(frame)
+        for actual, wanted in ((rig.matrix_world, placement), (rig.matrix_world @ root.matrix, expected)):
+            assert max(abs(a - b) for r, s in zip(actual, wanted) for a, b in zip(r, s)) < 2e-5
+    messages = []
+    reporter = SimpleNamespace(report=lambda type, message: messages.append(message))
+    with tempfile.TemporaryDirectory() as folder:
+        output = Path(folder) / 'root.nuanmb'
+        export.export_model_anim_fast(bpy.context, reporter, rig, str(output), True, False, False, 1, 3)
+        assert not any('Object Mode' in message for message in messages), messages
+        anim = export.ssbh_data_py.anim_data.read_anim(str(output))
+        values = next(n.tracks[0].values for g in anim.groups for n in g.nodes if n.name == 'Trans')
+        assert len(values) == 3 and list(values[0].translation) != list(values[-1].translation)
 
 addon_utils.disable(MODULE, default_set=False, handle_error=on_error)
 assert not errors, errors
