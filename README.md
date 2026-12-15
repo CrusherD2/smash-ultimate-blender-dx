@@ -111,6 +111,8 @@ Switch any Blender editor area to **Smash Toolbar** to build a strip of your fav
 
 ### Model Tools
 
+- In **Model Tools > Whole Armature**, use **Apply Pose as Rest Pose** to update child meshes and their shape keys. It uses enabled Armature modifiers for the selected rig and keeps the modifier stacks intact.
+
 ![Model Tools and the rest of the Ultimate tab](docs/readme/model-tools.png)
 
 - Limit weights to 4, mirror vertex groups/meshes, unstack UVs, convert shape keys to meshes, **Bulk Blend from Shape** (also in Edit Mode under **Vertex → Bulk Blend from Shape** to blend selected vertices from any shape key across all shape keys at once, with Basis, source, and lock controls), clean up unweighted/selected bones, copy bone roll, and refresh bone display.
