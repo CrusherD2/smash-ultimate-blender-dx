@@ -163,6 +163,29 @@ with tempfile.TemporaryDirectory() as folder:
 # Generator cancellation and temporary IK action restoration are covered by
 # test_ik_workflow_regressions_blender.py.
 
+reporter = SimpleNamespace(report=lambda *args: None)
+# Stacked clamped scales must not make child export depend on an
+# invertible world-space pose of the last frame.
+bpy.ops.object.armature_add(enter_editmode=True)
+chain = bpy.context.object
+parent = chain.data.edit_bones[0]
+for index in range(10):
+    child = chain.data.edit_bones.new(f'Joint{index}')
+    child.head = parent.tail
+    child.tail = child.head + parent.vector
+    child.parent = parent
+    parent = child
+bpy.ops.object.mode_set(mode='POSE')
+for bone in chain.pose.bones:
+    bone.scale = (0, 0, 0)
+    bone.keyframe_insert('scale', frame=1)
+bpy.ops.object.mode_set(mode='OBJECT')
+with tempfile.TemporaryDirectory() as folder:
+    path = Path(folder) / 'chain.nuanmb'
+    export.export_model_anim_fast(bpy.context, reporter, chain, str(path), True, False, False, 1, 1)
+    result = export.ssbh_data_py.anim_data.read_anim(str(path))
+    assert any(node.name == 'Joint9' for group in result.groups for node in group.nodes)
+
 # The batch exporter's refresh leaves every listed action unchecked.
 bpy.context.view_layer.objects.active = obj
 assert bpy.ops.sub.refresh_actions() == {'FINISHED'}
