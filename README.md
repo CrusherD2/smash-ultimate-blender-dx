@@ -92,6 +92,8 @@ Runs 18 preflight checks before model or animation export (materials, texture di
 
 ### Animation Tools
 
+Start Animation Scroll without a selection. Scrolling follows the selected armature.
+
 ![Animation rig controls on Mario](docs/readme/animation-rig.png)
 
 - **Animation Rig & Rig Extras:** One-click control rig on any `smush_blender_import` armature with optional arm/leg IK (including extra arms like `HandL2`), **Finger Sliders** (sliders, Smash finger circles, or both), and **Eye Look** (`BL_EyeLook` driving `CustomVector31`). Add or **Bake & Remove** IK, Eyes, Fingers, and Custom Components individually anytime.

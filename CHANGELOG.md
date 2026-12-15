@@ -18,6 +18,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Panel Presets are removed; the Studio Hub tabs replace them, and a saved Panel Presets Smash Toolbar button is hidden.
 - Animation Rig & IK splits into Anim Rig and IK Tools modes with flat collapsible sections for Custom IK Bones, Live Floor Contact, Pin in Place, and Bulk IK.
 - Poses, Mirror & Utilities puts Mirror and Rotate side by side and combines the Idle Pose Library and User Poses behind one switch.
+- Start Animation Scroll without a selection. Scrolling follows the selected armature.
 - Model Tools moves to the Model tab and splits into Mesh and Armature tabs that follow the active object; each group says once what it needs, and Roll Value Copier and Magic Exo Skel Maker fold away on the Armature tab.
 - **Bulk Blend from Shape** (`Vertex -> Bulk Blend from Shape` in Mesh Edit Mode and **Model Tools -> Mesh -> Shape Keys**) blends selected vertices from any shape key across all shape keys at once, matching Blender's Blend/Add behavior with options for Include Basis, Include Source Shape, and Skip Locked plus single-step Undo.
 - Materials & Renamer combines Re-Import, Copy (sharing one target armature), and Renamer modes, with Convert to Principled BSDF always at the bottom.
