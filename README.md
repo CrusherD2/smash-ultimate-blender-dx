@@ -150,6 +150,8 @@ Compact floating window (stays on top on Windows unless you toggle **Front** off
 
 ### Retargeting
 
+- In retargeting Step 3, check the mappings before continuing to Bind. **Auto Populate Finger** follows the chain from a mapped joint or selected base bone. A mapped **Lower Spine** appears in Core so you can change or clear it.
+
 Embeds Expy Kit in a six-step workflow (**Groundwork → Line Up → Map Bones → Bind → Check the Motion → Bake**) with an optional **Guided Mode**, Smash / `SmashIK` auto-presets, saved bone-map presets, non-destructive transform offsets, pose/foot/toe matching, and batch action baking.
 
 ### Stage Tools
