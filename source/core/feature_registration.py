@@ -53,6 +53,7 @@ from ..rig.ik import ik_rig_upgrade
 from ..rig.ik import custom_ik
 from ..rig.components import custom_components
 from ..model.tools import mirror_bone
+from ..model.tools import bulk_blend_from_shape
 from ..ui import performance_probe
 from ..ui import smash_toolbar
 from ..anim import anim_preview_objects
@@ -87,6 +88,7 @@ def register():
     # Register mirror_animation
     _register_module(mirror_animation)
     _register_module(mirror_bone)
+    _register_module(bulk_blend_from_shape)
 
     _register_module(roll_copy)
     _register_module(stage_tools)
@@ -168,6 +170,7 @@ def unregister():
 
     # Unregister mirror_animation
     _unregister_module(mirror_animation)
+    _unregister_module(bulk_blend_from_shape)
     _unregister_module(mirror_bone)
     
     # Unregister FK/IK modules (reverse order)

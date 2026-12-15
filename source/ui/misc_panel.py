@@ -474,14 +474,40 @@ class SUB_PT_model_tools(Panel):
         sub.enabled = can_unstack
         sub.operator("sub.unstack_uv_islands", text="Unstack UV Islands")
 
-        col = SUB_PT_model_tools._group(layout, "Shape Keys", has_mesh and object_mode, "Ready", need)
-        col.enabled = object_mode
-        split = col.split(factor=0.3, align=True)
+        edit_mesh_mode = context.mode == 'EDIT_MESH'
+        edit_mesh = context.edit_object if edit_mesh_mode else active
+        has_shape_keys = bool(
+            edit_mesh
+            and edit_mesh.type == 'MESH'
+            and edit_mesh.data
+            and edit_mesh.data.shape_keys
+            and len(edit_mesh.data.shape_keys.key_blocks) >= 2
+        )
+        shape_keys_ready = has_mesh and (object_mode or (edit_mesh_mode and has_shape_keys))
+        sk_need = (
+            "Select a mesh"
+            if not has_mesh
+            else ("Add shape keys" if edit_mesh_mode and not has_shape_keys else "Object or Edit Mode")
+        )
+        col = SUB_PT_model_tools._group(layout, "Shape Keys", shape_keys_ready, "Ready", sk_need)
+        sub = col.column(align=True)
+        sub.enabled = object_mode
+        split = sub.split(factor=0.3, align=True)
         split.alignment = 'RIGHT'
         split.label(text="Prefix")
         split.prop(ssp, "shape_keys_prefix", text="")
+        sub.separator(factor=0.5)
+        sub.operator(
+            "sub.convert_shape_keys_to_meshes",
+            text="Convert Shape Keys to Meshes" if object_mode else "Convert Shape Keys to Meshes (Object Mode)",
+        )
         col.separator(factor=0.5)
-        col.operator("sub.convert_shape_keys_to_meshes", text="Convert Shape Keys to Meshes")
+        sub = col.row(align=True)
+        sub.enabled = edit_mesh_mode and has_shape_keys
+        sub.operator(
+            "sub.bulk_blend_from_shape",
+            text="Bulk Blend from Shape" if edit_mesh_mode else "Bulk Blend from Shape (Edit Mode)",
+        )
 
     @staticmethod
     def _draw_armature_tools(layout, context, ssp):
@@ -535,6 +561,7 @@ class SUB_PT_model_tools(Panel):
                 actions.operator("sub.set_unmatched_rolls")
                 actions.operator("sub.clear_unmatched_rolls", text="", icon="X")
 
+        layout.operator("sub.apply_pose_as_rest_pose")
         layout.separator(factor=0.5)
         body = _section(layout, "sub_model_roll_copier", "Roll Value Copier", icon="BONE_DATA")
         if body is not None:
