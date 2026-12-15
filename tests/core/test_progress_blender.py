@@ -135,5 +135,30 @@ assert (out / 'progress_col.nutexb').is_file() and (out / 'progress_nor.nutexb')
 assert any(abs(value - 0.5) < 1e-9 for value in seen) and seen == sorted(seen), seen
 progress._Root.refresh = classmethod(real_refresh)
 
+from unittest.mock import patch
+# Cancel before any work, then cancel after the first light set has loaded.
+stage = importlib.import_module(MODULE + '.source.stage.render_folder')
+with tempfile.TemporaryDirectory() as directory:
+    light = Path(directory) / 'light'
+    light.mkdir()
+    for i in range(2):
+        (light / f'light{i}.nuanmb').touch()
+    op = SimpleNamespace(directory=directory, report=Mock())
+    steps = stage.SUB_OP_import_stage_render_folder.batch_steps(op, bpy.context)
+    next(steps)
+    progress._stack[0].request_cancel()
+    assert progress.finish_steps(steps) == {'CANCELLED'}
+    collection = object()
+    with patch.object(stage.light_nuanmb, 'import_stage_light', return_value=(collection, 1, 1)), patch.object(
+            stage.light_nuanmb, 'set_active_light_set') as activate:
+        steps = stage._import_steps(bpy.context, directory)
+        for _ in range(len(stage.SHPC_ROLES) + 2):
+            next(steps)
+        progress._stack[0].request_cancel()
+        report = progress.finish_steps(steps)
+        assert report[-1] == ('light/light0.nuanmb', 'loaded')
+        activate.assert_called_once_with(bpy.context, collection)
+assert not progress.operation_in_progress()
+
 print('PROGRESS PASSED')
 profile.cleanup()

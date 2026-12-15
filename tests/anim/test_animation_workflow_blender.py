@@ -116,6 +116,25 @@ with tempfile.TemporaryDirectory() as folder:
     assert bpy.context.scene.frame_current == 4
     assert bpy.context.scene.frame_subframe == 0.5
 
+    # Esc at the next file boundary keeps completed imports and releases the UI.
+    progress = importlib.import_module(MODULE + '.source.core.progress')
+    paths = sorted(Path(folder).glob('*.nuanmb'))
+    succeeded = []
+    operator = SimpleNamespace(report=lambda *args: None, _batch_timer=object())
+    steps = import_anim.import_animation_steps(bpy.context, operator, paths, succeeded)
+    assert next(steps) is progress.SHOW_PROGRESS
+    assert not bpy.context.scene.tool_settings.use_keyframe_insert_auto
+    next(steps)
+    progress._stack[-1].request_cancel()
+    assert progress.finish_steps(steps) == (1, 0)
+    assert succeeded == paths[:1]
+    assert not progress._stack
+    assert bpy.context.scene.tool_settings.use_keyframe_insert_auto
+
+    result = bpy.ops.sub.drop_import(directory=folder, files=[{'name': path.name} for path in paths])
+    assert result == {'FINISHED'}
+    assert not progress._stack
+
 # Export must not use any UI, timer, or progress API, even in a GUI context.
 class NoExportUI:
     def __getattr__(self, name):
