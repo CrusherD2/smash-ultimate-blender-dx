@@ -132,6 +132,8 @@ Open **Resize Textures** from any Ultimate material to downsample (halve dimensi
 
 ### Materials
 
+- In the **Solid** shading popover, choose **Texture** for original textures with animated eyes or **Smash** for material tinting and skin shading. The choice affects textured views of the scene. Both keep your lighting. **Smash Studio** is an optional studio light.
+
 Edit Ultimate shader booleans, floats, vectors, textures, samplers, blend states, and rasterizer states under **Material Properties → Ultimate Material Data**, copy settings from another material, or reload materials from disk with [Material Re-Importer](docs/material-reimporter.md).
 
 ### Swing Physics

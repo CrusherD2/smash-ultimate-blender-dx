@@ -24,6 +24,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Apply a whole-armature pose as the rest pose while preserving mesh modifiers, custom normals and shape keys.
 - **Bulk Blend from Shape** (`Vertex -> Bulk Blend from Shape` in Mesh Edit Mode and **Model Tools -> Mesh -> Shape Keys**) blends selected vertices from any shape key across all shape keys at once, matching Blender's Blend/Add behavior with options for Include Basis, Include Source Shape, and Skip Locked plus single-step Undo.
 - Materials & Renamer combines Re-Import, Copy (sharing one target armature), and Renamer modes, with Convert to Principled BSDF always at the bottom.
+- Choose Smash in Solid shading for material colors and skin shading, or keep Texture for animated eyes.
 
 ## 0.9.2 - 2026-12-11
 
