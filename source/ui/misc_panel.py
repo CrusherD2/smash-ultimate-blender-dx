@@ -561,6 +561,7 @@ class SUB_PT_model_tools(Panel):
                 actions.operator("sub.set_unmatched_rolls")
                 actions.operator("sub.clear_unmatched_rolls", text="", icon="X")
 
+        layout.operator("sub.apply_pose_as_rest_pose")
         layout.separator(factor=0.5)
         body = _section(layout, "sub_model_roll_copier", "Roll Value Copier", icon="BONE_DATA")
         if body is not None:
