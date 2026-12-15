@@ -16,6 +16,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - The Ultimate tab is reorganized around a Studio Hub with Model, Anim, Rig, Prep, and Stage tabs; Model and Animation importers and exporters are merged into Model I/O and Animation I/O panels.
 - Review retarget mappings and auto-populate or mirror finger chains.
 - Panel Presets are removed; the Studio Hub tabs replace them, and a saved Panel Presets Smash Toolbar button is hidden.
+- Show progress in the status bar and release it when GIF capture is cancelled.
 - Animation Rig & IK splits into Anim Rig and IK Tools modes with flat collapsible sections for Custom IK Bones, Live Floor Contact, Pin in Place, and Bulk IK.
 - Poses, Mirror & Utilities puts Mirror and Rotate side by side and combines the Idle Pose Library and User Poses behind one switch.
 - Start Animation Scroll without a selection. Scrolling follows the selected armature.

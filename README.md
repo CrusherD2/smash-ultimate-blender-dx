@@ -57,6 +57,8 @@ After updating native plugins, **fully quit and reopen Blender** (F3 reload isn'
 
 ## Features
 
+Show progress in the status bar and release it when GIF capture is cancelled.
+
 Panels in the 3D Viewport's **Ultimate** sidebar tab (`N`) have a small **?** button in their header linking straight to docs (you can turn those off in add-on preferences). Hover any control for a quick tooltip.
 
 ### Animation Importer and Exporter
