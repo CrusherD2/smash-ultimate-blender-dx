@@ -164,6 +164,8 @@ Embeds Expy Kit in a six-step workflow (**Groundwork → Line Up → Map Bones �
 
 ### Studio Hub
 
+Compact Studio Hub tabs share the available width and keep help on the right.
+
 The Ultimate tab opens with five workflow tabs — **Model**, **Anim**, **Rig**, **Prep**, and **Stage** — and shows only the panels for the tab you pick:
 
 - **Model**: Model I/O (Import | Export), Materials & Renamer, Model Tools, Armature Collection Presets
