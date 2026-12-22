@@ -141,6 +141,7 @@ classes = [
     source.rig.facial.face_picker.SUB_PT_face_picker_window,
     source.rig.ik.apply_ik_animation.SUB_OP_apply_ik_animation_operator,
     source.anim.tools.rotate_animation.SUB_OP_rotate_animation,
+    source.anim.tools.clear_center_bones.SUB_OP_clear_center_bones,
     source.rig.ik.ik_influence_toggle.SUB_OP_toggle_ik_influence,
     source.anim.tools.hip_animation_transfer.SUB_OP_transfer_hip_animation,
     source.anim.tools.idle_pose_library.SUB_MT_idle_pose_folders,
