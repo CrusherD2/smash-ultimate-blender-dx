@@ -3402,6 +3402,8 @@ class SUB_OP_bake_and_remove_rig(Operator):
                 except RuntimeError as exc:
                     self.report({'ERROR'}, str(exc))
                     return {'CANCELLED'}
+                if self.bake_exo and exo_bake.has_exo_bones(armature_obj):
+                    parts.append(f"{len(exo_bake.exo_bone_names(armature_obj))} exo bones")
                 parts.append("IK (IK Tools bake)")
                 done += 1
                 if context.mode not in {'POSE', 'OBJECT'}:

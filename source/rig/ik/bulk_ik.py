@@ -195,7 +195,13 @@ def _bake_jobs(obj, actions):
         keyed = [s for s in action.slots if slot_id_type(s) == 'OBJECT' and slot_has_channels(action, s)]
         if len(keyed) > 1:
             raise RuntimeError(f"Select an action slot for {action.name} before baking")
-        yield action, keyed[0] if keyed else None
+        if keyed:
+            yield action, keyed[0]
+            continue
+        fitting = [s for s in action.slots if slot_id_type(s) == 'OBJECT']
+        if len(fitting) > 1:
+            raise RuntimeError(f"Select an action slot for {action.name} before baking")
+        yield action, fitting[0] if fitting else None
 
 
 def _draw_bulk_ik_bone_pickers(layout, context, ssp):
@@ -544,13 +550,15 @@ class SUB_OP_bulk_ik_bake_all(BatchOperator, bpy.types.Operator):
                         cancelled_at = action_index
                         break
 
+                    # Watch before assign_action so any newly created OBJECT slot
+                    # is also removed if the batch fails or is cancelled.
+                    transaction.watch(action, bound_slot)
                     assign_action(armature_object.animation_data, action)
                     # Switch animation and its keyed IK/FK settings together.
                     if bound_slot:
                         armature_object.animation_data.action_slot = bound_slot
                     slot = armature_object.animation_data.action_slot
                     restore_pose()
-                    transaction.watch(action, slot)
                     for name, value in data_values.items():
                         setattr(data, name, value)
                     data.animation_data.use_nla = False

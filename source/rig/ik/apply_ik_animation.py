@@ -451,7 +451,11 @@ def bake_and_clean_current_action(context, armature_object, leg_bone_map=None, r
             paths = {armature_object.pose.bones[n].path_from_id(prop) for n in names
                      for prop in ('location', 'rotation_euler', 'rotation_quaternion', 'rotation_axis_angle', 'scale')}
             for strip in strips:
-                writable_bake_curves(armature_object, paths, source=slot_curves(strip.action, strip.action_slot))
+                writable_bake_curves(
+                    armature_object, paths,
+                    source=slot_curves(strip.action, strip.action_slot),
+                    check_mute=False,
+                )
             start = math.floor(min(strip.frame_start for strip in strips))
             end = math.ceil(max(strip.frame_end for strip in strips))
             assign_action(anim, bpy.data.actions.new(armature_object.name + ' Baked FK'))

@@ -164,11 +164,36 @@ class PoseKeyWriter:
         self.stash_vector(f'{base}.location', frame, pose_bone.location, group)
         self.stash_vector(f'{base}.scale', frame, pose_bone.scale, group)
 
-        property_name, _count = _rotation_channel(pose_bone.rotation_mode)
-        rotation_path = f'{base}.{property_name}'
-        self.stash_vector(rotation_path, frame, getattr(pose_bone, property_name), group)
-        if pose_bone.rotation_mode == 'QUATERNION':
+        mode = pose_bone.rotation_mode
+        if mode == 'QUATERNION':
+            rotation_path = f'{base}.rotation_quaternion'
+            self.stash_vector(rotation_path, frame, pose_bone.rotation_quaternion, group)
             self._quaternion_paths.add(rotation_path)
+        elif mode == 'AXIS_ANGLE':
+            rotation_path = f'{base}.rotation_axis_angle'
+            angle, ax, ay, az = pose_bone.rotation_axis_angle
+            if self._continuous_euler:
+                from mathutils import Quaternion
+                rot = Quaternion((ax, ay, az), angle)
+                if rot.w < 0.0:
+                    rot = -rot
+                axis, angle = rot.to_axis_angle()
+                values = (angle, axis[0], axis[1], axis[2])
+            else:
+                values = (angle, ax, ay, az)
+            self.stash_vector(rotation_path, frame, values, group)
+        else:
+            rotation_path = f'{base}.rotation_euler'
+            euler = pose_bone.rotation_euler.copy()
+            if self._continuous_euler:
+                previous = self._previous_euler.get(base)
+                if previous and frame > previous[0]:
+                    if min(abs(v) for v in pose_bone.scale) < 1e-8:
+                        euler = previous[1].copy()
+                    else:
+                        euler.make_compatible(previous[1])
+                self._previous_euler[base] = (frame, euler)
+            self.stash_vector(rotation_path, frame, euler, group)
 
     def stash_matrix_basis(self, pose_bone, frame, basis, rotation_mode=None, *, components=None, collapsed_rotation=None):
         """Stash a basis matrix without assigning it to the bone first."""
@@ -199,6 +224,8 @@ class PoseKeyWriter:
             self.stash_vector(path, frame, rotation, group)
             self._quaternion_paths.add(path)
         elif mode == 'AXIS_ANGLE':
+            if rotation.w < 0.0:
+                rotation = -rotation
             axis, angle = rotation.to_axis_angle()
             self.stash_vector(f'{base}.rotation_axis_angle', frame,
                               (angle, axis[0], axis[1], axis[2]), group)
@@ -364,29 +391,28 @@ class PoseKeyWriter:
                 if strict:
                     raise RuntimeError(f"Cannot create bake channel {data_path}[{index}]")
                 continue
+            jumps = stepped_groups.get(channel['group']) if stepped_groups else None
             if fcurve.keyframe_points and channel['group'] in preserve_groups:
-                self._update_keys(fcurve, channel['frames'], channel['values'])
+                self._update_keys(fcurve, channel['frames'], channel['values'], jumps=jumps)
                 written += len(channel['frames'])
                 continue
             merged = self._merge(fcurve, channel['frames'], channel['values'], interpolation)
-            if stepped_groups:
+            if jumps:
                 # The last segment leading into a held key must not ramp.
-                jumps = stepped_groups.get(channel['group'])
-                if jumps:
-                    low = min(channel['frames']) - FRAME_EPSILON
-                    high = max(channel['frames']) + FRAME_EPSILON
-                    constant = _interpolation_value('CONSTANT')
-                    jump_list = None if jumps is True else sorted(jumps)
-                    for i, (t, value, _) in enumerate(merged):
-                        if not (low <= t <= high):
-                            continue
-                        if jumps is True:
+                low = min(channel['frames']) - FRAME_EPSILON
+                high = max(channel['frames']) + FRAME_EPSILON
+                constant = _interpolation_value('CONSTANT')
+                jump_list = None if jumps is True else sorted(jumps)
+                for i, (t, value, _) in enumerate(merged):
+                    if not (low <= t <= high):
+                        continue
+                    if jumps is True:
+                        merged[i] = (t, value, constant)
+                    elif i + 1 < len(merged):
+                        nxt = merged[i + 1][0]
+                        pos = bisect_left(jump_list, nxt - FRAME_EPSILON)
+                        if pos < len(jump_list) and abs(jump_list[pos] - nxt) <= FRAME_EPSILON:
                             merged[i] = (t, value, constant)
-                        elif i + 1 < len(merged):
-                            nxt = merged[i + 1][0]
-                            pos = bisect_left(jump_list, nxt - FRAME_EPSILON)
-                            if pos < len(jump_list) and abs(jump_list[pos] - nxt) <= FRAME_EPSILON:
-                                merged[i] = (t, value, constant)
             self._write(fcurve, merged)
             if strict and len(fcurve.keyframe_points) != len(merged):
                 raise RuntimeError(f"Incomplete bake on {data_path}[{index}]")
@@ -432,7 +458,7 @@ class PoseKeyWriter:
         return out
 
     @staticmethod
-    def _update_keys(fc, frames, values):
+    def _update_keys(fc, frames, values, *, jumps=None):
         """Retain authored keys and inherit the surrounding segment's interpolation."""
         points = fc.keyframe_points
         n_old = len(points)
@@ -512,6 +538,24 @@ class PoseKeyWriter:
             interps = interps[order]
             hl_types = hl_types[order]
             hr_types = hr_types[order]
+
+        if jumps:
+            low = stashed[0][0] - FRAME_EPSILON
+            jump_high = stashed[-1][0] + FRAME_EPSILON
+            constant = _interpolation_value('CONSTANT')
+            jump_list = None if jumps is True else sorted(jumps)
+            all_times = co[0::2]
+            for i in range(len(interps)):
+                t = all_times[i]
+                if not (low <= t <= jump_high):
+                    continue
+                if jumps is True:
+                    interps[i] = constant
+                elif i + 1 < len(interps):
+                    nxt = all_times[i + 1]
+                    pos = bisect_left(jump_list, nxt - FRAME_EPSILON)
+                    if pos < len(jump_list) and abs(jump_list[pos] - nxt) <= FRAME_EPSILON:
+                        interps[i] = constant
 
         points.foreach_set('co', co)
         points.foreach_set('interpolation', interps)

@@ -188,17 +188,30 @@ def fit_sheared_bases_batch(bases: np.ndarray, targets: np.ndarray, locals_4x4: 
         orientation = _polar_batch(G, iters=4)
         rotation = np.swapaxes(_polar_batch(P, iters=4), -1, -2) @ orientation
         lengths = np.linalg.norm(G, axis=1)
-        bad_scale = np.zeros(P.shape[0], dtype=bool)
+        best_rotation = rotation.copy()
+        best_scale = np.ones((P.shape[0], 3), dtype=np.float64)
+        best_score = np.full(P.shape[0], -np.inf, dtype=np.float64)
         for step in range(4):
             axes = P @ rotation
             axis_scales = np.linalg.norm(axes, axis=1)
-            bad_scale |= np.min(np.abs(axis_scales), axis=1) < 1e-12
+            step_bad = np.min(np.abs(axis_scales), axis=1) < 1e-12
             safe_axis = np.where(axis_scales > 1e-12, axis_scales, 1.0)
             scale = lengths / safe_axis
+            actual = _polar_batch(axes * scale[:, None, :], iters=3)
+            # Maximize tr(actual^T @ orientation) = 1 + 2 cos(theta) so extreme
+            # anisotropic parent scales never diverge past the initial estimate.
+            score = np.sum(actual * orientation, axis=(1, 2))
+            improved = (~step_bad) & (score > best_score)
+            if np.any(improved):
+                best_score[improved] = score[improved]
+                best_rotation[improved] = rotation[improved]
+                best_scale[improved] = scale[improved]
             if step == 3:
                 break
-            actual = _polar_batch(axes * scale[:, None, :], iters=3)
             rotation = rotation @ np.swapaxes(actual, -1, -2) @ orientation
+        rotation = best_rotation
+        scale = best_scale
+        bad_scale = ~np.isfinite(best_score)
         if np.any(neg_b):
             scale[neg_b, 0] *= -1.0
 
@@ -280,18 +293,30 @@ def fit_sheared_basis(base: Matrix, target: Matrix, basis: Matrix) -> Matrix:
     orientation = _polar_rotation(goal)
     rotation = _polar_rotation(parent).transposed() @ orientation
     lengths = goal.to_scale()
+    best_rotation = rotation
+    best_scale = None
+    best_score = float('-inf')
     # Fitting the scale can turn the polar frame slightly. Correct that
-    # residual in local space, bounding the work for extreme scales.
+    # residual in local space, keeping the closest iterate for extreme scales.
     for step in range(4):
         axes = parent @ rotation
         axis_scales = axes.to_scale()
         if min(abs(v) for v in axis_scales) < 1e-12:
-            return Matrix.LocRotScale(*basis.decompose())
+            if best_scale is None:
+                return Matrix.LocRotScale(*basis.decompose())
+            break
         scale = Vector([a / b for a, b in zip(lengths, axis_scales)])
+        actual = _polar_rotation(axes @ Matrix.Diagonal(scale))
+        score = sum(actual[r][c] * orientation[r][c] for r in range(3) for c in range(3))
+        if score > best_score:
+            best_score = score
+            best_rotation = rotation
+            best_scale = scale
         if step == 3:
             break
-        actual = _polar_rotation(axes @ Matrix.Diagonal(scale))
         rotation = rotation @ actual.transposed() @ orientation
+    rotation = best_rotation
+    scale = best_scale.copy()
     if neg_basis:
         scale.x = -scale.x
     return Matrix.LocRotScale(basis.translation, rotation.to_quaternion(), scale)

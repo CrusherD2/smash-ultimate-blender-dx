@@ -6,7 +6,7 @@ import os
 import sys
 import tempfile
 import numpy as np
-from mathutils import Euler, Matrix
+from mathutils import Euler, Matrix, Quaternion, Vector
 
 fixture = Path(__file__).with_name('test_ik_workflow_regressions_blender.py')
 exec(compile(fixture.read_text().split('# Full IK hides')[0], str(fixture), 'exec'))
@@ -298,5 +298,177 @@ with tempfile.TemporaryDirectory() as folder:
         exo_err = max(abs(a - b) for r1, r2 in zip(before[10.0]['H_Exo_ArmL'], after[10.0]['H_Exo_ArmL'])
                       for a, b in zip(r1, r2))
         assert exo_err < 1e-3, f'Animation Layers exo frame 10 drift: {exo_err}'
+
+    # 14. Constrained limb (evaluated fallback) with existing LINEAR FK keeps CONSTANT IK holds.
+    scene, obj = reset()
+    obj.pose.bones['HandL'].constraints.new('LIMIT_ROTATION')
+    action = obj.animation_data.action
+    for fc in curves.get_all_action_fcurves(action):
+        if 'HandIKL' in fc.data_path or 'ArmIKL' in fc.data_path:
+            for kp in fc.keyframe_points:
+                kp.interpolation = 'CONSTANT'
+            fc.update()
+        elif 'HandL' in fc.data_path:
+            for kp in fc.keyframe_points:
+                kp.interpolation = 'LINEAR'
+            fc.update()
+    hik = curves.find_fcurve(action, 'pose.bones["HandIKL"].location', index=0)
+    hik.keyframe_points[-1].co.y += 2.0
+    hik.update()
+    half_times = [1.5, 2.5, 3.5, 4.5]
+    before = sample_matrices(scene, obj, path, half_times)
+    assert bpy.ops.sub.apply_ik_animation() == {'FINISHED'}
+    after = sample_matrices(scene, obj, path, half_times)
+    fc_hand = curves.find_fcurve(action, 'pose.bones["HandL"].location', index=0)
+    assert {kp.interpolation for kp in fc_hand.keyframe_points} == {'CONSTANT'}
+    drift = worst_pos_drift(before, after, path)
+    assert drift[0] < 1e-4, f'constrained CONSTANT IK drifted on existing LINEAR FK: {drift}'
+
+    # 15. Constrained limb (evaluated fallback) with stale CONSTANT FK must not stair-step smooth IK.
+    scene, obj = reset()
+    obj.pose.bones['HandL'].constraints.new('LIMIT_ROTATION')
+    action = obj.animation_data.action
+    for fc in curves.get_all_action_fcurves(action):
+        if any(f'"{n}"' in fc.data_path for n in path):
+            for kp in fc.keyframe_points:
+                kp.interpolation = 'CONSTANT'
+            fc.update()
+        elif 'HandIKL' in fc.data_path:
+            for kp in fc.keyframe_points:
+                kp.interpolation = 'LINEAR'
+            fc.update()
+    hik = curves.find_fcurve(action, 'pose.bones["HandIKL"].location', index=0)
+    hik.keyframe_points[-1].co.y += 3.0
+    hik.update()
+    mid_times = [1.0 + i / 8 for i in range(33)]
+    before = sample_matrices(scene, obj, path, mid_times)
+    assert bpy.ops.sub.apply_ik_animation(preserve_subframes=True) == {'FINISHED'}
+    fc_hand = curves.find_fcurve(action, 'pose.bones["HandL"].location', index=0)
+    assert {kp.interpolation for kp in fc_hand.keyframe_points} == {'LINEAR'}
+    drift = worst_pos_drift(before, sample_matrices(scene, obj, path, mid_times), path)
+    assert drift[0] < 0.02, f'constrained stale CONSTANT FK stair-stepped smooth IK: {drift}'
+
+    # 16. Sheared limb + CONSTANT IK propagates stepped interpolation to existing keyed attachment curves.
+    scene, obj = reset()
+    bpy.ops.object.mode_set(mode='EDIT')
+    peb = obj.data.edit_bones.new('Prop')
+    peb.head, peb.tail = (4, 7, 1), (4, 12, 1)
+    peb.parent = obj.data.edit_bones['HandL']
+    bpy.ops.object.mode_set(mode='POSE')
+    root = obj.pose.bones['Trans']
+    prop = obj.pose.bones['Prop']
+    for f in range(1, 6):
+        scene.frame_set(f)
+        root.scale = (2.0 if f >= 3 else 1.0, 0.5 if f >= 3 else 1.0, 1.0)
+        root.keyframe_insert('scale', frame=f)
+        prop.location = (0.0, 0.0, 0.0)
+        prop.keyframe_insert('location', frame=f)
+    action = obj.animation_data.action
+    for fc in curves.get_all_action_fcurves(action):
+        if 'Trans' in fc.data_path or 'HandIKL' in fc.data_path or 'ArmIKL' in fc.data_path:
+            for kp in fc.keyframe_points:
+                kp.interpolation = 'CONSTANT'
+            fc.update()
+        elif 'Prop' in fc.data_path:
+            for kp in fc.keyframe_points:
+                kp.interpolation = 'LINEAR'
+            fc.update()
+    hik = curves.find_fcurve(action, 'pose.bones["HandIKL"].location', index=0)
+    for idx in (2, 3, 4):
+        hik.keyframe_points[idx].co.y += 2.0
+    hik.update()
+    step_times = [1.0, 2.0, 2.5, 2.9, 3.0, 4.0, 5.0]
+    before = sample_matrices(scene, obj, path + ['Prop'], step_times)
+    assert bpy.ops.sub.apply_ik_animation() == {'FINISHED'}
+    drift = worst_pos_drift(before, sample_matrices(scene, obj, path + ['Prop'], step_times), ['Prop'])
+    assert drift[0] < 1e-4, f'attachment missed stepped CONSTANT jump: {drift}'
+
+    # 17. Constrained Euler limb crossing +-pi has no 2pi jump, and stash_matrix_basis normalizes AXIS_ANGLE.
+    scene, obj = reset()
+    hand = obj.pose.bones['HandL']
+    hand.rotation_mode = 'XYZ'
+    hand.constraints.new('LIMIT_ROTATION')
+    hand_ik = obj.pose.bones['HandIKL']
+    hand_ik.rotation_mode = 'XYZ'
+    for f in range(1, 6):
+        scene.frame_set(f)
+        hand_ik.rotation_euler = (1.5 + 0.9 * f, 0.0, 0.0)
+        hand_ik.keyframe_insert('rotation_euler', frame=f)
+    assert bpy.ops.sub.apply_ik_animation() == {'FINISHED'}
+    fc_rx = curves.find_fcurve(obj.animation_data.action, 'pose.bones["HandL"].rotation_euler', index=0)
+    vals = [kp.co.y for kp in fc_rx.keyframe_points]
+    assert max(abs(a - b) for a, b in zip(vals, vals[1:])) < 1.5, f'2pi Euler wrap in evaluated fallback: {vals}'
+
+    from mathutils import Quaternion
+    fcurve_bulk = importlib.import_module(MODULE + '.source.anim.fcurve_bulk')
+    writer = fcurve_bulk.PoseKeyWriter(obj, continuous_euler=True)
+    hand.rotation_mode = 'AXIS_ANGLE'
+    q_neg = -Quaternion((0.5, 0.5, 0.5, 0.5)).normalized()
+    writer.stash_matrix_basis(hand, 1, Matrix.Identity(4), collapsed_rotation=q_neg)
+    writer._expand_all()
+    aa_angle = writer._channels[(f'{hand.path_from_id()}.rotation_axis_angle', 0)]['values'][0]
+    assert aa_angle <= math.pi + 1e-6, f'unnormalized AXIS_ANGLE angle > pi: {aa_angle}'
+
+    # 18. Bulk bake rollback removes slots newly created on unslotted actions.
+    scene, obj = reset()
+    a1 = obj.animation_data.action
+    a2 = bpy.data.actions.new('UnslottedActionRollback')
+    arm_only_slot = a2.slots.new('ARMATURE', 'ArmOnly')
+    locked = curves.find_fcurve(a1, 'pose.bones["HandL"].location', index=0)
+    locked.lock = True
+    bulk.get_armature_actions = lambda _: [a2, a1]
+    try:
+        bpy.ops.sub.bulk_ik_bake_all('EXEC_DEFAULT')
+    except RuntimeError as exc:
+        assert 'locked' in str(exc), exc
+    else:
+        raise AssertionError('Bulk bake should have failed on locked clip')
+    locked.lock = False
+    assert [s.identifier for s in a2.slots] == [arm_only_slot.identifier], [s.identifier for s in a2.slots]
+
+    # 19. Extreme anisotropic parent scales never diverge past step-0 polar estimate (scalar & batch parity).
+    rng = np.random.default_rng(42)
+    n_cases = 100
+    bases_arr = np.zeros((n_cases, 4, 4))
+    targets_arr = np.zeros((n_cases, 4, 4))
+    locals_arr = np.zeros((n_cases, 4, 4))
+    for i in range(n_cases):
+        Rp = Euler(rng.uniform(-math.pi, math.pi, 3)).to_matrix()
+        sp = np.exp(rng.uniform(-2.0, 2.0, 3))
+        P = (Rp @ Matrix.Diagonal(sp)).to_4x4()
+        Rg = Euler(rng.uniform(-math.pi, math.pi, 3)).to_matrix()
+        sg = np.exp(rng.uniform(-1.0, 1.0, 3))
+        G = (Rg @ Matrix.Diagonal(sg)).to_4x4()
+        bases_arr[i] = np.asarray(P)
+        targets_arr[i] = np.asarray(G)
+        locals_arr[i] = np.asarray(P.inverted_safe() @ G)
+    fitted_batch, _, _, _ = pose_math.fit_sheared_bases_batch(bases_arr, targets_arr, locals_arr)
+    for i in range(n_cases):
+        P = Matrix(bases_arr[i])
+        G = Matrix(targets_arr[i])
+        L = Matrix(locals_arr[i])
+        f_single = pose_math.fit_sheared_basis(P, G, L)
+        np.testing.assert_allclose(np.asarray(f_single), fitted_batch[i], rtol=1e-4, atol=1e-4)
+        orient = np.asarray(pose_math._polar_rotation(G.to_3x3()))
+        r0 = pose_math._polar_rotation(P.to_3x3()).transposed() @ Matrix(orient)
+        ax0 = P.to_3x3() @ r0
+        s0 = Vector([a / b for a, b in zip(G.to_3x3().to_scale(), ax0.to_scale())])
+        init_polar = np.asarray(pose_math._polar_rotation(ax0 @ Matrix.Diagonal(s0)))
+        res_polar = np.asarray(pose_math._polar_rotation((P @ f_single).to_3x3()))
+        init_score = float(np.sum(init_polar * orient))
+        res_score = float(np.sum(res_polar * orient))
+        assert res_score >= init_score - 1e-5, f'diverged past init on case {i}: {res_score} < {init_score}'
+
+    # 20. Live NLA allows muted old FK curves on read-only source strips.
+    scene, obj = reset()
+    anim = obj.animation_data
+    src = anim.action
+    curves.find_fcurve(src, 'pose.bones["HandL"].location', index=0).mute = True
+    anim.nla_tracks.new().strips.new('MutedOldFK', 1, src)
+    anim.action = None
+    before = sample_matrices(scene, obj, path, times)
+    assert bpy.ops.sub.apply_ik_animation() == {'FINISHED'}
+    drift = worst_pos_drift(before, sample_matrices(scene, obj, path, times), path)
+    assert drift[0] < 1e-4, f'live NLA muted old FK drift: {drift}'
 
 print('IK BAKE AUDIT REGRESSIONS PASSED')

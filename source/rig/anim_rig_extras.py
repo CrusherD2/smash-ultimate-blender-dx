@@ -311,6 +311,13 @@ class SUB_OP_anim_rig_remove_ik(Operator):
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self)
 
+    def draw(self, context):
+        layout = self.layout
+        layout.prop(self, "bake")
+        layout.prop(self, "limbs")
+        if self.bake:
+            layout.prop(self, "preserve_subframes")
+
     @classmethod
     def poll(cls, context):
         arm = find_target_armature(context)

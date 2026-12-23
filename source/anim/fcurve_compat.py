@@ -871,13 +871,13 @@ def get_fcurves_for_assigned_slot(id_data) -> list:
     return slot_curves(anim.action, getattr(anim, 'action_slot', None))
 
 
-def writable_bake_curves(id_data, paths, *, source=None):
+def writable_bake_curves(id_data, paths, *, source=None, check_mute=True):
     """Check every destination before an IK bake replaces any existing keys."""
     curves = {}
     for fc in (get_fcurves_for_assigned_slot(id_data) if source is None else source):
         if fc.data_path not in paths:
             continue
-        if fc.mute or (fc.group and fc.group.mute):
+        if check_mute and (fc.mute or (fc.group and fc.group.mute)):
             raise RuntimeError(f"Cannot bake muted channel {fc.data_path}[{fc.array_index}]")
         if fc.lock or (fc.group and fc.group.lock):
             raise RuntimeError(f"Cannot bake locked channel {fc.data_path}[{fc.array_index}]")

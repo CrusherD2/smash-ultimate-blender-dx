@@ -2597,7 +2597,7 @@ def bake(context, obj, names, start, end, clear_constraints=True, *, strips=(), 
             if arithmetic:
                 _stash_fk_samples(obj, names, attachments, samples, writer, local_at_collapse)
             else:
-                preserve.update(names)
+                preserve.update(n for n in names if n in fk_active)
                 residuals = {}
                 for frame, matrices in samples.items():
                     set_sample_frame(context.scene, frame)
