@@ -52,6 +52,7 @@ PANEL_TAB_MAP = {
     "SUB_PT_swing_io": "RIG",
     # Prep tab
     "SUB_PT_smash_export_doctor": "PREP",
+    "SUB_PT_bulk_animation": "PREP",
     "SUB_PT_misc_utilities": "PREP",
     # Stage tab
     "SUB_PT_stage_tools": "STAGE",
@@ -102,6 +103,8 @@ def _install_poll_wrappers():
         if cls is None or not issubclass(cls, Panel):
             continue
         original = cls.__dict__.get("poll")
+        if getattr(getattr(original, "__func__", None), "_studio_hub_wrapped", False):
+            continue
         if original is None:
             inherited = getattr(cls, "poll", None)
             if inherited is not None and getattr(inherited, "__func__", None) is not None:
@@ -117,10 +120,11 @@ def _install_poll_wrappers():
                 if orig is None:
                     return True
                 try:
-                    return orig.__get__(panel_cls, type(panel_cls))(context)
+                    return orig.__get__(None, panel_cls)(context)
                 except TypeError:
                     return orig(context)
 
+            _poll._studio_hub_wrapped = True
             return classmethod(_poll)
 
         cls.poll = _make_poll(panel_id, original)

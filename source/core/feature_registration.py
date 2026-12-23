@@ -36,6 +36,7 @@ from ..anim.tools import user_poses
 from ..anim.tools import reset_animation
 from ..anim.tools import mirror_animation
 from ..anim.tools import rotate_animation
+from ..anim.tools import clear_center_bones
 from ..model.tools import vis_mesh_bake
 from ..model.tools import roll_copy
 from .. import stage as stage_tools

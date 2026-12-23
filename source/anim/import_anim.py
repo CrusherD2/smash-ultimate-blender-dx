@@ -991,6 +991,18 @@ class SUB_OP_remove_data_overlay(Operator):
         return {'FINISHED'}
 
 
+def _is_object_selected(obj, context) -> bool:
+    if obj is None:
+        return False
+    try:
+        return bool(obj.select_get(view_layer=context.view_layer))
+    except (RuntimeError, TypeError):
+        try:
+            return bool(obj.select_get())
+        except RuntimeError:
+            return False
+
+
 class SUB_PT_import_anim(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -999,9 +1011,7 @@ class SUB_PT_import_anim(Panel):
 
     @classmethod
     def poll(cls, context):
-        if context.mode == "POSE" or context.mode == "OBJECT":
-            return True
-        return False
+        return getattr(getattr(context, 'scene', None), 'sub_scene_properties', None) is not None
 
     def draw(self, context):
         self.layout.use_property_decorate = False
@@ -1021,11 +1031,16 @@ class SUB_PT_import_anim(Panel):
             draw_raw_animations_ui(layout, context)
             return
 
+        if context.mode not in {'OBJECT', 'POSE'}:
+            layout.label(text="Switch to Object or Pose Mode to import animations.", icon='INFO')
+            return
+
         # Show load buttons or selection prompt
-        can_import = obj is not None and obj.select_get() and obj.type in {'ARMATURE', 'CAMERA'}
+        selected = _is_object_selected(obj, context)
+        can_import = obj is not None and selected and obj.type in {'ARMATURE', 'CAMERA'}
         if not can_import:
             row = layout.row()
-            if obj is None or not obj.select_get():
+            if obj is None or not selected:
                 row.label(text="Click on an Armature or Camera.")
             else:
                 row.label(text=f'The selected {obj.type.lower()} is not an armature or a camera.')
@@ -1175,7 +1190,11 @@ def draw_raw_animations_ui(layout, context):
     col.label(text="They keep pose/IK keys without baking every frame,")
     col.label(text="unlike game .nuanmb exports.")
 
-    if obj is None or not obj.select_get() or obj.type != 'ARMATURE':
+    if context.mode not in {'OBJECT', 'POSE'}:
+        layout.label(text="Switch to Object or Pose Mode for raw animations.", icon='INFO')
+        return
+
+    if obj is None or not _is_object_selected(obj, context) or obj.type != 'ARMATURE':
         layout.label(text="Select an armature to import or export raw anims.")
         return
 
