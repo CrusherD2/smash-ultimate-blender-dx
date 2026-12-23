@@ -6,6 +6,7 @@ import bpy
 from bpy_extras import anim_utils
 from mathutils import Matrix
 
+from ...core.blender_compat import playable_action_slot
 from ..layers import anim_layers_compat as layers
 from ...rig.create_animation_rig import find_target_armature
 from .idle_pose_library import is_engine_fixed_bone
@@ -19,6 +20,8 @@ _GAME_DRIVEN_PREFIXES = ('S_', 'H_')
 _UNCHANGED = 1e-5
 # Bones that end up further than this from where they were get reported.
 _VISIBLE_SHIFT = 1e-3
+# Imported animations key these bones at rest, give or take rounding.
+_REST_TOLERANCE = 1e-3
 
 
 def _rotation_property(bone):
@@ -33,6 +36,38 @@ def _center_bones(rig):
     """The C bones, parents first."""
     bones = [bone for bone in rig.pose.bones if is_engine_fixed_bone(bone.name)]
     return sorted(bones, key=lambda bone: len(bone.parent_recursive))
+
+
+def displaced_center_bones(rig, action):
+    """Names of the C bones that the action's keys move away from rest.
+
+    Most vanilla animations key LegC and ClavicleC at rest. Those keys are
+    harmless, so they do not count.
+    """
+    slot = playable_action_slot(action, rig)
+    bag = anim_utils.action_get_channelbag_for_slot(action, slot) if slot is not None else None
+    if bag is None:
+        return []
+    channels = {}
+    for bone in _center_bones(rig):
+        for prop in ('location', _rotation_property(bone), 'scale'):
+            channels[bone.path_from_id(prop)] = (bone.name, prop)
+    found = set()
+    for curve in bag.fcurves:
+        if curve.mute or curve.data_path not in channels:
+            continue
+        name, prop = channels[curve.data_path]
+        if prop == 'rotation_axis_angle' and curve.array_index != 0:
+            continue  # The axis means nothing without an angle.
+        is_w = prop == 'rotation_quaternion' and curve.array_index == 0
+        rest = 1.0 if is_w or prop == 'scale' else 0.0
+        for key in curve.keyframe_points:
+            # A quaternion and its negative are the same rotation.
+            value = abs(key.co.y) if is_w else key.co.y
+            if abs(value - rest) > _REST_TOLERANCE:
+                found.add(name)
+                break
+    return sorted(found)
 
 
 def _set_frame(scene, frame):
@@ -97,18 +132,23 @@ def _sample_children(centers, children, previous):
     return result
 
 
-def clear_center_bones(context, rig):
+def clear_center_bones(context, rig, action=None):
     """Return (cleared bone names, names of bones that could not be preserved).
 
-    Edits the current action in place. Every check that can fail runs before
-    the first change.
+    Edits ``action``, or the current one, in place. Every check that can fail
+    runs before the first change.
     """
     centers = _center_bones(rig)
     if not centers:
         raise ValueError('This armature has no LegC or ClavicleC bone.')
     if len(layers.layers(rig)) > 1:
         raise ValueError('Merge the Animation Layers first. This edits a single action.')
-    action, slot = layers.viewport_driving_action(rig)
+    current, slot = layers.viewport_driving_action(rig)
+    is_current = action is None or action == current
+    if is_current:
+        action = current
+    else:
+        slot = playable_action_slot(action, rig)
     if action is None or slot is None:
         raise ValueError('Assign an animation to the armature first.')
     if not action.is_editable:
@@ -125,6 +165,10 @@ def clear_center_bones(context, rig):
     scene = context.scene
 
     with layers.isolated_action(rig, context, action, slot) as anim:
+        if not is_current:
+            # Bones this action does not key must not inherit the current pose.
+            for bone in rig.pose.bones:
+                _reset(bone)
         bag = anim_utils.animdata_get_channelbag_for_assigned_slot(anim)
         curves = list(bag.fcurves) if bag is not None else []
         center_curves = [curve for curve in curves if curve.data_path in center_paths]
@@ -200,10 +244,19 @@ def clear_center_bones(context, rig):
                     shifted[name] = True
 
     # Leaving the isolated evaluation puts the old unkeyed pose back.
-    for bone in centers:
-        _reset(bone)
+    if is_current:
+        for bone in centers:
+            _reset(bone)
     context.view_layer.update()
     return sorted(affected), list(shifted)
+
+
+def describe_result(cleared, shifted):
+    names = ', '.join(cleared)
+    if not shifted:
+        return f'Cleared {names}. The rest of the pose is unchanged'
+    listed = ', '.join(shifted[:5]) + (f' and {len(shifted) - 5} more' if len(shifted) > 5 else '')
+    return f'Cleared {names}, but these bones could not be fully preserved: {listed}'
 
 
 class SUB_OP_clear_center_bones(bpy.types.Operator):
@@ -228,10 +281,5 @@ class SUB_OP_clear_center_bones(bpy.types.Operator):
         if not cleared:
             self.report({'INFO'}, 'LegC and ClavicleC are already clean')
             return {'CANCELLED'}
-        names = ', '.join(cleared)
-        if shifted:
-            listed = ', '.join(shifted[:5]) + (f' and {len(shifted) - 5} more' if len(shifted) > 5 else '')
-            self.report({'WARNING'}, f'Cleared {names}, but these bones could not be fully preserved: {listed}')
-        else:
-            self.report({'INFO'}, f'Cleared {names}. The rest of the pose is unchanged')
+        self.report({'WARNING'} if shifted else {'INFO'}, describe_result(cleared, shifted))
         return {'FINISHED'}

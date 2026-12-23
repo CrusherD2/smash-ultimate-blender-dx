@@ -84,7 +84,7 @@ Use **Ultimate → Anim → Animation I/O → Raw** when you want to save and re
 
 ### Export Doctor
 
-Runs 18 preflight checks before model or animation export (materials, texture dimensions and color spaces, weights, modifiers, transforms, naming collisions, unbaked IK controls, camera framing, missing paths, and more).
+Runs 22 preflight checks before model or animation export (materials, texture dimensions and color spaces, weights, modifiers, transforms, naming collisions, unbaked IK controls, moved LegC / ClavicleC bones, camera framing, missing paths, and more).
 
 - If preflight spots a blocking issue, Export Doctor opens itself in the Ultimate tab instead of silently writing broken files.
 - Click any result to select the offending object, material, bone, or action, or hit **Fix Safe Issues** to clean up common problems in one click.
