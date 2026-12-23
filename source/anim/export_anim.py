@@ -1240,6 +1240,9 @@ class SUB_OP_anim_export(AnimationExport, Operator):
         layout.prop(self, "include_visibility_track")
         # Bone filter controls
         ssp = context.scene.sub_scene_properties
+        if context.object and context.object.type == 'ARMATURE':
+            layout.prop(ssp, "anim_include_raw_animation", text="Also Export Raw Animation")
+            layout.label(text="Use .rawanim to retain subframe keys in Blender.")
         # Reflect preset-driven flags immediately in the UI
         if getattr(ssp, 'anim_preset_force_override_translation', False) and not self.transform_override_translation:
             self.transform_override_translation = True

@@ -8,6 +8,7 @@ from ...core.progress import BatchOperator, Progress
 from ...core.blender_compat import assign_action, assign_bone_to_collection, ensure_bone_collection
 from ...anim.fcurve_compat import collect_actions_for_armatures
 from ...anim.layers import anim_layers_compat
+from .bake_transaction import BakeTransaction, validate_switch_slot
 from .apply_ik_animation import (
     action_bake_frame_range,
     bake_action_visual,
@@ -172,6 +173,29 @@ def _ensure_leg_ik_rig_impl(armature_object, bone_names):
 def get_armature_actions(armature_object):
     """Return pose actions for this armature, excluding SAP/_old backups."""
     return collect_actions_for_armatures([armature_object])
+
+
+def _bake_jobs(obj, actions):
+    """Prefer actual bindings over slot names, including non-active NLA clips."""
+    from ...core.blender_compat import slot_has_channels, slot_id_type
+    validate_switch_slot(obj.data)
+    anim = obj.animation_data
+    bindings = {}
+    if anim:
+        if anim.action and anim.action.slots and anim.action_slot is None:
+            raise RuntimeError(f"Select an action slot for {anim.action.name} before baking")
+        for source in [anim, *(strip for track in anim.nla_tracks for strip in track.strips)]:
+            if source.action and source.action_slot:
+                bindings.setdefault(source.action, {})[source.action_slot.identifier] = source.action_slot
+    for action in actions:
+        if action in bindings:
+            for slot in bindings[action].values():
+                yield action, slot
+            continue
+        keyed = [s for s in action.slots if slot_id_type(s) == 'OBJECT' and slot_has_channels(action, s)]
+        if len(keyed) > 1:
+            raise RuntimeError(f"Select an action slot for {action.name} before baking")
+        yield action, keyed[0] if keyed else None
 
 
 def _draw_bulk_ik_bone_pickers(layout, context, ssp):
@@ -401,6 +425,11 @@ class SUB_OP_bulk_ik_bake_all(BatchOperator, bpy.types.Operator):
         description="Key the helper-constraint pose of the H_Exo_ bones, then mute those constraints",
         default=False,
     )
+    preserve_subframes: bpy.props.BoolProperty(
+        name="Preserve Subframes",
+        description="Insert subframe keys for slow-motion, motion blur, or scaled NLA playback (slower; not needed for .nuanmb export)",
+        default=False,
+    )
 
     @classmethod
     def poll(cls, context):
@@ -419,6 +448,7 @@ class SUB_OP_bulk_ik_bake_all(BatchOperator, bpy.types.Operator):
         actions = get_armature_actions(context.object) if context.object else []
         layout.label(text=f"Will bake {len(actions)} animation(s) to FK bones")
         layout.label(text="IK bones and constraints are removed after all bakes finish")
+        layout.prop(self, "preserve_subframes")
         draw_exo_toggle(layout, self, context.object)
         _draw_bulk_ik_bone_pickers(layout, context, ssp)
 
@@ -453,12 +483,42 @@ class SUB_OP_bulk_ik_bake_all(BatchOperator, bpy.types.Operator):
         if context.mode != "POSE":
             bpy.ops.object.mode_set(mode="POSE")
 
-        ik_bone_names = get_ik_bone_names(armature_object.data)
+        if armature_object.data.get("sub_independent_ik"):
+            from . import ik_channels
+            ik_bone_names = list(ik_channels.ik_bone_names(armature_object))
+        else:
+            ik_bone_names = get_ik_bone_names(armature_object.data)
         fk_bone_names = collect_fk_bone_names(armature_object, bone_names)
         from .. import exo_bake
         bake_exo = self.bake_exo and exo_bake.has_exo_bones(armature_object)
-        total_actions = len(actions)
+        try:
+            jobs = list(_bake_jobs(armature_object, actions))
+        except RuntimeError as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        total_actions = len(jobs)
         cancelled_at = None
+
+        # Action assignment only evaluates keyed channels. Reset sparse clips
+        # to the user's pose instead of inheriting the preceding clip's values.
+        from ..facial.face_picker import snapshot_pose_channels
+        initial_pose = {pb.name: snapshot_pose_channels(pb) for pb in armature_object.pose.bones}
+        controls = {pb.name: {key: value.to_list() if hasattr(value, 'to_list') else value
+                              for key, value in pb.items() if key.startswith('_IK ')}
+                    for pb in armature_object.pose.bones}
+        original_subframe = context.scene.frame_subframe
+
+        def restore_pose():
+            for name, channels in initial_pose.items():
+                pb = armature_object.pose.bones.get(name)
+                if pb:
+                    for prop, value in channels.items():
+                        setattr(pb, prop, value)
+                    for key, value in controls[name].items():
+                        if hasattr(pb[key], 'to_list'):
+                            pb[key][:] = value
+                        else:
+                            pb[key] = value
 
         data = armature_object.data
         had_data_animation = data.animation_data is not None
@@ -477,19 +537,30 @@ class SUB_OP_bulk_ik_bake_all(BatchOperator, bpy.types.Operator):
                          modal=getattr(self, '_batch_timer', None) is not None)
         badge.__enter__()
         try:
-            with anim_layers_compat.layer_edit_session(armature_object, context):
-                for action_index, action in enumerate(actions):
+            with BakeTransaction() as transaction, anim_layers_compat.layer_edit_session(armature_object, context):
+                completed = []
+                for action_index, (action, bound_slot) in enumerate(jobs):
                     if not (yield from badge.before_item(action_index, action.name)):
                         cancelled_at = action_index
                         break
 
                     assign_action(armature_object.animation_data, action)
                     # Switch animation and its keyed IK/FK settings together.
+                    if bound_slot:
+                        armature_object.animation_data.action_slot = bound_slot
+                    slot = armature_object.animation_data.action_slot
+                    restore_pose()
+                    transaction.watch(action, slot)
                     for name, value in data_values.items():
                         setattr(data, name, value)
                     data.animation_data.use_nla = False
-                    assign_action(data.animation_data,
-                                  bpy.data.actions.get(f'{armature_object.name} {action.name} SAP Data'))
+                    sap_action = bpy.data.actions.get(f'{armature_object.name} {action.name} SAP Data')
+                    if sap_action is None and action == original_action and data_action is not None:
+                        sap_action = data_action
+                    assign_action(data.animation_data, sap_action)
+                    if data_slot and data.animation_data.action == data_action:
+                        data.animation_data.action_slot = data_slot
+                    validate_switch_slot(data)
                     fr_start, fr_end = action_bake_frame_range(
                         action, context.scene, armature_object.animation_data.action_slot)
                     context.scene.frame_start = fr_start
@@ -502,28 +573,32 @@ class SUB_OP_bulk_ik_bake_all(BatchOperator, bpy.types.Operator):
                         if bake_exo:
                             # Muted once every animation is keyed, not per clip.
                             exo_bake.bake_exo_bones(context, armature_object, fr_start, fr_end,
-                                                    mute_constraints=False)
+                                                    mute_constraints=False, strict=True,
+                                                    preserve_subframes=self.preserve_subframes)
                         bake_action_visual(context, armature_object, fr_start, fr_end,
-                                           bone_names=fk_bone_names, clear_constraints=False)
+                                           bone_names=fk_bone_names, clear_constraints=False,
+                                           preserve_subframes=self.preserve_subframes)
                     finally:
                         for con, mute in states:
                             con.mute = mute
-                    removed_fcurves_total += remove_ik_fcurves_from_action(action, ik_bone_names)
+                    completed.append((action, slot))
                     processed += 1
 
                 # A cancelled run keeps the IK rig: the animations not baked yet still need it.
                 if cancelled_at is None:
+                    for action, slot in completed:
+                        removed_fcurves_total += remove_ik_fcurves_from_action(action, ik_bone_names, slot)
                     if bake_exo:
                         exo_bake.mute_exo_constraints(armature_object)
                     remove_constraints_from_bones(armature_object, fk_bone_names)
                     delete_ik_bones_from_armature(armature_object)
+                    transaction.commit()
             if cancelled_at is None:
                 badge.update(total_actions)
             if cancelled_at is not None:
                 self.report(
                     {"WARNING"},
-                    f"Bulk bake cancelled at {cancelled_at}/{total_actions}: {processed} animations baked, "
-                    f"IK rig kept for the rest",
+                    f"Bulk bake cancelled at {cancelled_at}/{total_actions}. Original clips restored.",
                 )
                 return {"CANCELLED"}
             self.report(
@@ -539,19 +614,23 @@ class SUB_OP_bulk_ik_bake_all(BatchOperator, bpy.types.Operator):
 
         finally:
             badge.__exit__(None, None, None)
+            restore_pose()
+            if not transaction.committed:
+                for name, value in data_values.items():
+                    setattr(data, name, value)
             assign_action(data.animation_data, data_action)
-            if data_slot is not None and data_action is not None:
+            if data_action is not None:
                 data.animation_data.action_slot = data_slot
             data.animation_data.use_nla = data_nla
             if not had_data_animation:
                 data.animation_data_clear()
             context.scene.frame_start = original_frame_start
             context.scene.frame_end = original_frame_end
-            if original_action and armature_object.animation_data:
+            if armature_object.animation_data:
                 assign_action(armature_object.animation_data, original_action)
-                if original_slot is not None:
+                if original_action is not None:
                     armature_object.animation_data.action_slot = original_slot
-            context.scene.frame_set(original_frame)
+            context.scene.frame_set(original_frame, subframe=original_subframe)
 
 
 def register():
