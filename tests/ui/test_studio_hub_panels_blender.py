@@ -130,5 +130,68 @@ for scale in (1.0, 2.0):
             assert not grids, log
         assert not any(c[0] == 'label' for c in log), log
 assert not hub.hub_tabs_compact(SimpleNamespace(region=None))
+
+# Every visible Studio Hub panel stays visible on its own tab across all 3D View modes
+# and hides on other tabs (no panel disappears when switching to Edit / Weight Paint / Sculpt).
+all_modes = ('OBJECT', 'POSE', 'EDIT_ARMATURE', 'EDIT_MESH', 'PAINT_WEIGHT', 'PAINT_VERTEX', 'SCULPT', 'PAINT_TEXTURE')
+for tab in ('MODEL', 'ANIM', 'RIG', 'PREP', 'STAGE'):
+    ssp.ui_hub_tab = tab
+    for pid, owner in hub.PANEL_TAB_MAP.items():
+        if pid == 'SUB_PT_face_picker':
+            continue
+        cls = bpy.types.Panel.bl_rna_get_subclass_py(pid)
+        assert cls is not None, pid
+        for mode in all_modes:
+            ctx = SimpleNamespace(scene=bpy.context.scene, view_layer=bpy.context.view_layer, mode=mode)
+            assert bool(cls.poll(ctx)) == (owner == tab), (pid, tab, mode)
+
+# Poll wrapper passes the panel class itself (not RNAMeta) and survives load_post cleanly.
+seen_cls = []
+anim_cls = bpy.types.Panel.bl_rna_get_subclass_py('SUB_PT_import_anim')
+orig_entry = hub._wrapped_polls.get('SUB_PT_import_anim')
+hub._uninstall_poll_wrappers()
+orig_anim_poll = anim_cls.__dict__.get('poll')
+def _probe_poll(cls, context):
+    seen_cls.append(cls)
+    return True
+anim_cls.poll = classmethod(_probe_poll)
+try:
+    hub._install_poll_wrappers()
+    ssp.ui_hub_tab = 'ANIM'
+    assert anim_cls.poll(bpy.context)
+    assert seen_cls == [anim_cls], seen_cls
+finally:
+    hub._uninstall_poll_wrappers()
+    anim_cls.poll = orig_anim_poll
+    hub._install_poll_wrappers()
+
+hub._studio_hub_load_post(None)
+ssp.ui_hub_tab = 'ANIM'
+assert anim_cls.poll(bpy.context)
+coll_cls = bpy.types.Panel.bl_rna_get_subclass_py('SUB_PT_collection_presets')
+assert 'poll' in coll_cls.__dict__
+
+# Animation I/O draws cleanly in non-Object/Pose modes and with an excluded active object.
+for io_mode in ('IMPORT', 'EXPORT', 'RAW'):
+    ssp.anim_io_mode = io_mode
+    edit_ctx = SimpleNamespace(
+        scene=bpy.context.scene, view_layer=bpy.context.view_layer,
+        mode='EDIT_ARMATURE', object=rig, active_object=rig,
+    )
+    log = F.draw_panel('SUB_PT_import_anim', edit_ctx)
+    assert any(c[0] == 'prop' and len(c[1]) >= 2 and c[1][1] == 'anim_io_mode' for c in log), io_mode
+    assert any(c[0] == 'label' and 'Object or Pose Mode' in c[2].get('text', '') for c in log), io_mode
+ssp.anim_io_mode = 'IMPORT'
+
+# Model I/O must not write to scene properties inside draw().
+import tempfile
+with tempfile.TemporaryDirectory() as tmpdir:
+    ssp.model_import_folder_path = ''
+    ssp.last_model_folder = tmpdir
+    ssp.model_io_mode = 'IMPORT'
+    F.draw_panel('SUB_PT_import_model')
+    assert ssp.model_import_folder_path == ''
+    ssp.last_model_folder = ''
+
 ssp.ui_hub_tab = 'MODEL'
 print('STUDIO HUB PANELS PASSED')

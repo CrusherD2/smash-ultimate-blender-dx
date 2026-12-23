@@ -35,8 +35,7 @@ class SUB_PT_rig_tools(Panel):
 
     @classmethod
     def poll(cls, context):
-        modes = ['POSE', 'OBJECT', 'EDIT_ARMATURE']
-        return context.mode in modes or bool(context.scene.sub_shape_edit_object)
+        return getattr(getattr(context, 'scene', None), 'sub_scene_properties', None) is not None
 
     def draw(self, context):
         self.layout.use_property_decorate = False
@@ -96,7 +95,7 @@ class SUB_PT_rig_tools(Panel):
 
     @staticmethod
     def _draw_ik_tools(layout, context, ssp, arm):
-        if context.mode == 'EDIT_ARMATURE':
+        if context.mode not in {'OBJECT', 'POSE'}:
             layout.label(text="Switch to Object or Pose Mode for IK tools.", icon="INFO")
             return
 
@@ -171,8 +170,7 @@ class SUB_PT_animation_tools(Panel):
 
     @classmethod
     def poll(cls, context):
-        modes = ['POSE', 'OBJECT', 'EDIT_ARMATURE']  # Allow panel in all these modes
-        return context.mode in modes or bool(context.scene.sub_shape_edit_object)
+        return getattr(getattr(context, 'scene', None), 'sub_scene_properties', None) is not None
 
     def draw(self, context):
         self.layout.use_property_decorate = False
@@ -412,8 +410,7 @@ class SUB_PT_model_tools(Panel):
 
     @classmethod
     def poll(cls, context):
-        modes = ['POSE', 'OBJECT', 'EDIT_ARMATURE', 'EDIT_MESH']
-        return context.mode in modes
+        return getattr(getattr(context, 'scene', None), 'sub_scene_properties', None) is not None
 
     def draw(self, context):
         self.layout.use_property_decorate = False
@@ -608,7 +605,7 @@ class SUB_PT_eye_look(Panel):
 
     @classmethod
     def poll(cls, context):
-        return context.mode in {'POSE', 'OBJECT', 'EDIT_ARMATURE'}
+        return getattr(getattr(context, 'scene', None), 'sub_scene_properties', None) is not None
 
     _STEPS = (('SETUP', 'Set Up', 'ready'), ('BONES', 'Add Bones', 'bones'),
               ('AIM', 'Aim', 'aimed'), ('BAKE', 'Bake', 'baked'))
@@ -752,8 +749,7 @@ class SUB_PT_misc_utilities(Panel):
 
     @classmethod
     def poll(cls, context):
-        modes = ['POSE', 'OBJECT', 'EDIT_ARMATURE']  # Allow panel in all these modes
-        return context.mode in modes
+        return getattr(getattr(context, 'scene', None), 'sub_scene_properties', None) is not None
 
     def draw_header(self, context):
         from ..rig.ik.ik_rig_upgrade import pending_rigs

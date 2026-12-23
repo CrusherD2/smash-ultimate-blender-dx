@@ -421,14 +421,28 @@ class SUB_OP_switch_animation_export_folder(Operator):
         return {'FINISHED'}
 
 
+def _is_object_selected(obj, context) -> bool:
+    if obj is None:
+        return False
+    try:
+        return bool(obj.select_get(view_layer=context.view_layer))
+    except (RuntimeError, TypeError):
+        try:
+            return bool(obj.select_get())
+        except RuntimeError:
+            return False
+
+
 def draw_export_anim_ui(layout, context: bpy.types.Context):
     layout.use_property_split = False
 
+    if context.mode not in {'OBJECT', 'POSE'}:
+        layout.label(text="Switch to Object or Pose Mode to export animations.", icon='INFO')
+        return
+
     obj: bpy.types.Object = context.active_object
     row = layout.row()
-    if obj is None:
-        row.label(text="Click on an Armature or Camera.")
-    elif obj.select_get() is False:
+    if obj is None or not _is_object_selected(obj, context):
         row.label(text="Click on an Armature or Camera.")
     elif obj.type == 'ARMATURE' or obj.type == 'CAMERA':
         if obj.animation_data is None:
