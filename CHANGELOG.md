@@ -12,6 +12,8 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 
 ## Unreleased
 
+- **Bulk Animation Files** (Prep tab) removes, renames, copies, or changes flags on bone, visibility, and material tracks across a whole folder of animations at once, with a preview, backups, and undo. It starts on the motion folder of your loaded model.
+- **Port Visibility Animation** in the armature's visibility tracks now opens Bulk Animation Files, so tracks are paired in the panel instead of a text file.
 - Export Doctor warns when an animation has keyframes that move LegC or ClavicleC, with a one-click fix that clears them and keeps the pose. After a batch export, using a fix re-checks every exported animation instead of only the active one.
 - LegC and ClavicleC are no longer hidden or made unselectable by the Animation Rig, IK tools, or reopening a file. Files where they were already locked are unlocked when opened.
 - Mirror Selected Bones (Model Tools) keeps the name of a bone without L or R and adds a `FLIP` suffix to its mirrored copy (`Badge` -> `BadgeFLIP`).

@@ -52,6 +52,7 @@ PANEL_TAB_MAP = {
     "SUB_PT_swing_io": "RIG",
     # Prep tab
     "SUB_PT_smash_export_doctor": "PREP",
+    "SUB_PT_bulk_animation": "PREP",
     "SUB_PT_misc_utilities": "PREP",
     # Stage tab
     "SUB_PT_stage_tools": "STAGE",

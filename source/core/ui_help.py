@@ -60,6 +60,8 @@ def panel_doc_path(panel):
         anchor = 'retargeting'
     elif '.doctor' in module:
         anchor = 'export-doctor'
+    elif '.anim.bulk' in module:
+        anchor = 'bulk-animation-files'
     elif '.swing' in module:
         anchor = 'swing-physics'
     elif '.updater' in module:

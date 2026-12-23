@@ -150,6 +150,9 @@ def _register_impl():
     from .source import doctor
     _register_step(doctor.register, doctor.unregister)
 
+    from .source.anim import bulk
+    _register_step(bulk.register, bulk.unregister)
+
     from .source.anim import motion_list_ui
     _register_step(motion_list_ui.register, motion_list_ui.unregister)
 
