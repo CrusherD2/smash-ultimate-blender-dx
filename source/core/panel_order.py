@@ -35,6 +35,7 @@ PANEL_META = (
     ("SUB_PT_swing_io", "Swing"),
     # Prep tab
     ("SUB_PT_smash_export_doctor", "Export Doctor"),
+    ("SUB_PT_bulk_animation", "Bulk Animation Files"),
     ("SUB_PT_misc_utilities", "Smash Viewport & Utilities"),
     # Stage tab
     ("SUB_PT_stage_tools", "Stage Tools"),

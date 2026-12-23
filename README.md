@@ -90,6 +90,16 @@ Runs 18 preflight checks before model or animation export (materials, texture di
 - Click any result to select the offending object, material, bone, or action, or hit **Fix Safe Issues** to clean up common problems in one click.
 - Non-Smash materials can automatically convert to basic Smash materials on export (configurable under Preflight Settings).
 
+### Bulk Animation Files
+
+Edits a whole folder of `.nuanmb` files at once without importing them (**Ultimate → Prep**). It uses the motion folder that came with your model; pick another one from the folder menu.
+
+- **Remove** bone, visibility, or material tracks. For bones you can reset only Location, Rotation, or Scale to the rest pose, and **Keep Children in Place** re-keys direct children so they don't move.
+- **Rename** tracks one by one or with find and replace.
+- **Copy** tracks from another folder. Files are matched by name, and each track can go to a different name.
+- **Flags** turns Compensate Scale and the override flags on or off per bone.
+- **List Files to Change** previews the edit. With **Back Up Originals First** on, **Undo Last Edit** puts the old files back. Backups are kept in `_bulk_backups` inside the folder; delete it before you ship the mod.
+
 ### Animation Tools
 
 ![Animation rig controls on Mario](docs/readme/animation-rig.png)
@@ -99,7 +109,7 @@ Runs 18 preflight checks before model or animation export (materials, texture di
 - **Live Floor Contact, Heel Roll & Pin in Place:** Calibrate heel/toe or palm/finger points to keep limbs grounded on a live floor, use reverse heel lift (`FootRollIK`) and multi-joint toe bending (`ToeBendIKL/R`), or lock a hand/foot in place with **Pin in Place** while animating the rest of the body. See [Live IK floor contact](docs/ik-floor-contact.md).
 - **Custom Components:** Build reusable JSON control presets for bones the standard rig doesn't cover — captured-pose bone eyes, eyelids/blinks, mouth expressions (with Expression dropdown, 0–1 Strength slider, and intermediate checkpoints), look targets, isolated handles, extra IK chains, tail/wing/jaw rotation sliders, and customizable widget shapes. See [Custom animation rig components](docs/custom-components.md).
 - **Loop & Transition Lab:** Scores loop seams per bone with a viewport heatmap, fixes endpoints and tangents (**Reconcile Endpoints** / **Match Tangents**), and previews loops or game-style A → B transitions. See [Loop & Transition Lab](docs/loop-transition-lab.md).
-- **Poses, Mirroring & Utilities:** Includes an **Idle Pose Library**, **User Poses**, Y/X/Z **Mirror Animation** (single or all loaded actions, including **Smash Y Anim Flip**), **Rotate Animation**, **Port Visibility Animation**, and quick helpers under **Misc Anim Stuff** (Transfer Hip to Trans, Ground Character, Remove Swing Anim, and more).
+- **Poses, Mirroring & Utilities:** Includes an **Idle Pose Library**, **User Poses**, Y/X/Z **Mirror Animation** (single or all loaded actions, including **Smash Y Anim Flip**), **Rotate Animation**, and quick helpers under **Misc Anim Stuff** (Transfer Hip to Trans, Ground Character, Remove Swing Anim, and more).
 - **Animation Layers & NLA:** Works with plain NLA tracks and with the separate *Animation Layers* add-on (if you own it), including synced material, visibility, and camera data layers so `.nuanmb` export matches every unmuted layer in the viewport.
 - **Action Navigation & Captures:** On the Action Editor header, use **Start Animation Scroll** (can start with no selection and follows the selected armature as you mouse wheel through actions), **Start Sequence**, `Ctrl+Up`/`Ctrl+Down`, Timeline FPS presets, or **GIF or Photo** to copy transparent screenshots and 30/60 FPS GIFs right to the clipboard.
 
@@ -174,7 +184,7 @@ The Ultimate tab opens with five workflow tabs — **Model**, **Anim**, **Rig**,
 - **Model**: Model I/O (Import | Export), Materials & Renamer, Model Tools, Armature Collection Presets
 - **Anim**: Animation I/O (Import | Export | Raw), Poses, Mirror & Utilities, Loop & Transition Lab, Retargeting
 - **Rig**: Animation Rig & IK, Easy Facial Animation, Eye Look, Swing
-- **Prep**: Export Doctor, Smash Viewport & Utilities
+- **Prep**: Export Doctor, Bulk Animation Files, Smash Viewport & Utilities
 - **Stage**: Stage Tools
 
 Includes an optional [Simple Tabs startup patch](patches/simple-tabs-immediate-startup.patch).

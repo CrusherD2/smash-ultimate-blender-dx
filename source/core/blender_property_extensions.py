@@ -1145,7 +1145,7 @@ class SubSceneProperties(PropertyGroup):
             ("MODEL", "Model", "Model I/O, Materials, Model Tools, and Collection Presets", "MESH_CUBE", 0),
             ("ANIM", "Anim", "Animation I/O, Raw Animations, Poses, Mirror, Loop Lab, and Retargeting", "ACTION", 1),
             ("RIG", "Rig", "Animation Rig, IK Tools, Facial & Eye Look, and Swing Physics", "ARMATURE_DATA", 2),
-            ("PREP", "Prep", "Export Doctor, Smash Viewport, and Hashes", "TOOL_SETTINGS", 3),
+            ("PREP", "Prep", "Export Doctor, Bulk Animation Files, Smash Viewport, and Hashes", "TOOL_SETTINGS", 3),
             ("STAGE", "Stage", "Stage Render Folder, Light Sets, Cubemap, SHPC Anim, and Battlefield Reference", "WORLD", 4),
         ),
         default="MODEL",

@@ -12,6 +12,8 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 
 ## Unreleased
 
+- **Bulk Animation Files** (Prep tab) removes, renames, copies, or changes flags on bone, visibility, and material tracks across a whole folder of animations at once, with a preview, backups, and undo. It starts on the motion folder of your loaded model.
+- **Port Visibility Animation** in the armature's visibility tracks now opens Bulk Animation Files, so tracks are paired in the panel instead of a text file.
 - Compact Studio Hub tabs share the available width and keep help on the right.
 - The Ultimate tab is reorganized around a Studio Hub with Model, Anim, Rig, Prep, and Stage tabs; Model and Animation importers and exporters are merged into Model I/O and Animation I/O panels.
 - Review retarget mappings and auto-populate or mirror finger chains.
