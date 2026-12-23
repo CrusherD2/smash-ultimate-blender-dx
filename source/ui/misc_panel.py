@@ -310,6 +310,7 @@ class SUB_PT_animation_tools(Panel):
             row.operator("sub.invert_rotation_values", text=f"Invert Positive and Negative ({hint})")
 
         col.operator("sub.remove_swing_bone_animation", text="Remove Animation from Swing Bones")
+        col.operator("sub.clear_center_bones", text='Remove Keyframes from "C" Bones')
         col.operator("sub.gif_or_photo", text="GIF or Photo", icon="RENDER_ANIMATION")
 
     @staticmethod

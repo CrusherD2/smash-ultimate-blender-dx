@@ -12,6 +12,10 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 
 ## Unreleased
 
+- Export Doctor warns when an animation has keyframes that move LegC or ClavicleC, with a one-click fix that clears them and keeps the pose. After a batch export, using a fix re-checks every exported animation instead of only the active one.
+- LegC and ClavicleC are no longer hidden or made unselectable by the Animation Rig, IK tools, or reopening a file. Files where they were already locked are unlocked when opened.
+- Mirror Selected Bones (Model Tools) keeps the name of a bone without L or R and adds a `FLIP` suffix to its mirrored copy (`Badge` -> `BadgeFLIP`).
+- **Remove Keyframes from "C" Bones** (Animation Utilities) returns LegC and ClavicleC to rest for the whole animation and re-keys their child bones so the pose stays the same.
 - Compact Studio Hub tabs share the available width and keep help on the right.
 - The Ultimate tab is reorganized around a Studio Hub with Model, Anim, Rig, Prep, and Stage tabs; Model and Animation importers and exporters are merged into Model I/O and Animation I/O panels.
 - Review retarget mappings and auto-populate or mirror finger chains.

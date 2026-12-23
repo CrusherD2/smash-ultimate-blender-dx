@@ -106,6 +106,8 @@ class SUB_PG_doctor_state(PropertyGroup):
     has_run: BoolProperty(default=False)
     last_scope: StringProperty(default='ALL')
     last_summary: StringProperty(default='')
+    # Names of the exact actions an export checked, so a fix re-checks the same set.
+    last_actions_json: StringProperty(default='')
 
     run_before_export: BoolProperty(
         name='Run Before Export',
@@ -136,8 +138,11 @@ class SUB_PG_doctor_state(PropertyGroup):
     panel_expanded: BoolProperty(name='Export Doctor', default=False)
 
 
-def store_results(state: SUB_PG_doctor_state, results, scope='ALL'):
-    """Replace the stored findings with a fresh run."""
+def store_results(state: SUB_PG_doctor_state, results, scope='ALL', actions=None):
+    """Replace the stored findings with a fresh run.
+
+    ``actions`` is the explicit export set the run was narrowed to, if any.
+    """
     global _suppress_select
     _suppress_select = True
     try:
@@ -159,6 +164,8 @@ def store_results(state: SUB_PG_doctor_state, results, scope='ALL'):
         state.active_index = 0
         state.has_run = True
         state.last_scope = scope
+        state.last_actions_json = '' if actions is None else json.dumps(
+            [action.name for action in actions if action is not None])
         tally = counts(results)
         if not results:
             state.last_summary = 'No issues found.'
@@ -291,6 +298,18 @@ def _rerun(context, scope):
     return run_checks(context, _scopes_for(scope), actions=_actions_for(context, scope))
 
 
+def _recheck(context):
+    """Repeat the last run after a fix, over the same export set."""
+    state = context.scene.sub_doctor
+    scope = state.last_scope
+    if not state.last_actions_json:
+        store_results(state, _rerun(context, scope), scope)
+        return
+    found = (bpy.data.actions.get(name) for name in json.loads(state.last_actions_json))
+    actions = [action for action in found if action is not None]
+    store_results(state, run_checks(context, _scopes_for(scope), actions=actions), scope, actions)
+
+
 class SUB_OP_doctor_run(Operator):
     bl_idname = 'sub.doctor_run'
     bl_label = 'Run Checks'
@@ -375,11 +394,10 @@ class SUB_OP_doctor_fix_result(Operator):
             self.report({'WARNING'}, 'That result has no automatic fix.')
             return {'CANCELLED'}
 
-        scope = state.last_scope
         ok, message = run_fix(context, entry.to_result())
         self.report({'INFO'} if ok else {'ERROR'}, message)
 
-        store_results(context.scene.sub_doctor, _rerun(context, scope), scope)
+        _recheck(context)
         return {'FINISHED'} if ok else {'CANCELLED'}
 
 
@@ -395,7 +413,6 @@ class SUB_OP_doctor_fix_safe(Operator):
 
     def execute(self, context):
         state = context.scene.sub_doctor
-        scope = state.last_scope
         pending = [
             entry.to_result() for entry in state.results
             if entry.fix_id and entry.fix_is_safe
@@ -413,7 +430,7 @@ class SUB_OP_doctor_fix_safe(Operator):
             else:
                 failures.append(message)
 
-        store_results(context.scene.sub_doctor, _rerun(context, scope), scope)
+        _recheck(context)
 
         if failures:
             self.report(
@@ -716,7 +733,7 @@ def preflight_steps(context, operator, scope, actions, progress=None):
                 checks.close()
                 operator.report({'WARNING'}, 'Export cancelled during preflight checks')
                 return False
-    store_results(state, results, scope)
+    store_results(state, results, scope, actions)
 
     if not results:
         return True

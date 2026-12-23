@@ -98,8 +98,8 @@ The path preview includes intermediate bones. Existing chains cannot overlap.
 Adding another chain does not rematch or key previously created IK controls.
 The simpler Custom IK section also has selection-based detection and active-bone
 pickers. The Animation Rig recognizes the extra foot-roll, toe and custom IK
-controls for styling, selection tools and switching. LegC and ClavicleC are hidden
-and unselectable when building or restoring the Animation Rig.
+controls for styling, selection tools and switching. LegC and ClavicleC stay visible
+and selectable on the Animation Rig.
 
 With viewport gizmos enabled, selecting an Animation Rig IK controller shows a
 labeled wireframe **Switch FK** button inside its box. **Plant** and **Release** appear
