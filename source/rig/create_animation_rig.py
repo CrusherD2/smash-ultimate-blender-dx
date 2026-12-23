@@ -616,7 +616,7 @@ def _assign_shape(pose_bone, widget, scale, color, center_on_bone, armature_obj=
 def _should_hide_bone(base_name):
     if base_name.startswith('H_') or base_name.startswith('S_'):
         return True
-    return base_name.endswith(('_eff', '_null', '_offset')) or base_name in {'Rot', 'LegC', 'ClavicleC'}
+    return base_name.endswith(('_eff', '_null', '_offset')) or base_name == 'Rot'
 
 
 def _ensure_trans_aim_bone(context, armature_obj):
@@ -1849,10 +1849,6 @@ def finalize_ik_controls(armature_obj, context=None):
     ik_channels.ensure(armature_obj, context)
     from .components.control_appearance import style_ik_controls
     style_ik_controls(context, armature_obj, include_plain=True)
-    for bone in armature_obj.data.bones:
-        if canonical_bone_name(bone.name) in {'LegC', 'ClavicleC'}:
-            bone.hide = True
-            bone.hide_select = True
     armature_obj.data[ARMATURE_FLAG] = True
 
 
@@ -3215,10 +3211,6 @@ class SUB_OP_create_animation_rig(Operator):
                 slider_count = finger_sliders.build_finger_sliders(context, armature_obj)
                 progress.update(0.7)
 
-            for bone in armature_obj.data.bones:
-                if canonical_bone_name(bone.name) in {'LegC', 'ClavicleC'}:
-                    bone.hide = True
-                    bone.hide_select = True
             if self.hide_helpers:
                 _hide_clutter(armature_obj)
 
@@ -3867,10 +3859,23 @@ def _pose_tool_load_post(_dummy):
     _ensure_ik_drivers_on_loaded_rigs()
 
 
+def _unlock_center_bones(armature_obj):
+    """Undo, once per armature, the LegC / ClavicleC lock saved by older versions."""
+    data = armature_obj.data
+    if data.library or data.get('sub_center_bones_unlocked'):
+        return
+    for bone in data.bones:
+        # Old versions always set both; a bone that is only hidden was hidden by the user.
+        if bone.hide_select and canonical_bone_name(bone.name) in {'LegC', 'ClavicleC'}:
+            bone.hide = bone.hide_select = False
+            data['sub_center_bones_unlocked'] = True
+
+
 def _ensure_ik_drivers_on_loaded_rigs():
     for obj in bpy.data.objects:
         if obj.type != 'ARMATURE' or 'sub_pin_owner' in obj:   # Pin in Place ghosts
             continue
+        _unlock_center_bones(obj)
         from .ik.ik_rig_upgrade import needs_update
         if needs_update(obj):
             continue
@@ -3878,10 +3883,6 @@ def _ensure_ik_drivers_on_loaded_rigs():
         upgrade_finger_curl(obj)
         if not (obj.data.get(ARMATURE_FLAG) or obj.data.get('sub_independent_ik')):
             continue
-        for bone in obj.data.bones:
-            if canonical_bone_name(bone.name) in {'LegC', 'ClavicleC'}:
-                bone.hide = True
-                bone.hide_select = True
         repair_foot_control_shapes(bpy.context, obj)
         if armature_has_ik(obj):
             if obj.data.get(ARMATURE_FLAG):

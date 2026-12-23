@@ -12,6 +12,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 
 ## Unreleased
 
+- LegC and ClavicleC are no longer hidden or made unselectable by the Animation Rig, IK tools, or reopening a file. Files where they were already locked are unlocked when opened.
 - Mirror Selected Bones (Model Tools) keeps the name of a bone without L or R and adds a `FLIP` suffix to its mirrored copy (`Badge` -> `BadgeFLIP`).
 - **Remove Keyframes from "C" Bones** (Animation Utilities) returns LegC and ClavicleC to rest for the whole animation and re-keys their child bones so the pose stays the same.
 - Compact Studio Hub tabs share the available width and keep help on the right.
