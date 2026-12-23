@@ -158,5 +158,12 @@ assert mirror_bone.mirrored_vertex_group_map([
     'FingerL11': 'FingerR11',
     'WingR2': 'WingL2',
 }
+assert mirror_bone.mirrored_vertex_group_map(
+    ['Item', 'BadgeFLIP', 'Hip'],
+    bone_names=['Item', 'ItemFLIP', 'Badge', 'BadgeFLIP', 'Hip'],
+) == {
+    'Item': 'ItemFLIP',
+    'BadgeFLIP': 'Badge',
+}
 
 print('MIRROR BONE PASSED')

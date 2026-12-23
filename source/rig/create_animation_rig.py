@@ -3862,13 +3862,13 @@ def _pose_tool_load_post(_dummy):
 def _unlock_center_bones(armature_obj):
     """Undo, once per armature, the LegC / ClavicleC lock saved by older versions."""
     data = armature_obj.data
-    if data.library or data.get('sub_center_bones_unlocked'):
+    if data is None or data.library or getattr(data, 'override_library', None) or data.get('sub_center_bones_unlocked'):
         return
     for bone in data.bones:
         # Old versions always set both; a bone that is only hidden was hidden by the user.
         if bone.hide_select and canonical_bone_name(bone.name) in {'LegC', 'ClavicleC'}:
             bone.hide = bone.hide_select = False
-            data['sub_center_bones_unlocked'] = True
+    data['sub_center_bones_unlocked'] = True
 
 
 def _ensure_ik_drivers_on_loaded_rigs():

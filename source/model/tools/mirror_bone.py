@@ -20,17 +20,20 @@ def swap_lr_bone_name(name):
 
 
 def mirrored_vertex_group_map(names, bone_names=()):
-    """Swap standard and custom sided weights without treating all-caps words as sided."""
+    """Swap standard, custom L/R, and FLIP weights without treating all-caps words as sided."""
     names = tuple(names)
     known = set(names) | set(bone_names)
     rename = {}
     for name in names:
         match = _LR_SUFFIX.match(name)
-        if not match:
+        if match:
+            prefix = match[1]
+            swapped = swap_lr_bone_name(name)
+            if not prefix[-1].isupper() or swapped in known:
+                rename[name] = swapped
             continue
-        prefix = match[1]
-        swapped = swap_lr_bone_name(name)
-        if not prefix[-1].isupper() or swapped in known:
+        swapped = mirror_bone_name(name)
+        if swapped != name and swapped in known:
             rename[name] = swapped
     return rename
 

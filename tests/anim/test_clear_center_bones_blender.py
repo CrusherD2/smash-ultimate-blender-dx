@@ -150,4 +150,19 @@ except RuntimeError as exc:
 else:
     raise AssertionError(result)
 assert stored == {name: keys(rig, name) for name in rig.pose.bones.keys()}
+
+# Plain NLA stacks are refused by the direct operator too.
+rig = make_rig('StackedNLA')
+animate(rig)
+other_action = bpy.data.actions.new('OtherLayer')
+track = rig.animation_data.nla_tracks.new()
+track.strips.new('OtherLayer', 1, other_action)
+stored = {name: keys(rig, name) for name in rig.pose.bones.keys()}
+try:
+    result = bpy.ops.sub.clear_center_bones()
+except RuntimeError as exc:
+    assert 'Merge' in str(exc), exc
+else:
+    raise AssertionError(result)
+assert stored == {name: keys(rig, name) for name in rig.pose.bones.keys()}
 print('PASS clear center bones')

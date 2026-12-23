@@ -17,7 +17,7 @@ GROUPS = {'BONE': 'Transform', 'VIS': 'Visibility', 'MAT': 'Material'}
 FLAGS = ('compensate_scale', 'override_translation', 'override_rotation',
          'override_scale', 'override_compensate_scale')
 # LegC and ClavicleC must stay at rest: animating them breaks flip.prc.
-CENTER_BONES = frozenset({'legc', 'claviclec'})
+CENTER_BONES = frozenset({'legc', 'legcl', 'legcr', 'claviclec', 'claviclecl', 'claviclecr'})
 BACKUP_FOLDER = '_bulk_backups'
 _MANIFEST = 'files.json'
 
@@ -43,6 +43,18 @@ class FolderIndex:
 
 
 _track_cache = {}  # {path: ((mtime, size), tracks)}
+
+
+def clear_cache():
+    _track_cache.clear()
+
+
+def cache_animation(path, animation):
+    """Record a freshly saved animation in the track cache so it is not re-parsed."""
+    try:
+        _track_cache[str(path)] = (_stamp(Path(path)), _describe(animation))
+    except OSError:
+        _track_cache.pop(str(path), None)
 
 
 def _nodes(animation, kind):
@@ -213,6 +225,10 @@ def _remove_bones(animation, job, skeleton):
     notes, removed, reset = [], set(), {}
     if job.all_channels:
         removed = set(chosen)
+        if job.keep_children and skeleton is not None:
+            for name in chosen:
+                if name not in skeleton:
+                    notes.append(f'{name} is not in the skeleton')
     else:
         for name in chosen:
             if name not in skeleton:
@@ -274,20 +290,24 @@ def _copy_bones(animation, job, skeleton, pairs):
 
 
 def _copy_materials(animation, pairs):
+    api = ssbh_data_py.anim_data
     frames = int(animation.final_frame_index) + 1
     existing = {node.name.casefold(): node for node in _nodes(animation, 'MAT')}
     copied = 0
     for node, target_name in pairs:
         if not node.tracks:
             continue
+        copied_tracks = []
         for track in node.tracks:
-            track.values = _fit(track.values, frames)
+            new_track = api.TrackData(track.name)
+            new_track.values = _fit(track.values, frames)
+            copied_tracks.append(new_track)
         old = existing.get(target_name.casefold())
         if old is not None:
-            old.tracks = list(node.tracks)
+            old.tracks = copied_tracks
         else:
-            new = ssbh_data_py.anim_data.NodeData(target_name)
-            new.tracks = list(node.tracks)
+            new = api.NodeData(target_name)
+            new.tracks = copied_tracks
             _add_node(animation, 'MAT', new)
         copied += 1
     return copied, []
@@ -382,16 +402,22 @@ class Writer:
         path = self.folder / name
         # Write beside the original first, so a failed save never leaves half a file.
         staged = self.folder / f'{name}.tmp'
+        backed_up = None
         try:
             animation.save(str(staged))
             if self.backup is not None and path.exists():
                 self.backup.mkdir(parents=True, exist_ok=True)
                 # Not named .nuanmb, so folder scans never list backups as animations.
-                shutil.copy2(path, self.backup / f'{name}.bak')
-                self.written[name] = _stamp(staged)
-                (self.backup / _MANIFEST).write_text(json.dumps(self.written), encoding='utf-8')
+                backed_up = self.backup / f'{name}.bak'
+                shutil.copy2(path, backed_up)
             os.replace(staged, path)
+            if backed_up is not None:
+                self.written[name] = _stamp(path)
+                (self.backup / _MANIFEST).write_text(json.dumps(self.written), encoding='utf-8')
+                backed_up = None
         finally:
+            if backed_up is not None:
+                backed_up.unlink(missing_ok=True)
             staged.unlink(missing_ok=True)
 
 
@@ -422,8 +448,11 @@ def restore_backup(backup):
     files, _changed = backup_files(backup)
     for name, path in files.items():
         staged = folder / f'{name}.tmp'
-        shutil.copy2(path, staged)
-        os.replace(staged, folder / name)
+        try:
+            shutil.copy2(path, staged)
+            os.replace(staged, folder / name)
+        finally:
+            staged.unlink(missing_ok=True)
     shutil.rmtree(backup)
     if not any(backup.parent.iterdir()):
         backup.parent.rmdir()

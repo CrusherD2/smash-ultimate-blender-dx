@@ -190,8 +190,8 @@ def preserve_children(skeleton, tracks, removed, reset):
         edited = track is not None and (name in removed or name in reset)
         follows = edited or name in removed or (track is None and name.startswith(GAME_DRIVEN_PREFIXES))
         parent_moved = moved.get(parent)
-        # A rewritten parent can have a new scale for this bone to compensate.
-        rescaled = scaled and (parent in result or parent in reset)
+        # A rewritten or removed parent can have a new scale for this bone to compensate.
+        rescaled = scaled and (parent in result or parent in reset or parent in removed)
         if parent_moved is None and not rescaled and not edited:
             continue
 

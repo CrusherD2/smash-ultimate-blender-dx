@@ -84,13 +84,16 @@ with tempfile.TemporaryDirectory() as folder:
     for name in ('Plain', 'Baked', 'IKTools', 'OldRig', 'OldRemoved'):
         check(bpy.data.objects[name], 'reopened ' + name)
 
-    # Once unlocked, hiding or locking them by hand is the user's choice and sticks.
+    # Once unlocked, hiding or locking them by hand is the user's choice and sticks
+    # on both migrated rigs and rigs that were never locked before.
     bpy.data.objects['OldRig'].data.bones['LegC'].hide_select = True
     bpy.data.objects['IKTools'].data.bones['LegC'].hide = True
+    bpy.data.objects['IKTools'].data.bones['ClavicleC'].hide_select = True
     bpy.ops.wm.save_as_mainfile(filepath=path)
     bpy.ops.wm.open_mainfile(filepath=path)
     assert bpy.data.objects['OldRig'].data.bones['LegC'].hide_select
     assert bpy.data.objects['IKTools'].data.bones['LegC'].hide
+    assert bpy.data.objects['IKTools'].data.bones['ClavicleC'].hide_select
     bpy.ops.wm.read_homefile(use_empty=True)
 
 print('CENTER BONES STAY SELECTABLE PASSED')

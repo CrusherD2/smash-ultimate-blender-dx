@@ -117,6 +117,12 @@ def check_remove(root):
     core.edit_animation(anim, Job('BONE', 'REMOVE', names=frozenset({'LegC'})), None, None)
     assert list(tracks(anim)) == ['LegL'] and list(tracks(anim)['LegL'].values)[1].translation[0] == 2.0
 
+    # Removing an unknown bone with Keep Children in Place warns instead of silently skipping.
+    unknown = animation(2, bones(Extra=[key(1, 0.2), key(2, 0.3)]))
+    count, notes = core.edit_animation(
+        unknown, Job('BONE', 'REMOVE', names=frozenset({'Extra'}), keep_children=True), None, skeleton)
+    assert count == 1 and any('Extra is not in the skeleton' in note for note in notes), (count, notes)
+
 
 def check_flags_and_copy():
     anim = animation(2, bones(HaveL=[key()], HaveR=[key()]))
@@ -159,6 +165,7 @@ def check_flags_and_copy():
     anim = target()
     assert core.edit_animation(anim, Job('MAT', 'COPY', pairs={'EyeL': 'EyeR'}), source) == (1, [])
     assert [round(v, 3) for v in tracks(anim, 'MAT')['EyeR'].values] == [0.1, 0.2, 0.2, 0.2]
+    assert len(tracks(source, 'MAT')['EyeL'].values) == 2, 'Source material track must not be mutated in place'
     assert core.edit_animation(anim, Job('VIS', 'COPY', pairs={'laugh': 'c_laugh'}), source) == (1, [])
     assert list(tracks(anim, 'VIS')['c_laugh'].values) == [True, False, False, False]
     assert core.edit_animation(anim, Job('VIS', 'REMOVE', names=frozenset({'c_laugh'}))) == (1, [])
@@ -245,13 +252,19 @@ def check_panel(root):
     assert bpy.ops.sub.bulk_anim_undo() == {'FINISHED'} and not changed()
     assert not (motion / core.BACKUP_FOLDER).exists() and not state.backup_path
 
-    # Another folder can be edited without changing the Animation I/O folder.
+    # Another folder can be edited without changing the Animation I/O folder,
+    # and pending renames / selections do not leak across folders.
+    state.vis.entries['face'].new_name = 'stale_name'
+    state.vis.entries['face'].selected = True
     other = root / 'other'
     other.mkdir()
-    animation(1, {'Visibility': {'hero_laugh': {'Visibility': [True]}}}).save(str(other / 'a00wait1.nuanmb'))
+    animation(1, {'Visibility': {'hero_laugh': {'Visibility': [True]}, 'face': {'Visibility': [True]}}}).save(
+        str(other / 'a00wait1.nuanmb'))
     bpy.ops.sub.bulk_anim_choose_folder(directory=str(other))
     ui.read_folders_now(bpy.context)
-    assert [e.name for e in state.vis.entries] == ['hero_laugh'] and ssp.animation_import_folder_path == str(motion)
+    assert [e.name for e in state.vis.entries] == ['face', 'hero_laugh']
+    assert ssp.animation_import_folder_path == str(motion)
+    assert state.vis.entries['face'].new_name == 'face' and not state.vis.entries['face'].selected
 
     assert bpy.ops.sub.bulk_anim_open() == {'FINISHED'}
     assert (state.kind, state.action, ssp.ui_hub_tab) == ('VIS', 'COPY', 'PREP')
@@ -264,12 +277,31 @@ def check_panel(root):
     assert '1 of 1 files match by name.' in draw()
     state.save_to = 'OTHER'
     assert 'Choose an output folder' in draw()
+    state.output_folder = str(motion)
+    assert 'source folder' in draw()
     state.output_folder = str(root / 'out')
     before = (other / 'a00wait1.nuanmb').read_bytes()
     assert bpy.ops.sub.bulk_anim_apply() == {'FINISHED'}
+    # Writing again into Other Folder replaces without leaving hidden _bulk_backups there.
+    assert bpy.ops.sub.bulk_anim_apply() == {'FINISHED'}
+    assert not (root / 'out' / core.BACKUP_FOLDER).exists()
     assert (other / 'a00wait1.nuanmb').read_bytes() == before
     written = api.read_anim(str(root / 'out/a00wait1.nuanmb'))
     assert list(tracks(written, 'VIS')['hero_laugh'].values) == [False]
+
+    # Partial-channel Bone Copy exposes skeleton_path and warns when all channels are off.
+    state.kind, state.action = 'BONE', 'COPY'
+    state.copy_channels.scale = False
+    log = F.draw_panel(ui.PANEL_ID)
+    assert any(c[0] == 'prop' and len(c[1]) >= 2 and c[1][1] == 'skeleton_path' for c in log)
+    state.copy_channels.translation = state.copy_channels.rotation = False
+    assert 'Pick at least one channel.' in draw()
+    state.copy_channels.translation = state.copy_channels.rotation = state.copy_channels.scale = True
+
+    # poll() tolerates minimal contexts without window_manager.
+    from types import SimpleNamespace
+    panel_cls = bpy.types.Panel.bl_rna_get_subclass_py(ui.PANEL_ID)
+    assert panel_cls.poll(SimpleNamespace(scene=bpy.context.scene))
 
     for kind in core.GROUPS:
         state.kind = kind
@@ -293,4 +325,5 @@ with tempfile.TemporaryDirectory() as folder:
     check_panel(Path(folder))
 addon_utils.disable(MODULE, default_set=False)
 assert not hasattr(bpy.types.WindowManager, 'sub_bulk_anim')
+assert not ui._indexes and not ui._errors and not core._track_cache
 print('BULK ANIMATION TEST PASSED')

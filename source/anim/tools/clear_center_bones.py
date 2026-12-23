@@ -141,16 +141,18 @@ def clear_center_bones(context, rig, action=None):
     centers = _center_bones(rig)
     if not centers:
         raise ValueError('This armature has no LegC or ClavicleC bone.')
-    if len(layers.layers(rig)) > 1:
-        raise ValueError('Merge the Animation Layers first. This edits a single action.')
     current, slot = layers.viewport_driving_action(rig)
     is_current = action is None or action == current
     if is_current:
         action = current
-    else:
+    if action is not None and (not is_current or slot is None):
         slot = playable_action_slot(action, rig)
     if action is None or slot is None:
         raise ValueError('Assign an animation to the armature first.')
+    if layers.needs_stack_eval(rig):
+        stack = layers.stack_actions(rig, contributing_only=True)
+        if action in stack and len(stack) > 1:
+            raise ValueError('Merge the Animation Layers first. This edits a single action.')
     if not action.is_editable:
         raise ValueError(f'{action.name} is linked from another file and cannot be edited.')
     constrained = [bone.name for bone in centers if any(not con.mute for con in bone.constraints)]

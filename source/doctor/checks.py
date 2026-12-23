@@ -2110,17 +2110,12 @@ def fix_clear_path(context, result):
 
 @fixer('clear_center_bones')
 def fix_clear_center_bones(context, result):
-    from ..anim.layers import anim_layers_compat as layers
     from ..anim.tools.clear_center_bones import clear_center_bones, describe_result
 
     armature = _object_from(result, 'armature')
     action = bpy.data.actions.get(result.payload['action'])
     if action is None:
         return False, 'That animation is no longer in the file.'
-    if layers.needs_stack_eval(armature):
-        stack = layers.stack_actions(armature, contributing_only=True)
-        if action in stack and len(stack) > 1:
-            return False, 'Merge the animation layers first. This edits a single action.'
     try:
         cleared, shifted = clear_center_bones(context, armature, action)
     except (RuntimeError, ValueError) as exc:

@@ -35,9 +35,27 @@ _PREVIEW_ROWS = 12
 
 _indexes: dict[str, core.FolderIndex] = {}
 _errors: dict[str, str] = {}
+_index_generation = 0
+_draw_cache = {'key': None, 'problem': '', 'marked': set(), 'plan': []}
 _scan = None  # (folder, generator)
 _scan_progress = (0, 0)
 _filling = False
+
+
+def _clear_caches():
+    global _index_generation, _scan, _scan_progress
+    _indexes.clear()
+    _errors.clear()
+    _index_generation += 1
+    _draw_cache['key'] = None
+    _scan = None
+    _scan_progress = (0, 0)
+    core.clear_cache()
+
+
+@bpy.app.handlers.persistent
+def _on_load_post(_dummy):
+    _clear_caches()
 
 
 def _key(folder):
@@ -232,8 +250,10 @@ def _guess_skeleton(context, state, folder):
     found = core.find_skeleton(folder)
     if not found and not state.folder_override:
         ssp = context.scene.sub_scene_properties
-        path = Path(_absolute(ssp.model_import_folder_path) or '.') / 'model.nusktb'
-        found = str(path) if path.is_file() else ''
+        model_dir = _absolute(ssp.model_import_folder_path)
+        if model_dir:
+            path = Path(model_dir) / 'model.nusktb'
+            found = str(path) if path.is_file() else ''
     return found
 
 
@@ -248,7 +268,7 @@ def _fill_folder(context, state, folder):
         item.selected = name not in skipped
     for kind in core.GROUPS:
         entries = getattr(state, kind.lower()).entries
-        before = {entry.name: (entry.selected, entry.new_name) for entry in entries}
+        before = {} if changed_folder else {entry.name: (entry.selected, entry.new_name) for entry in entries}
         entries.clear()
         for name in index.names(kind):
             entry = entries.add()
@@ -256,6 +276,8 @@ def _fill_folder(context, state, folder):
             entry.selected, entry.new_name = before.get(name, (False, name))
     if changed_folder:
         state.skeleton_path = _guess_skeleton(context, state, folder)
+        state.result = ''
+        state.result_failed = False
     state.filled_folder = _key(folder)
     _recount(state)
     _refresh_backup(state, folder)
@@ -332,6 +354,7 @@ def _fill(context, state):
 
 def _index_steps(folder):
     """Read a folder into ``_indexes``, yielding (done, total)."""
+    global _index_generation
     key = _key(folder)
     _errors.pop(key, None)
     try:
@@ -341,6 +364,9 @@ def _index_steps(folder):
     except OSError as error:
         _indexes[key] = core.FolderIndex()
         _errors[key] = error.strerror or str(error)
+    finally:
+        _index_generation += 1
+        _draw_cache['key'] = None
 
 
 def _redraw():
@@ -489,7 +515,42 @@ def find_problem(context, state, job):
             return 'Choose an output folder', set()
         if _key(output) == _key(folder):
             return 'The output folder is the same folder', set()
+        if job.action == 'COPY' and _key(output) == _key(_absolute(state.source_folder)):
+            return 'The output folder is the source folder', set()
     return '', set()
+
+
+def _cached_plan(context, state, job):
+    """Memoize problem + plan across 3D View redraws while state is unchanged."""
+    folder = current_folder(context, state)
+    source = _absolute(state.source_folder) if job.action == 'COPY' else ''
+    cache_key = (
+        _index_generation,
+        _key(folder),
+        _key(source),
+        state.save_to,
+        _key(_absolute(state.output_folder)) if state.save_to == 'OTHER' else '',
+        _absolute(state.skeleton_path) if (job.needs_skeleton or (job.action == 'COPY' and job.kind == 'BONE' and not job.all_channels)) else '',
+        tuple(item.name for item in state.files if item.selected),
+        job.kind,
+        job.action,
+        job.names,
+        tuple(sorted(job.renames.items())),
+        tuple(sorted(job.pairs.items())),
+        job.channels,
+        job.keep_children,
+        job.replace,
+        job.fit_length,
+        tuple(sorted(job.flags.items())),
+    )
+    if _draw_cache['key'] != cache_key:
+        problem, marked = find_problem(context, state, job)
+        plan = build_plan(context, state, job)
+        _draw_cache['key'] = cache_key
+        _draw_cache['problem'] = problem
+        _draw_cache['marked'] = marked
+        _draw_cache['plan'] = plan
+    return _draw_cache['problem'], _draw_cache['marked'], _draw_cache['plan']
 
 
 # ---------------------------------------------------------------------------
@@ -643,6 +704,17 @@ class SUB_OP_bulk_anim_apply(BatchOperator, Operator):
                 self, event, title='Edit Files Without a Backup?',
                 message='The original animations will be overwritten. This cannot be undone.',
                 confirm_text='Overwrite', icon='WARNING')
+        if state.save_to == 'OTHER':
+            output = _absolute(state.output_folder)
+            if output and os.path.isdir(output):
+                plan = build_plan(context, state, build_job(state))
+                existing = sum((Path(output) / name).exists() for name, _src, _cnt in plan)
+                if existing:
+                    return context.window_manager.invoke_confirm(
+                        self, event, title='Overwrite Files in Output Folder?',
+                        message=f'{_plural(existing, ("file", "files"))} already exist in the output folder '
+                                f'and will be replaced.',
+                        confirm_text='Overwrite', icon='WARNING')
         return self.execute(context)
 
     def batch_steps(self, context):
@@ -672,7 +744,7 @@ class SUB_OP_bulk_anim_apply(BatchOperator, Operator):
                 return {'CANCELLED'}
 
         read = ssbh_data_py.anim_data.read_anim
-        writer = core.Writer(output, state.backup or not same_folder)
+        writer = core.Writer(output, state.backup if same_folder else False)
         written, failed, notes, stopped = 0, 0, [], False
         with Progress(context, total=len(plan), label='Editing animations', cancellable=True,
                       modal=getattr(self, '_batch_timer', None) is not None) as progress:
@@ -686,6 +758,8 @@ class SUB_OP_bulk_anim_apply(BatchOperator, Operator):
                     changed, file_notes = core.edit_animation(animation, job, source, skeleton)
                     if changed:
                         writer.save(animation, name)
+                        if same_folder:
+                            core.cache_animation(output / name, animation)
                         written += 1
                     notes.extend(f'{name}: {note}' for note in file_notes)
                 except Exception as error:
@@ -695,8 +769,8 @@ class SUB_OP_bulk_anim_apply(BatchOperator, Operator):
         if job.action == 'RENAME' and not failed and not stopped:
             for entry in state.tracks.entries:
                 entry.new_name = entry.name
-        for _step in _read_steps(context, True):
-            yield
+        # Already cached every written animation above, so refresh is instant and non-cancellable.
+        read_folders_now(context, refresh=True)
 
         summary = f'{_plural(written, ("file", "files"))} written'
         if failed:
@@ -767,10 +841,12 @@ class SUB_OP_bulk_anim_open(Operator):
         state.panel_expanded = True
         state.kind, state.action = 'VIS', 'COPY'
         context.scene.sub_scene_properties.ui_hub_tab = 'PREP'
+        found_view = False
         for window in context.window_manager.windows:
             for area in window.screen.areas:
                 if area.type != 'VIEW_3D':
                     continue
+                found_view = True
                 area.spaces.active.show_region_ui = True
                 for region in area.regions:
                     if region.type == 'UI':
@@ -779,6 +855,8 @@ class SUB_OP_bulk_anim_open(Operator):
                         except (TypeError, ValueError, AttributeError):
                             pass  # The sidebar was closed and has no tabs yet.
                 area.tag_redraw()
+        if not found_view:
+            self.report({'INFO'}, 'Opened Bulk Animation Files on Ultimate > Prep (open a 3D Viewport sidebar to view it).')
         return {'FINISHED'}
 
 
@@ -828,7 +906,7 @@ class SUB_UL_bulk_renames(_BulkList, UIList):
         name.active = item.new_name != item.name
         name.label(text=item.name)
         new = split.row(align=True)
-        new.alert = item.new_name in _marked_names
+        new.alert = item.new_name.strip() in _marked_names
         new.label(text='', icon='FORWARD')
         new.prop(item, 'new_name', text='')
 
@@ -902,7 +980,8 @@ class SUB_PT_bulk_animation(Panel):
 
     @classmethod
     def poll(cls, context):
-        return getattr(context.window_manager, 'sub_bulk_anim', None) is not None
+        wm = getattr(context, 'window_manager', None) or getattr(bpy.context, 'window_manager', None)
+        return getattr(wm, 'sub_bulk_anim', None) is not None
 
     def draw(self, context):
         self.layout.use_property_decorate = False
@@ -953,8 +1032,7 @@ class SUB_PT_bulk_animation(Panel):
             return
 
         job = build_job(state)
-        problem, _marked_names = find_problem(context, state, job)
-        plan = build_plan(context, state, job)
+        problem, _marked_names, plan = _cached_plan(context, state, job)
 
         self._draw_files(layout, state)
         layout.row(align=True).prop(state, 'kind', expand=True)
@@ -1066,6 +1144,11 @@ class SUB_PT_bulk_animation(Panel):
         row.operator(SUB_OP_bulk_anim_names.bl_idname, text='Auto Match').mode = 'MATCH'
         if state.kind == 'BONE':
             self._draw_channels(layout, state.copy_channels)
+            chosen = state.copy_channels.chosen()
+            if not chosen:
+                layout.label(text='Pick at least one channel.', icon='INFO')
+            elif len(chosen) != len(CHANNELS):
+                layout.prop(state, 'skeleton_path')
         _labelled_row(layout, state, 'if_exists')
         layout.prop(state, 'fit_length')
 
@@ -1150,13 +1233,16 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.WindowManager.sub_bulk_anim = PointerProperty(type=SUB_PG_bulk_anim)
+    if _on_load_post not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_on_load_post)
 
 
 def unregister():
-    global _scan
     if bpy.app.timers.is_registered(_scan_tick):
         bpy.app.timers.unregister(_scan_tick)
-    _scan = None
+    if _on_load_post in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_on_load_post)
+    _clear_caches()
     if hasattr(bpy.types.WindowManager, 'sub_bulk_anim'):
         del bpy.types.WindowManager.sub_bulk_anim
     for cls in reversed(classes):
