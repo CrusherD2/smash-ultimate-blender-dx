@@ -92,13 +92,13 @@ Runs 22 preflight checks before model or animation export (materials, texture di
 
 ### Bulk Animation Files
 
-Edits a whole folder of `.nuanmb` files at once without importing them (**Ultimate → Prep**). It uses the motion folder that came with your model; pick another one from the folder menu.
+Edits a whole folder of `.nuanmb` files at once without importing them (**Ultimate → Prep**). It uses the motion folder that came with your model; pick another one from the folder menu. **Port Visibility Animation** in the armature's visibility tracks also opens this panel in Visibility → Copy mode.
 
 - **Remove** bone, visibility, or material tracks. For bones you can reset only Location, Rotation, or Scale to the rest pose, and **Keep Children in Place** re-keys direct children so they don't move.
 - **Rename** tracks one by one or with find and replace.
-- **Copy** tracks from another folder. Files are matched by name, and each track can go to a different name.
+- **Copy** tracks from another folder. Files are matched by name, each track can go to a different name, and partial-channel bone copies can pick a `model.nusktb` skeleton when adding new tracks.
 - **Flags** turns Compensate Scale and the override flags on or off per bone.
-- **List Files to Change** previews the edit. With **Back Up Originals First** on, **Undo Last Edit** puts the old files back. Backups are kept in `_bulk_backups` inside the folder; delete it before you ship the mod.
+- **List Files to Change** previews the edit. When saving in place with **Back Up Originals First** on, **Undo Last Edit** puts the old files back (backups are kept in `_bulk_backups` inside the folder; delete it before you ship the mod). Saving to **Other Folder** prompts before overwriting existing files instead of writing `_bulk_backups` there.
 
 ### Animation Tools
 
@@ -109,7 +109,7 @@ Edits a whole folder of `.nuanmb` files at once without importing them (**Ultima
 - **Live Floor Contact, Heel Roll & Pin in Place:** Calibrate heel/toe or palm/finger points to keep limbs grounded on a live floor, use reverse heel lift (`FootRollIK`) and multi-joint toe bending (`ToeBendIKL/R`), or lock a hand/foot in place with **Pin in Place** while animating the rest of the body. See [Live IK floor contact](docs/ik-floor-contact.md).
 - **Custom Components:** Build reusable JSON control presets for bones the standard rig doesn't cover — captured-pose bone eyes, eyelids/blinks, mouth expressions (with Expression dropdown, 0–1 Strength slider, and intermediate checkpoints), look targets, isolated handles, extra IK chains, tail/wing/jaw rotation sliders, and customizable widget shapes. See [Custom animation rig components](docs/custom-components.md).
 - **Loop & Transition Lab:** Scores loop seams per bone with a viewport heatmap, fixes endpoints and tangents (**Reconcile Endpoints** / **Match Tangents**), and previews loops or game-style A → B transitions. See [Loop & Transition Lab](docs/loop-transition-lab.md).
-- **Poses, Mirroring & Utilities:** Includes an **Idle Pose Library**, **User Poses**, Y/X/Z **Mirror Animation** (single or all loaded actions, including **Smash Y Anim Flip**), **Rotate Animation**, and quick helpers under **Misc Anim Stuff** (Transfer Hip to Trans, Ground Character, Remove Swing Anim, and more).
+- **Poses, Mirror & Utilities:** Includes an **Idle Pose Library**, **User Poses**, Y/X/Z **Mirror Animation** (single or all loaded actions, including **Smash Y Anim Flip**), **Rotate Animation**, and quick helpers under **Animation Utilities** (Transfer Hip to Trans, Ground Character, Remove Swing Anim, **Remove Keyframes from "C" Bones**, and more).
 - **Animation Layers & NLA:** Works with plain NLA tracks and with the separate *Animation Layers* add-on (if you own it), including synced material, visibility, and camera data layers so `.nuanmb` export matches every unmuted layer in the viewport.
 - **Action Navigation & Captures:** On the Action Editor header, use **Start Animation Scroll** (can start with no selection and follows the selected armature as you mouse wheel through actions), **Start Sequence**, `Ctrl+Up`/`Ctrl+Down`, Timeline FPS presets, or **GIF or Photo** to copy transparent screenshots and 30/60 FPS GIFs right to the clipboard.
 
@@ -121,7 +121,7 @@ Switch any Blender editor area to **Smash Toolbar** to build a strip of your fav
 
 ![Model Tools and the rest of the Ultimate tab](docs/readme/model-tools.png)
 
-- Limit weights to 4, mirror vertex groups/meshes, unstack UVs, convert shape keys to meshes, **Bulk Blend from Shape** (also in Edit Mode under **Vertex → Bulk Blend from Shape** to blend selected vertices from any shape key across all shape keys at once, with Basis, source, and lock controls), **Apply Pose as Rest Pose** (under **Whole Armature**, bakes enabled Armature modifiers into child meshes, shape keys, and custom normals while keeping modifier stacks intact), clean up unweighted/selected bones, copy bone roll, and refresh bone display.
+- Limit weights to 4, **Mirror Selected Bones** (adds a `FLIP` suffix for bones without `L`/`R`) and **Mirror Vertex Groups** (swaps both `L`/`R` and `FLIP` pairs), mirror meshes, unstack UVs, convert shape keys to meshes, **Bulk Blend from Shape** (also in Edit Mode under **Vertex → Bulk Blend from Shape** to blend selected vertices from any shape key across all shape keys at once, with Basis, source, and lock controls), **Apply Pose as Rest Pose** (under **Whole Armature**, bakes enabled Armature modifiers into child meshes, shape keys, and custom normals while keeping modifier stacks intact), clean up unweighted/selected bones, copy bone roll, and refresh bone display.
 - **Magic Exo Skel Maker** lives inside Model Tools (build, preview modifiers, un-exo, bone align, weight transfer, and cleanup).
 - **VIS Mesh Bake:** Bake facial poses into new Smash vis meshes with transferred weights and linked visibility tracks.
 - **`flip.prc` Export:** Generate `flip.prc` alongside `update.prc` from a vanilla reference for custom bones, FLIP meshes, left/right materials, and swing bones.
@@ -179,7 +179,7 @@ Embeds Expy Kit in a six-step workflow (**Groundwork → Line Up → Map Bones �
 
 ### Studio Hub
 
-The Ultimate tab opens with five workflow tabs — **Model**, **Anim**, **Rig**, **Prep**, and **Stage** — and shows only the panels for the tab you pick (narrow sidebars distribute the five icon tabs evenly with the help button on the right):
+The Ultimate tab opens with five workflow tabs — **Model**, **Anim**, **Rig**, **Prep**, and **Stage** — and shows only the panels for the tab you pick (narrow sidebars distribute the five icon tabs evenly with the help button on the right). Panels stay visible across 3D View modes (Object, Pose, Edit, Sculpt, and Paint) on their active tab:
 
 - **Model**: Model I/O (Import | Export), Materials & Renamer, Model Tools, Armature Collection Presets
 - **Anim**: Animation I/O (Import | Export | Raw), Poses, Mirror & Utilities, Loop & Transition Lab, Retargeting
@@ -211,7 +211,6 @@ Everything from the original [ssbucarlos/smash-ultimate-blender](https://github.
 2. In Blender, go to **Edit → Preferences → Add-ons → Install From Disk** and select the ZIP.
 3. Enable **Smash Ultimate Blender Deluxe**.
 4. Press `N` in the 3D Viewport and open the **Ultimate** tab.
-   - *Don't see the tab?* Switch to **Object** or **Pose** mode (Edit Mesh hides most panels).
    - *Missing a specific panel?* Switch tabs in the **Studio Hub** bar at the top of the Ultimate tab.
 
 ## System Requirements
