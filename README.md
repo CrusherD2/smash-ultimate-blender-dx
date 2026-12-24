@@ -13,7 +13,7 @@
 <p align="center">
   <a href="#system-requirements"><img alt="Blender 5.0+" src="https://img.shields.io/badge/Blender-5.0%2B-ea7600?logo=blender&logoColor=white"></a>
   <a href="https://github.com/ssbucarlos/smash-ultimate-blender/wiki"><img alt="Classic Wiki" src="https://img.shields.io/badge/classic%20wiki-guide-2ea44f"></a>
-  <a href="CHANGELOG.md"><img alt="Changelog" src="https://img.shields.io/badge/changelog-0.9.2%20pre--release-0070f3"></a>
+  <a href="CHANGELOG.md"><img alt="Changelog" src="https://img.shields.io/badge/changelog-0.9.3%20pre--release-0070f3"></a>
   <a href="CONTRIBUTING.md"><img alt="Contributing" src="https://img.shields.io/badge/contributing-dev%20branch-6f42c1"></a>
 </p>
 
@@ -74,7 +74,7 @@ Use **Ultimate → Anim → Animation I/O → Raw** when you want to save and re
 
 - Browse a `rawanims` folder (auto-discovered beside fighter `motion/body` folders) and import selected, all, or individual files.
 - **Export Raw Animation** saves your active clip along with its rig setup (controller bones, widgets, constraints, drivers, finger modes, and keyframe handles) so re-importing doesn't need an FK-to-IK rematch.
-- Turn on **Include Raw with .NUANMB Export** to write `.rawanim` automatically whenever a `.nuanmb` export passes preflight.
+- Turn on **Include Raw with .NUANMB Export** (or **Also Export Raw Animation** in the `.nuanmb` export dialog) to write a paired `.rawanim` automatically whenever a `.nuanmb` export passes preflight and retain subframe keys in Blender.
 
 ### Model Folders and Export Settings
 
@@ -105,7 +105,7 @@ Edits a whole folder of `.nuanmb` files at once without importing them (**Ultima
 ![Animation rig controls on Mario](docs/readme/animation-rig.png)
 
 - **Animation Rig & Rig Extras:** One-click control rig on any `smush_blender_import` armature with optional arm/leg IK (including extra arms like `HandL2`), **Finger Sliders** (sliders, Smash finger circles, or both), and **Eye Look** (`BL_EyeLook` driving `CustomVector31`). Add or **Bake & Remove** IK, Eyes, Fingers, and Custom Components individually anytime.
-- **Independent IK & FK:** IK and FK stay on separate channels with keyable **Switch to IK** / **Switch to FK** per Arms, Legs, or Both, optional **IK Stretch** / **Stretch Chain** with **ArmIK Pull**, **Custom IK** chains, **Hide Off-Mode Bones**, viewport gizmo buttons (**Switch FK**, **Plant**, **Release**), and fast 1:1 analytic FK-to-IK matching powered by a bundled [Rust math library](native/ik_match/README.md) (with NumPy fallback). See [IK/FK workflow](docs/ik-fk-workflow.md).
+- **Independent IK & FK:** IK and FK stay on separate channels with keyable **Switch to IK** / **Switch to FK** per Arms, Legs, or Both, optional **IK Stretch** / **Stretch Chain** with **ArmIK Pull**, **Custom IK** chains, **Hide Off-Mode Bones**, viewport gizmo buttons (**Switch FK**, **Plant**, **Release**), fast whole-frame IK baking with optional **Preserve Subframes** and full rollback on error/cancel (handling non-uniform/mirrored parent scale, stepped holds, and live NLA/Layers), and 1:1 analytic FK-to-IK matching powered by a bundled [Rust math library](native/ik_match/README.md) (with NumPy fallback). See [IK/FK workflow](docs/ik-fk-workflow.md).
 - **Live Floor Contact, Heel Roll & Pin in Place:** Calibrate heel/toe or palm/finger points to keep limbs grounded on a live floor, use reverse heel lift (`FootRollIK`) and multi-joint toe bending (`ToeBendIKL/R`), or lock a hand/foot in place with **Pin in Place** while animating the rest of the body. See [Live IK floor contact](docs/ik-floor-contact.md).
 - **Custom Components:** Build reusable JSON control presets for bones the standard rig doesn't cover — captured-pose bone eyes, eyelids/blinks, mouth expressions (with Expression dropdown, 0–1 Strength slider, and intermediate checkpoints), look targets, isolated handles, extra IK chains, tail/wing/jaw rotation sliders, and customizable widget shapes. See [Custom animation rig components](docs/custom-components.md).
 - **Loop & Transition Lab:** Scores loop seams per bone with a viewport heatmap, fixes endpoints and tangents (**Reconcile Endpoints** / **Match Tangents**), and previews loops or game-style A → B transitions. See [Loop & Transition Lab](docs/loop-transition-lab.md).

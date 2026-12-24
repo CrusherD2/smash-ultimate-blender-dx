@@ -6,6 +6,7 @@ import bpy
 from mathutils import Matrix
 from ..anim.layers import anim_layers_compat
 from ..anim.fcurve_bulk import PoseKeyWriter
+from ..anim.tools import pose_math
 from ..anim.fcurve_compat import get_all_action_fcurves, remove_fcurve
 from ..core.blender_compat import assign_action
 
@@ -392,6 +393,21 @@ def rig_export_steps(context, obj, start, end, include_transform, include_materi
             sample_names = [
                 n for n in names if n in always_export or n in dynamic_candidates
             ]
+            from .ik import ik_channels
+            ik_outputs = {pb.name for pb, _, _ in ik_channels.outputs(obj)}
+            ik_outputs.update(pb.name for pb, _, _ in ik_channels.toe_outputs(obj))
+            bridges = set()
+            if ik_outputs:
+                # Carry fitted parent transforms through unanimated spacers
+                # without adding transform tracks for those bones.
+                sampled = set(sample_names)
+                for n in sample_names:
+                    parent = obj.pose.bones[n].parent
+                    while parent and parent.name in name_set and parent.name not in sampled:
+                        bridges.add(parent.name)
+                        parent = parent.parent
+                sample_names.extend(bridges)
+                sample_names.sort(key=lambda n: len(obj.pose.bones[n].parent_recursive))
             # Rest inverses are constant for the entire action.
             sample_plan = []
             for name in sample_names:
@@ -400,7 +416,7 @@ def rig_export_steps(context, obj, start, end, include_transform, include_materi
                 rest = pb.bone.matrix_local
                 if parent:
                     rest = pb.parent.bone.matrix_local.inverted_safe() @ rest
-                sample_plan.append((name, parent, rest.inverted_safe()))
+                sample_plan.append((name, parent, rest, rest.inverted_safe()))
             candidate_samples = {n: [] for n in dynamic_candidates}
             if sampled_transforms is not None:
                 sampled_transforms.update((n, []) for n in always_export)
@@ -450,13 +466,24 @@ def rig_export_steps(context, obj, start, end, include_transform, include_materi
                 evaluated = obj.evaluated_get(context.evaluated_depsgraph_get())
                 bones = evaluated.pose.bones
                 parent_inverses = {}
-                for name, parent, rest_inv in sample_plan:
+                fitted = {}
+                for name, parent, rest, rest_inv in sample_plan:
                     relative = bones[name].matrix
+                    if name in bridges:
+                        if parent in fitted:
+                            fitted[name] = fitted[parent] @ bones[parent].matrix.inverted_safe() @ relative
+                        continue
                     if parent:
+                        parent_world = fitted[parent] if parent in fitted else bones[parent].matrix
                         if parent not in parent_inverses:
-                            parent_inverses[parent] = bones[parent].matrix.inverted_safe()
+                            parent_inverses[parent] = parent_world.inverted_safe()
                         relative = parent_inverses[parent] @ relative
                     basis = rest_inv @ relative
+                    # Match Bake & Remove IK, including keyed props on the limb.
+                    if (name in ik_outputs or parent in fitted) and pose_math.has_shear(basis):
+                        base = parent_world @ rest if parent else rest
+                        basis = pose_math.fit_sheared_basis(base, bones[name].matrix, basis)
+                        fitted[name] = base @ basis
                     if name in always_export and sampled_transforms is not None:
                         sampled_transforms[name].append(basis.decompose())
                     elif name in always_export:
