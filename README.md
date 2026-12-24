@@ -13,7 +13,7 @@
 <p align="center">
   <a href="#system-requirements"><img alt="Blender 5.0+" src="https://img.shields.io/badge/Blender-5.0%2B-ea7600?logo=blender&logoColor=white"></a>
   <a href="https://github.com/ssbucarlos/smash-ultimate-blender/wiki"><img alt="Classic Wiki" src="https://img.shields.io/badge/classic%20wiki-guide-2ea44f"></a>
-  <a href="CHANGELOG.md"><img alt="Changelog" src="https://img.shields.io/badge/changelog-0.9.2%20pre--release-0070f3"></a>
+  <a href="CHANGELOG.md"><img alt="Changelog" src="https://img.shields.io/badge/changelog-0.9.3%20pre--release-0070f3"></a>
   <a href="CONTRIBUTING.md"><img alt="Contributing" src="https://img.shields.io/badge/contributing-dev%20branch-6f42c1"></a>
 </p>
 
