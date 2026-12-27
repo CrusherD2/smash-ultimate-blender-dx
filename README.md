@@ -169,6 +169,7 @@ Embeds Expy Kit in a six-step workflow (**Groundwork → Line Up → Map Bones �
 
 ### Stage Tools
 
+- **Import Stage:** Pick a stage folder (the one with `normal` or `battle` in it, also inside a mod) to load every model with its motion, plus lights, ambient light, reflections, color grading, and render params. **Look** switches between the areas, seasons, or rooms of a stage and keeps your edits. **Remove Stage** (the trash icon) takes it all out again and leaves your other objects alone.
 - **Import / Export Render Folder:** Load a whole stage `render/` folder (`lightNN.nuanmb` light sets, `reflection_cubemap.nutexb`, `chara.shpcanim` / `stage.shpcanim`, `render_param.prc`, and color-grading LUT preview). Export only rewrites files you edited and keeps untouched files byte-identical.
 - **Drive Smash Viewport:** Editing lights in Stage Tools updates Smash Viewport live. Swap cubemaps, tweak `render_param.prc` values with ParamLabels names, or drop in a scaled **Battlefield Reference** stage for judging fighter proportions.
 

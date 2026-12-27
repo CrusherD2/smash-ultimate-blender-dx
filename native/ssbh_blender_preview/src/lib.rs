@@ -4,12 +4,15 @@
 //! frames for a Python `RenderEngine` to blit. Pose comes from Blender bone
 //! world matrices, not from converting Blender meshes.
 
+use ambient::AmbientAnimation;
 use futures::executor::block_on;
 use glam::{Mat4, Vec4};
+use ssbh_data::anim_data::AnimData;
 use ssbh_wgpu::{
-    load_render_models, CameraTransforms, ModelFolder, ModelRenderOptions, RenderModel,
+    load_render_models, CameraTransforms, ColorCorrectionValues, ModelFolder, ModelRenderOptions, RenderModel,
     RenderSettings, SharedRenderData, SkinningSettings, SsbhRenderer, REQUIRED_FEATURES, REQUIRED_LIMITS,
 };
+mod ambient;
 #[cfg(windows)]
 mod gpu_share;
 
@@ -25,7 +28,7 @@ use std::{
     path::{Path, PathBuf},
     ptr,
     sync::mpsc::{self, Receiver, TryRecvError},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use wgpu::{
     BufferUsages, DeviceDescriptor, Extent3d, InstanceDescriptor, PowerPreference,
@@ -153,7 +156,7 @@ pub struct Preview {
     gpu_blit_bg: Option<wgpu::BindGroup>,
     #[cfg(windows)]
     gpu_presubmitted: bool,
-    lighting: Option<ssbh_data::anim_data::AnimData>,
+    lighting: Option<AnimData>,
     lighting_frame: f32,
     lighting_serial: u64,
     models_serial: u64,
@@ -162,8 +165,20 @@ pub struct Preview {
     clear_rgba: [f64; 4],
     matl_overrides: HashMap<(usize, String), ssbh_data::matl_data::MatlEntryData>,
     material_anim_path: String,
-    material_anim: Option<ssbh_data::anim_data::AnimData>,
+    material_anim: Option<Arc<AnimData>>,
+    /// The clip driving each model's materials, for models that play their own.
+    model_anims: HashMap<usize, String>,
+    /// Files read for `model_anims`. None for a file that could not be read.
+    anim_files: HashMap<String, Option<Arc<AnimData>>>,
+    /// Ambient probes for stage models and for everything else.
+    ambient: [Option<AmbientAnimation>; 2],
+    character_color_correction: Option<ColorCorrectionValues>,
+    look_serial: u64,
+    uploaded_look: Option<(u64, u64)>,
 }
+
+const STAGE: usize = 0;
+const CHARACTER: usize = 1;
 
 fn set_error(msg: impl AsRef<str>) {
     let text = msg.as_ref().replace('\0', "");
@@ -348,6 +363,22 @@ fn prefix_model_bones(folder: &mut ModelFolder, prefix: &str) {
     folder.hlpbs.clear();
 }
 
+fn read_model_folder(path: &Path, bone_prefix: &str) -> Result<ModelFolder, String> {
+    if !path.is_dir() {
+        return Err(format!("Model folder not found: {}", path.display()));
+    }
+    let mut folder = ModelFolder::load_folder(path);
+    drop_unused_materials(&mut folder);
+    if folder.find_mesh().is_none() {
+        return Err(format!(
+            "No .numshb in {}. Import a Smash model first.",
+            path.display()
+        ));
+    }
+    prefix_model_bones(&mut folder, bone_prefix);
+    Ok(folder)
+}
+
 impl Preview {
     fn new() -> Result<Self, String> {
         // Parse the shader database while the GPU device is created.
@@ -374,7 +405,15 @@ impl Preview {
 
         let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor {
             required_features: REQUIRED_FEATURES,
-            required_limits: REQUIRED_LIMITS,
+            required_limits: wgpu::Limits {
+                // Some stage materials (Battlefield's) pass more values from the vertex to
+                // the fragment shader than the default limit allows, which is an error.
+                max_inter_stage_shader_variables: adapter
+                    .limits()
+                    .max_inter_stage_shader_variables
+                    .max(REQUIRED_LIMITS.max_inter_stage_shader_variables),
+                ..REQUIRED_LIMITS
+            },
             // One fighter needs far less than the large blocks wgpu reserves by default.
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
@@ -438,6 +477,12 @@ impl Preview {
             matl_overrides: HashMap::new(),
             material_anim_path: String::new(),
             material_anim: None,
+            model_anims: HashMap::new(),
+            anim_files: HashMap::new(),
+            ambient: [None, None],
+            character_color_correction: None,
+            look_serial: 0,
+            uploaded_look: None,
         })
     }
 
@@ -567,65 +612,101 @@ impl Preview {
     }
 
     fn load_folder(&mut self, path: &Path) -> Result<(), String> {
-        if !path.is_dir() {
-            return Err(format!("Model folder not found: {}", path.display()));
-        }
-        let mut folder = ModelFolder::load_folder(path);
-        drop_unused_materials(&mut folder);
-        if folder.find_mesh().is_none() {
-            return Err(format!(
-                "No .numshb in {}. Import a Smash model first.",
-                path.display()
-            ));
-        }
-        let render_models = load_render_models(
-            &self.device,
-            &self.queue,
-            std::iter::once(&folder),
-            &self.shared,
-            &self.settings,
-        );
-        self.model_caches = render_models
-            .iter()
-            .map(|rm| ModelCache::build(&folder, rm))
-            .collect();
-        self.render_models = render_models;
-        self.models = vec![folder];
-        self.models_serial += 1;
-        self.bone_order_map.clear();
+        let folder = read_model_folder(path, "")?;
+        let render_model = self.create_render_model(&folder)?;
+        self.models.clear();
+        self.render_models.clear();
+        self.model_caches.clear();
+        self.matl_overrides.clear();
+        self.model_anims.clear();
+        self.anim_files.clear();
+        self.add_model(folder, render_model);
         self.primary_count = 1;
         self.loaded_path = path.to_string_lossy().into_owned();
-        self.matl_overrides.clear();
         Ok(())
     }
 
-    fn load_extra_folder(&mut self, path: &Path, bone_prefix: &str) -> Result<(), String> {
-        if !path.is_dir() {
-            return Err(format!("Extra model folder not found: {}", path.display()));
-        }
-        let mut folder = ModelFolder::load_folder(path);
-        drop_unused_materials(&mut folder);
-        if folder.find_mesh().is_none() {
-            return Err(format!("No .numshb in extra folder {}", path.display()));
-        }
-        prefix_model_bones(&mut folder, bone_prefix);
-        let added = load_render_models(
+    fn create_render_model(&self, folder: &ModelFolder) -> Result<RenderModel, String> {
+        load_render_models(
             &self.device,
             &self.queue,
-            std::iter::once(&folder),
+            std::iter::once(folder),
             &self.shared,
             &self.settings,
-        );
-        if added.is_empty() {
-            return Err(format!("ssbh_wgpu did not load extra folder {}", path.display()));
-        }
-        for rm in &added {
-            self.model_caches.push(ModelCache::build(&folder, rm));
-        }
-        self.render_models.extend(added);
+        )
+        .pop()
+        .ok_or_else(|| "ssbh_wgpu did not load the model".to_owned())
+    }
+
+    fn add_model(&mut self, mut folder: ModelFolder, render_model: RenderModel) {
+        self.model_caches.push(ModelCache::build(&folder, &render_model));
+        // The GPU has these now, and a stage has hundreds of megabytes of them.
+        folder.nutexbs.clear();
+        folder.meshes.clear();
+        folder.adjs.clear();
+        self.render_models.push(render_model);
         self.models.push(folder);
         self.models_serial += 1;
         self.bone_order_map.clear();
+    }
+
+    /// Load more models after the ones already loaded. The files are read in parallel.
+    /// Returns one result per model; the ones that failed are left out.
+    fn load_extra_folders(&mut self, items: &[(PathBuf, String)]) -> Vec<Result<(), String>> {
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get().saturating_sub(1))
+            .clamp(1, 8);
+        let mut results = Vec::with_capacity(items.len());
+        // A few at a time, so a stage's files are never all in memory together.
+        for batch in items.chunks(threads) {
+            let folders: Vec<_> = std::thread::scope(|scope| {
+                let readers: Vec<_> = batch
+                    .iter()
+                    .map(|(path, prefix)| scope.spawn(move || read_model_folder(path, prefix)))
+                    .collect();
+                readers
+                    .into_iter()
+                    .map(|r| r.join().unwrap_or_else(|_| Err("Reading a model panicked".into())))
+                    .collect()
+            });
+            for folder in folders {
+                results.push(folder.and_then(|folder| {
+                    let render_model = self.create_render_model(&folder)?;
+                    self.add_model(folder, render_model);
+                    Ok(())
+                }));
+            }
+        }
+        results
+    }
+
+    fn load_extra_folder(&mut self, path: &Path, bone_prefix: &str) -> Result<(), String> {
+        self.load_extra_folders(&[(path.to_owned(), bone_prefix.to_owned())])
+            .pop()
+            .unwrap()
+    }
+
+    /// Remove one extra model. The models after it move down one index.
+    fn remove_model(&mut self, index: usize) -> Result<(), String> {
+        if index < self.primary_count || index >= self.models.len() {
+            return Err(format!("No extra model at index {index}"));
+        }
+        self.models.remove(index);
+        self.render_models.remove(index);
+        self.model_caches.remove(index);
+        self.bone_order_map.clear();
+        let moved = |i: usize| if i > index { i - 1 } else { i };
+        self.matl_overrides = std::mem::take(&mut self.matl_overrides)
+            .into_iter()
+            .filter(|((i, _), _)| *i != index)
+            .map(|((i, label), entry)| ((moved(i), label), entry))
+            .collect();
+        self.model_anims = std::mem::take(&mut self.model_anims)
+            .into_iter()
+            .filter(|(i, _)| *i != index)
+            .map(|(i, path)| (moved(i), path))
+            .collect();
+        self.drop_unused_anim_files();
         Ok(())
     }
 
@@ -636,6 +717,13 @@ impl Preview {
         self.model_caches.truncate(keep);
         self.bone_order_map.clear();
         self.matl_overrides.retain(|(idx, _), _| *idx < keep);
+        self.model_anims.retain(|idx, _| *idx < keep);
+        self.drop_unused_anim_files();
+    }
+
+    fn drop_unused_anim_files(&mut self) {
+        let used: std::collections::HashSet<&String> = self.model_anims.values().collect();
+        self.anim_files.retain(|path, _| used.contains(path));
     }
 
     fn set_camera(
@@ -672,7 +760,7 @@ impl Preview {
     }
 
     fn load_lighting(&mut self, path: &Path) -> Result<(), String> {
-        let data = ssbh_data::anim_data::AnimData::from_file(path)
+        let data = AnimData::from_file(path)
             .map_err(|e| format!("Failed to load lighting: {e}"))?;
         self.lighting = Some(data);
         self.lighting_serial += 1;
@@ -778,6 +866,7 @@ impl Preview {
             }
             self.uploaded_object_key = Some(key);
         }
+        self.upload_stage_look();
         // Drawing means every model is loaded. Loading another one parses it again if needed.
         self.shared.release_shader_code();
         // Bone-parented and billboarded meshes follow the current pose and camera.
@@ -788,6 +877,71 @@ impl Preview {
                 render_model.update_per_world(&self.queue, &camera, model.find_skel(), &skinning);
             }
         }
+    }
+
+    /// Ambient probes and character color correction, for models that lack the current ones.
+    fn upload_stage_look(&mut self) {
+        let key = (self.look_serial, self.models_serial);
+        let changed = self.uploaded_look != Some(key);
+        for (kind, animation) in self.ambient.iter().enumerate() {
+            let animated = animation.as_ref().is_some_and(AmbientAnimation::is_animated);
+            if !changed && !animated {
+                continue;
+            }
+            let probes = animation
+                .as_ref()
+                .map(|a| a.sample(self.lighting_frame))
+                .unwrap_or_default();
+            for model in &mut self.render_models {
+                if (model.uses_stage_lighting() && kind == STAGE)
+                    || (!model.uses_stage_lighting() && kind == CHARACTER)
+                {
+                    model.set_ambient_probes(
+                        &self.device,
+                        &self.queue,
+                        probes.min,
+                        probes.spacing,
+                        probes.dimensions,
+                        &probes.data,
+                    );
+                }
+            }
+        }
+        if changed {
+            for model in &mut self.render_models {
+                model.set_character_color_correction(&self.queue, self.character_color_correction);
+            }
+            self.uploaded_look = Some(key);
+        }
+    }
+
+    fn set_ambient(&mut self, kind: usize, path: Option<&Path>) -> Result<(), String> {
+        self.look_serial += 1;
+        self.ambient[kind] = None;
+        if let Some(path) = path {
+            let bytes = std::fs::read(path)
+                .map_err(|e| format!("Failed to read ambient light {}: {e}", path.display()))?;
+            let animation = AmbientAnimation::parse(&bytes)
+                .map_err(|e| format!("Failed to load ambient light {}: {e}", path.display()))?;
+            self.ambient[kind] = Some(animation);
+        }
+        Ok(())
+    }
+
+    /// The stage one grades the whole image, the character one only fighters and items.
+    fn set_color_correction(&mut self, kind: usize, values: Option<ColorCorrectionValues>) {
+        if kind == STAGE {
+            self.renderer.set_color_correction(&self.queue, values);
+        } else {
+            self.character_color_correction = values;
+            self.look_serial += 1;
+        }
+    }
+
+    fn set_bloom(&mut self, enabled: bool) {
+        self.settings.render_bloom = enabled;
+        self.renderer
+            .update_render_settings(&self.queue, &self.settings);
     }
 
     fn set_bone_order(&mut self, names: &[&str]) {
@@ -824,13 +978,17 @@ impl Preview {
                 continue;
             }
             render_model.apply_world_transforms_fast(&self.queue, &cache.rest_inv, |worlds| {
+                let mut changed = false;
                 for &(src_idx, dst_idx) in pairs {
                     if src_idx < mat_count && dst_idx < worlds.len() {
                         let off = src_idx * 16;
-                        worlds[dst_idx] =
+                        let world =
                             Mat4::from_cols_array(floats[off..off + 16].try_into().unwrap());
+                        changed |= worlds[dst_idx] != world;
+                        worlds[dst_idx] = world;
                     }
                 }
+                changed
             });
         }
         Ok(())
@@ -849,13 +1007,16 @@ impl Preview {
                 continue;
             }
             render_model.apply_world_transforms_fast(&self.queue, &cache.rest_inv, |worlds| {
+                let mut changed = false;
                 for (name, mat) in names.iter().zip(matrices.iter()) {
                     if let Some(&idx) = cache.bone_index_by_name.get(*name) {
                         if idx < worlds.len() {
+                            changed |= worlds[idx] != *mat;
                             worlds[idx] = *mat;
                         }
                     }
                 }
+                changed
             });
         }
     }
@@ -863,34 +1024,69 @@ impl Preview {
     fn apply_material_anim(&mut self, path: &Path, frame: f32) -> Result<(), String> {
         let path_str = path.to_string_lossy().into_owned();
         if self.material_anim_path != path_str || self.material_anim.is_none() {
-            let data = ssbh_data::anim_data::AnimData::from_file(path)
-                .map_err(|e| format!("Failed to load material anim {}: {e}", path.display()))?;
-            self.material_anim = Some(data);
+            self.material_anim = Some(Arc::new(read_material_anim(path)?));
             self.material_anim_path = path_str;
         }
-        let Some(anim) = self.material_anim.as_ref() else {
+        if let Some(anim) = self.material_anim.clone() {
+            for model_index in 0..self.models.len() {
+                if !self.model_anims.contains_key(&model_index) {
+                    self.animate_model_materials(model_index, &anim, frame);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Same path SSBH Studio uses: animate_materials then upload uniforms.
+    fn animate_model_materials(&mut self, model_index: usize, anim: &AnimData, frame: f32) {
+        let (Some(matl), Some(render_model)) = (
+            self.models.get(model_index).and_then(|m| m.find_matl()),
+            self.render_models.get_mut(model_index),
+        ) else {
+            return;
+        };
+        let animated = ssbh_wgpu::animation::animate_materials(anim, frame, &matl.entries);
+        for (entry, base) in animated.iter().zip(&matl.entries) {
+            let key = (model_index, entry.material_label.clone());
+            // animate_materials returns all entries, including unchanged ones.
+            // Avoid rebuilding uniforms and queue writes for stable parameters.
+            let previous = self.matl_overrides.get(&key).unwrap_or(base);
+            if previous == entry {
+                continue;
+            }
+            self.matl_overrides.insert(key, entry.clone());
+            render_model.update_material_params(&self.queue, entry, &self.shared);
+        }
+    }
+
+    /// Drive one model's materials from its own clip, or from its files with None.
+    fn set_model_material_anim(
+        &mut self,
+        model_index: usize,
+        path: Option<&str>,
+        frame: f32,
+    ) -> Result<(), String> {
+        let Some(path) = path else {
+            if self.model_anims.remove(&model_index).is_some() {
+                self.restore_model_material_params(model_index);
+            }
             return Ok(());
         };
-        // Same path SSBH Studio uses: animate_materials then upload uniforms.
-        for (model_index, model) in self.models.iter().enumerate() {
-            let Some(matl) = model.find_matl() else {
-                continue;
-            };
-            let animated = ssbh_wgpu::animation::animate_materials(anim, frame, &matl.entries);
-            let Some(render_model) = self.render_models.get_mut(model_index) else {
-                continue;
-            };
-            for (entry, base) in animated.iter().zip(&matl.entries) {
-                let key = (model_index, entry.material_label.clone());
-                // animate_materials returns all entries, including unchanged ones.
-                // Avoid rebuilding uniforms and queue writes for stable parameters.
-                let previous = self.matl_overrides.get(&key).unwrap_or(base);
-                if previous == entry {
-                    continue;
-                }
-                self.matl_overrides.insert(key, entry.clone());
-                render_model.update_material_params(&self.queue, entry, &self.shared);
+        if self.model_anims.get(&model_index).is_some_and(|p| p != path) {
+            self.restore_model_material_params(model_index);
+        }
+        self.model_anims.insert(model_index, path.to_owned());
+        let anim = match self.anim_files.get(path) {
+            Some(anim) => anim.clone(),
+            None => {
+                let loaded = read_material_anim(Path::new(path)).map(Arc::new);
+                self.anim_files
+                    .insert(path.to_owned(), loaded.as_ref().ok().cloned());
+                Some(loaded?)
             }
+        };
+        if let Some(anim) = anim {
+            self.animate_model_materials(model_index, &anim, frame);
         }
         Ok(())
     }
@@ -898,10 +1094,22 @@ impl Preview {
     fn clear_material_anim(&mut self) {
         self.material_anim = None;
         self.material_anim_path.clear();
-        self.restore_material_params();
+        for model_index in 0..self.models.len() {
+            if !self.model_anims.contains_key(&model_index) {
+                self.restore_model_material_params(model_index);
+            }
+        }
     }
 
-    fn set_custom_vectors(&mut self, labels: &[String], param: &str, values: &[f32]) {
+    /// Set a parameter of the materials named in `labels`. With `model_indices`, each label
+    /// only applies to its own model; models can use the same material names.
+    fn set_custom_vectors(
+        &mut self,
+        model_indices: Option<&[u32]>,
+        labels: &[String],
+        param: &str,
+        values: &[f32],
+    ) {
         let mut touched: HashMap<(usize, String), ssbh_data::matl_data::MatlEntryData> =
             HashMap::new();
         for (i, label) in labels.iter().enumerate() {
@@ -910,9 +1118,16 @@ impl Preview {
             };
             let lower = trim_blender_suffix(label).to_ascii_lowercase();
             let norm = normalize_mat_label(label);
-            for (model_index, (model, cache)) in
-                self.models.iter().zip(self.model_caches.iter()).enumerate()
-            {
+            let models = match model_indices {
+                Some(indices) => indices[i] as usize..indices[i] as usize + 1,
+                None => 0..self.models.len(),
+            };
+            for model_index in models {
+                let (Some(model), Some(cache)) =
+                    (self.models.get(model_index), self.model_caches.get(model_index))
+                else {
+                    continue;
+                };
                 let Some(matl) = model.find_matl() else {
                     continue;
                 };
@@ -943,11 +1158,18 @@ impl Preview {
     }
 
     fn restore_material_params(&mut self) {
-        self.matl_overrides.clear();
-        for (model, render_model) in self.models.iter().zip(self.render_models.iter_mut()) {
-            let Some(matl) = model.find_matl() else {
-                continue;
-            };
+        for model_index in 0..self.models.len() {
+            self.restore_model_material_params(model_index);
+        }
+    }
+
+    /// Put back what the model's files say, for the parameters that were changed.
+    fn restore_model_material_params(&mut self, model_index: usize) {
+        self.matl_overrides.retain(|(i, _), _| *i != model_index);
+        if let (Some(matl), Some(render_model)) = (
+            self.models.get(model_index).and_then(|m| m.find_matl()),
+            self.render_models.get_mut(model_index),
+        ) {
             for entry in &matl.entries {
                 render_model.update_material_params(&self.queue, entry, &self.shared);
             }
@@ -963,36 +1185,50 @@ impl Preview {
         }
     }
 
-    fn set_mesh_visibility(&mut self, names: &[&str], subindices: &[u32], visibles: &[u8]) {
-        let count = names.len().min(subindices.len()).min(visibles.len());
-        if count == 0 {
-            return;
+    /// Show or hide meshes by name. With `model_indices`, each name only applies to its own
+    /// model, since the models of a stage can use the same mesh names, and the model's meshes
+    /// that are not named are hidden: they were deleted in Blender.
+    fn set_mesh_visibility(
+        &mut self,
+        model_indices: Option<&[u32]>,
+        names: &[&str],
+        subindices: &[u32],
+        visibles: &[u8],
+    ) {
+        let mut by_model: Vec<Vec<usize>> = Vec::new();
+        if let Some(indices) = model_indices {
+            by_model.resize(self.render_models.len(), Vec::new());
+            for (i, &model) in indices.iter().enumerate() {
+                if let Some(items) = by_model.get_mut(model as usize) {
+                    items.push(i);
+                }
+            }
         }
-        for (render_model, cache) in self
+        let all: Vec<usize> = (0..names.len()).collect();
+        for (model_index, (render_model, cache)) in self
             .render_models
             .iter_mut()
             .zip(self.model_caches.iter())
+            .enumerate()
         {
-            if !render_model.is_visible {
+            let items = if model_indices.is_some() { &by_model[model_index] } else { &all };
+            if !render_model.is_visible || items.is_empty() {
                 continue;
             }
             let was_visible: Vec<bool> = render_model.meshes.iter().map(|m| m.is_visible).collect();
-            // Apply name-level fallback first, then exact (name, subindex) overrides.
-            for i in 0..count {
-                if let Some(indices) = cache.mesh_by_name.get(names[i]) {
-                    let visible = visibles[i] != 0;
-                    for &mesh_idx in indices {
-                        render_model.meshes[mesh_idx].is_visible = visible;
-                    }
-                }
+            // Leave a model alone when no name matches, so a failed lookup can't blank it.
+            if model_indices.is_some()
+                && items.iter().any(|&i| cache.mesh_by_name.contains_key(names[i]))
+            {
+                render_model.meshes.iter_mut().for_each(|m| m.is_visible = false);
             }
-            for i in 0..count {
-                if let Some(indices) = cache.mesh_by_name.get(names[i]) {
-                    let visible = visibles[i] != 0;
-                    let want_sub = subindices[i] as u64;
-                    for &mesh_idx in indices {
-                        if render_model.meshes[mesh_idx].subindex == want_sub {
-                            render_model.meshes[mesh_idx].is_visible = visible;
+            // Apply name-level fallback first, then exact (name, subindex) overrides.
+            for exact in [false, true] {
+                for &i in items {
+                    for &mesh_idx in cache.mesh_by_name.get(names[i]).into_iter().flatten() {
+                        let mesh = &mut render_model.meshes[mesh_idx];
+                        if !exact || mesh.subindex == subindices[i] as u64 {
+                            mesh.is_visible = visibles[i] != 0;
                         }
                     }
                 }
@@ -1438,6 +1674,11 @@ impl Drop for Preview {
     fn drop(&mut self) {
         self.wait_pending();
     }
+}
+
+fn read_material_anim(path: &Path) -> Result<AnimData, String> {
+    AnimData::from_file(path)
+        .map_err(|e| format!("Failed to load material anim {}: {e}", path.display()))
 }
 
 fn srgb_to_linear(value: f32) -> f32 {
@@ -2034,6 +2275,37 @@ pub unsafe extern "C" fn ssbh_preview_set_mesh_transforms(
     }
 }
 
+fn status(result: Result<(), String>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(err) => {
+            set_error(err);
+            -1
+        }
+    }
+}
+
+unsafe fn slice<'a, T>(ptr: *const T, count: usize) -> Result<&'a [T], String> {
+    if count == 0 {
+        return Ok(&[]);
+    }
+    if ptr.is_null() {
+        return Err("Null array".into());
+    }
+    Ok(std::slice::from_raw_parts(ptr, count))
+}
+
+unsafe fn strings<'a>(ptr: *const *const c_char, count: usize) -> Result<Vec<&'a str>, String> {
+    slice(ptr, count)?.iter().map(|p| c_str(*p)).collect()
+}
+
+fn ambient_kind(kind: u32) -> Result<usize, String> {
+    match kind as usize {
+        kind @ (STAGE | CHARACTER) => Ok(kind),
+        _ => Err(format!("Unknown model kind {kind}")),
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn ssbh_preview_set_mesh_visibility(
     ptr: *mut Preview,
@@ -2043,32 +2315,166 @@ pub unsafe extern "C" fn ssbh_preview_set_mesh_visibility(
     count: u32,
 ) -> i32 {
     clear_error();
-    let result = catch(|| {
-        let preview = unsafe { preview_mut(ptr)? };
-        if count == 0 {
-            preview.set_mesh_visibility(&[], &[], &[]);
-            return Ok(());
-        }
-        if names.is_null() || subindices.is_null() || visibles.is_null() {
-            return Err("Null mesh visibility pointer".into());
-        }
-        let name_ptrs = unsafe { std::slice::from_raw_parts(names, count as usize) };
-        let mut mesh_names = Vec::with_capacity(count as usize);
-        for ptr in name_ptrs {
-            mesh_names.push(unsafe { c_str(*ptr)? });
-        }
-        let subindices = unsafe { std::slice::from_raw_parts(subindices, count as usize) };
-        let visibles = unsafe { std::slice::from_raw_parts(visibles, count as usize) };
-        preview.set_mesh_visibility(&mesh_names, subindices, visibles);
+    status(catch(|| {
+        let count = count as usize;
+        let names = unsafe { strings(names, count)? };
+        let (subindices, visibles) = unsafe { (slice(subindices, count)?, slice(visibles, count)?) };
+        unsafe { preview_mut(ptr)? }.set_mesh_visibility(None, &names, subindices, visibles);
         Ok(())
-    });
-    match result {
-        Ok(()) => 0,
-        Err(err) => {
-            set_error(err);
-            -1
+    }))
+}
+
+/// Like `ssbh_preview_set_mesh_visibility`, with the model each mesh belongs to.
+#[no_mangle]
+pub unsafe extern "C" fn ssbh_preview_set_model_mesh_visibility(
+    ptr: *mut Preview,
+    model_indices: *const u32,
+    names: *const *const c_char,
+    subindices: *const u32,
+    visibles: *const u8,
+    count: u32,
+) -> i32 {
+    clear_error();
+    status(catch(|| {
+        let count = count as usize;
+        let names = unsafe { strings(names, count)? };
+        let (subindices, visibles) = unsafe { (slice(subindices, count)?, slice(visibles, count)?) };
+        let models = unsafe { slice(model_indices, count)? };
+        unsafe { preview_mut(ptr)? }.set_mesh_visibility(Some(models), &names, subindices, visibles);
+        Ok(())
+    }))
+}
+
+/// Load several extra models at once. `results` receives 0 or -1 for each one, and the
+/// last error describes the first that failed.
+#[no_mangle]
+pub unsafe extern "C" fn ssbh_preview_load_extra_folders(
+    ptr: *mut Preview,
+    paths: *const *const c_char,
+    bone_prefixes: *const *const c_char,
+    results: *mut i32,
+    count: u32,
+) -> i32 {
+    clear_error();
+    status(catch(|| {
+        let count = count as usize;
+        let paths = unsafe { strings(paths, count)? };
+        let prefixes = unsafe { strings(bone_prefixes, count)? };
+        if count > 0 && results.is_null() {
+            return Err("Null array".into());
         }
-    }
+        let items: Vec<_> = paths
+            .iter()
+            .zip(prefixes)
+            .map(|(path, prefix)| (PathBuf::from(path), prefix.to_owned()))
+            .collect();
+        let loaded = unsafe { preview_mut(ptr)? }.load_extra_folders(&items);
+        for (i, result) in loaded.iter().enumerate() {
+            unsafe { *results.add(i) = if result.is_ok() { 0 } else { -1 } };
+        }
+        if let Some(Err(error)) = loaded.into_iter().find(Result::is_err) {
+            set_error(error);
+        }
+        Ok(())
+    }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ssbh_preview_remove_model(ptr: *mut Preview, index: u32) -> i32 {
+    clear_error();
+    status(catch(|| unsafe { preview_mut(ptr)? }.remove_model(index as usize)))
+}
+
+/// Drive one model's materials from a `.nuanmb`, or a null path to use its files.
+#[no_mangle]
+pub unsafe extern "C" fn ssbh_preview_set_model_material_anim(
+    ptr: *mut Preview,
+    model_index: u32,
+    path: *const c_char,
+    frame: f32,
+) -> i32 {
+    clear_error();
+    status(catch(|| {
+        let path = if path.is_null() { None } else { Some(unsafe { c_str(path)? }) };
+        unsafe { preview_mut(ptr)? }.set_model_material_anim(model_index as usize, path, frame)
+    }))
+}
+
+/// Like `ssbh_preview_set_custom_vector`, with the model each material belongs to.
+#[no_mangle]
+pub unsafe extern "C" fn ssbh_preview_set_model_custom_vector(
+    ptr: *mut Preview,
+    model_indices: *const u32,
+    labels: *const *const c_char,
+    param: *const c_char,
+    values: *const f32,
+    count: u32,
+) -> i32 {
+    clear_error();
+    status(catch(|| {
+        let count = count as usize;
+        let labels: Vec<String> =
+            unsafe { strings(labels, count)? }.into_iter().map(str::to_owned).collect();
+        let models = unsafe { slice(model_indices, count)? };
+        let values = unsafe { slice(values, count * 4)? };
+        let param = unsafe { c_str(param)? };
+        unsafe { preview_mut(ptr)? }.set_custom_vectors(Some(models), &labels, param, values);
+        Ok(())
+    }))
+}
+
+/// Ambient probes from a `.shpcanim`, or a null path for the training stage's light.
+/// `kind` is 0 for stage models and 1 for everything else.
+#[no_mangle]
+pub unsafe extern "C" fn ssbh_preview_set_ambient(
+    ptr: *mut Preview,
+    kind: u32,
+    path: *const c_char,
+) -> i32 {
+    clear_error();
+    status(catch(|| {
+        let path = if path.is_null() { None } else { Some(Path::new(unsafe { c_str(path)? })) };
+        unsafe { preview_mut(ptr)? }.set_ambient(ambient_kind(kind)?, path)
+    }))
+}
+
+/// Color correction from a `.stprm`: gain rgb, offset rgb, saturation, contrast; null for
+/// none. `kind` is 0 for the whole image and 1 for fighters and items only.
+#[no_mangle]
+pub unsafe extern "C" fn ssbh_preview_set_color_correction(
+    ptr: *mut Preview,
+    kind: u32,
+    values: *const f32,
+) -> i32 {
+    clear_error();
+    status(catch(|| {
+        let kind = ambient_kind(kind)?;
+        let values = if values.is_null() {
+            None
+        } else {
+            let v = unsafe { slice(values, 8)? };
+            if v.iter().any(|v| !v.is_finite()) {
+                return Err("Color correction has values that are not numbers".into());
+            }
+            Some(ColorCorrectionValues {
+                gain: [v[0], v[1], v[2]],
+                offset: [v[3], v[4], v[5]],
+                saturation: v[6],
+                contrast: v[7],
+            })
+        };
+        unsafe { preview_mut(ptr)? }.set_color_correction(kind, values);
+        Ok(())
+    }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ssbh_preview_set_bloom(ptr: *mut Preview, enabled: i32) -> i32 {
+    clear_error();
+    status(catch(|| {
+        unsafe { preview_mut(ptr)? }.set_bloom(enabled != 0);
+        Ok(())
+    }))
 }
 
 #[no_mangle]
@@ -2121,7 +2527,7 @@ pub unsafe extern "C" fn ssbh_preview_set_custom_vector(
             mat_labels.push(unsafe { c_str(*ptr) }?.to_owned());
         }
         let floats = unsafe { std::slice::from_raw_parts(values, count as usize * 4) };
-        preview.set_custom_vectors(&mat_labels, &param_name, floats);
+        preview.set_custom_vectors(None, &mat_labels, &param_name, floats);
         Ok(())
     });
     match result {

@@ -49,8 +49,8 @@ def render():
     return np.array(pixels, dtype=np.float32).reshape(SIZE, SIZE, 4)
 
 
-# s10_cage's materials sample #replace_cubemap (Texture7).
-MODEL = NORMAL / 'model/s10_cage'
+# s10_island has a few shiny pixels that sample #replace_cubemap (Texture7).
+MODEL = NORMAL / 'model/s10_island'
 import sys
 sys.path.insert(0, str(ROOT))
 from dependencies import ssbh_data_py as ssbh
@@ -96,8 +96,8 @@ try:
 
     ok(lib.ssbh_preview_load_stage_cube_map(handle, str(NORMAL / 'render/reflection_cubemap.nutexb').encode()))
     reflected = render()
-    cube_change = np.abs(reflected - graded).mean()
-    assert cube_change > 0.05, cube_change
+    cube_change = np.abs(reflected - graded).max()
+    assert cube_change > 5, cube_change
 
     ok(lib.ssbh_preview_clear_stage_cube_map(handle))
     ok(lib.ssbh_preview_clear_color_lut(handle))

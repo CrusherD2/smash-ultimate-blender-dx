@@ -265,6 +265,21 @@ def _update_shpc_preview(self, context):
     refresh_shpc_preview_object(obj, context.scene.frame_current)
 
 
+def _stage_look_items(self, context):
+    from ..stage.stage_import import look_items
+    return look_items(self)
+
+
+def _update_stage_look(self, context):
+    from ..stage.stage_import import on_look_changed
+    on_look_changed(self, context)
+
+
+def _update_stage_texture_preview(self, context):
+    from ..viewport.smash_viewport import refresh_stage_textures
+    refresh_stage_textures()
+
+
 def _update_stage_light_preview(self, context):
     from ..stage.light_nuanmb import apply_stage_light_preview
     apply_stage_light_preview(context)
@@ -1039,6 +1054,36 @@ class SubSceneProperties(PropertyGroup):
         default="",
         subtype="DIR_PATH",
     )
+    stage_import_expanded: BoolProperty(
+        name="Stage Expanded",
+        description="Whether the Stage section is expanded",
+        default=True,
+    )
+    stage_root: StringProperty(
+        name="Stage",
+        description="The stage folder that was imported",
+        default="",
+        subtype="DIR_PATH",
+    )
+    stage_look: EnumProperty(
+        name="Look",
+        description="The area, season or time of day of the stage that is shown",
+        items=_stage_look_items,
+        update=_update_stage_look,
+    )
+    stage_param_path: StringProperty(
+        name="Stage Params",
+        description="The .stprm file whose color correction Smash Viewport uses",
+        default="",
+        subtype="FILE_PATH",
+        update=_update_stage_texture_preview,
+    )
+    stage_background: BoolProperty(
+        name="Stage Background Color",
+        description="Fill the background with the clear color of the stage's render_param.prc in Smash Viewport",
+        default=True,
+        update=_update_stage_texture_preview,
+    )
     stage_light_active_set: StringProperty(
         name="Active Light Set",
         description="Collection of the light set shown in the viewport and Smash Viewport",
@@ -1146,7 +1191,7 @@ class SubSceneProperties(PropertyGroup):
             ("ANIM", "Anim", "Animation I/O, Raw Animations, Poses, Mirror, Loop Lab, and Retargeting", "ACTION", 1),
             ("RIG", "Rig", "Animation Rig, IK Tools, Facial & Eye Look, and Swing Physics", "ARMATURE_DATA", 2),
             ("PREP", "Prep", "Export Doctor, Bulk Animation Files, Smash Viewport, and Hashes", "TOOL_SETTINGS", 3),
-            ("STAGE", "Stage", "Stage Render Folder, Light Sets, Cubemap, SHPC Anim, and Battlefield Reference", "WORLD", 4),
+            ("STAGE", "Stage", "Import Stage, Stage Render Folder, Light Sets, Cubemap, SHPC Anim, and Battlefield Reference", "WORLD", 4),
         ),
         default="MODEL",
         update=_update_ui_hub_tab,

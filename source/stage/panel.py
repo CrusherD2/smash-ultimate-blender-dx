@@ -7,6 +7,7 @@ from .battlefield_ref import COLLECTION_NAME as BF_COLLECTION_NAME
 from .light_nuanmb import find_stage_light_objects, light_set_collections
 from .render_folder import file_status
 from .shpcanim import find_shpc_mesh, find_shpc_root
+from .stage_import import imported_form
 
 
 def _section(layout, ssp, prop, title):
@@ -38,12 +39,38 @@ class SUB_PT_stage_tools(Panel):
         if ssp is None:
             return
 
+        self._draw_stage(context, layout, ssp)
         self._draw_folder(context, layout, ssp)
         self._draw_lights(context, layout, ssp)
         self._draw_reflection(context, layout, ssp)
         self._draw_shpc(context, layout, ssp)
         self._draw_params(context, layout, ssp)
         self._draw_battlefield(layout, ssp)
+
+    def _draw_stage(self, context, layout, ssp):
+        box, expanded = _section(layout, ssp, "stage_import_expanded", "Stage")
+        if not expanded:
+            return
+        row = box.row(align=True)
+        row.scale_y = 1.3
+        row.operator("sub.import_stage", icon="IMPORT")
+        if not ssp.stage_root:
+            box.label(text="Models, motion and lighting in one go.")
+            return
+        row.operator("sub.remove_stage", text="", icon="TRASH")
+        form = imported_form(ssp)
+        if form is None:
+            box.label(text="The stage folder was moved or deleted.", icon="ERROR")
+            return
+        name = f"{form.stage_name} ({form.form_name})" if form.form_name else form.stage_name
+        box.label(text=name, icon="SCENE_DATA", translate=False)
+        col = box.column()
+        col.use_property_split = True
+        if form.looks:
+            col.prop(ssp, "stage_look")
+        col.prop(ssp, "stage_background")
+        if not ssp.smash_viewport:
+            box.prop(ssp, "smash_viewport", text="Show in Smash Viewport", icon="SHADING_RENDERED", toggle=True)
 
     def _draw_folder(self, context, layout, ssp):
         box, expanded = _section(layout, ssp, "stage_folder_expanded", "Stage Render Folder")
@@ -158,7 +185,7 @@ class SUB_PT_stage_tools(Panel):
             return
         box.template_list("SUB_UL_render_params", "", scene, "sub_stage_render_params",
                           scene, "sub_stage_render_params_index", rows=8)
-        box.label(text="Edited values are marked; they have no preview effect.")
+        box.label(text="Edited values are marked. Smash Viewport shows clear_color and glare.")
 
     def _draw_battlefield(self, layout, ssp):
         box, expanded = _section(layout, ssp, "stage_bf_ref_expanded", "Battlefield Reference")

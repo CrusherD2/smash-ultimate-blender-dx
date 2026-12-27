@@ -5,6 +5,7 @@ from . import panel
 from . import render_folder
 from . import render_param
 from . import shpcanim
+from . import stage_import
 
 
 classes = (
@@ -14,6 +15,7 @@ classes = (
     *cubemap.classes,
     *render_param.classes,
     *render_folder.classes,
+    *stage_import.classes,
     panel.SUB_PT_stage_tools,
 )
 

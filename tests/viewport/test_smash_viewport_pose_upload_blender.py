@@ -185,7 +185,7 @@ with patch.object(viewport, '_iter_folder_smash_armatures', return_value=[rig4])
     shape.hide_viewport = True
     hidden_state = viewport._collect_mesh_visibility(bpy.context)
     assert rebuilt.call_count == 2
-    assert dict(zip(zip(hidden_state[0], hidden_state[1]), hidden_state[2]))[('ShoeShape', 0)] == 0
+    assert dict(zip(zip(*hidden_state[:3]), hidden_state[3]))[(0, 'ShoeShape', 0)] == 0
     shape.hide_viewport = False
     viewport._scene_edit_serial += 1  # what a depsgraph update (eye toggle, reparent) does
     viewport._collect_mesh_visibility(bpy.context)

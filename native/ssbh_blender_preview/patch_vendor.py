@@ -84,9 +84,12 @@ def patch_pose_updates(root):
         &mut self,
         queue: &wgpu::Queue,
         rest_inv: &[glam::Mat4],
-        mutate: impl FnOnce(&mut [glam::Mat4; crate::animation::MAX_BONE_COUNT]),
+        mutate: impl FnOnce(&mut [glam::Mat4; crate::animation::MAX_BONE_COUNT]) -> bool,
     ) {
-        mutate(&mut self.animation_transforms.world_transforms);
+        // Most stage models never move, so an unchanged pose is not skinned again.
+        if !mutate(&mut self.animation_transforms.world_transforms) {
+            return;
+        }
         let count = rest_inv.len().min(crate::animation::MAX_BONE_COUNT);
         for i in 0..count {
             let anim_transform = self.animation_transforms.world_transforms[i] * rest_inv[i];
@@ -217,21 +220,37 @@ pub fn lazy<T>(create: impl FnOnce() -> T + Send + Sync + 'static) -> Lazy<T> {
 
 
 def patch_ambient_probes(root):
-    """Vertex shaders inline the stage probe lookup 12 times, which makes each one take
-    seconds to compile. Blender has no probe data, so use what the lookup returns
-    without any: the training stage's ambient light."""
+    """Shaders inline the stage probe lookup at every use, up to 12 times, which makes
+    each one take seconds to compile. Look the probes up once per vertex or pixel."""
     shader = "shader/model.wgsl"
-    path = root / shader
-    text = path.read_text(encoding="utf-8")
-    start = text.index("fn SampleAmbientCoefficients(")
-    end = text.index("\n}\n", start)
-    guard = "    let count = dimensions.w;\n    if count == 0u {\n"
-    if guard in text[start:end]:
-        head = text.index(guard, start)
-        value = text[head + len(guard):text.index("\n", head + len(guard))].strip()
-        if not value.startswith("return mat3x4(vec4("):
-            raise RuntimeError(f"Unexpected vendor source: {path} SampleAmbientCoefficients")
-        path.write_text(text[:head] + "    " + value + text[end:], encoding="utf-8", newline="\n")
+    call = "SampleAmbientCoefficients({position}, per_model.ambient_dimensions, per_model.ambient_min, per_model.ambient_spacing, 0u)"
+    patch(root, "shadergen.rs", f"""                let position = if prefix == VERTEX_VAR_PREFIX {{
+                    "model_position.xyz"
+                }} else {{
+                    "in.world_position"
+                }};
+                write!(wgsl, "{call}[{{index}}]").unwrap();
+""", """                write!(wgsl, "{GENERATED_AMBIENT}[{index}]").unwrap();
+""")
+    patch(root, "shadergen.rs", "const GENERATED_WORLD_MATRIX: &str = \"generated_world_matrix\";\n",
+          f"""const GENERATED_WORLD_MATRIX: &str = "generated_world_matrix";
+/// The ambient probes at the vertex or pixel, looked up once by [with_ambient].
+const GENERATED_AMBIENT: &str = "generated_ambient";
+
+/// Look the ambient probes up before `assignments`, if they are used at all.
+fn with_ambient(assignments: String, position: &str) -> String {{
+    if !assignments.contains(GENERATED_AMBIENT) {{
+        return assignments;
+    }}
+    format!("let {{GENERATED_AMBIENT}} = {call};\\n{{assignments}}")
+}}
+""")
+    patch(root, "shadergen.rs", "let vertex_assignments = vertex_assignments_wgsl(program);",
+          'let vertex_assignments =\n            with_ambient(vertex_assignments_wgsl(program), "model_position.xyz");')
+    patch(root, "shadergen.rs", "let fragment_assignments = fragment_assignments_wgsl(program);",
+          'let fragment_assignments =\n            with_ambient(fragment_assignments_wgsl(program), "in.world_position");')
+    patch(root, "shadergen.rs", 'result.starts_with("SampleAmbientCoefficients(in.world_position")',
+          "result.starts_with(GENERATED_AMBIENT)")
     # Keep the buffer in the generated bind group layout.
     patch(root, shader, "    _unused = f32(arrayLength(&adj_data));\n",
           "    _unused = f32(arrayLength(&adj_data));\n    _unused = ambient_probes[0].x;\n")

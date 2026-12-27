@@ -12,6 +12,11 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 
 ## Unreleased
 
+- Import Stage (Stage tab) loads a whole stage in one go: every model with its motion, lights, ambient light, reflections, color grading, and render params. Stage mod folders work too.
+- Stages with several areas, seasons, or rooms get a Look menu that switches models and lighting together and keeps your edits. Remove Stage takes the whole stage out again without touching your other objects.
+- Smash Viewport (Windows) shows stages with their own ambient light, color correction, bloom, and background color, and plays each stage model's material animation.
+- Stages play about twice as fast in Smash Viewport, and adding a fighter to a stage no longer reloads the stage.
+- Import Render Folder reads stages that number or name their lighting files, and export keeps those names.
 - Smash Viewport (Windows) uses SSBH Studio's renderer, which runs the game's own material shaders, so skin, metal, hair, and glow look much closer to the game.
 - Smash Viewport opens in about 1 second instead of 8 and uses about 40% less graphics memory. The first load of a model can take up to about a second longer.
 - Soft edges and glowing effects blend over the 3D View background, and copied photos keep them.
