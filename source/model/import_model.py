@@ -760,6 +760,8 @@ def import_model(operator: bpy.types.Operator, context: bpy.types.Context):
     if nuhlpb_name is not None and not nuhlpb_name.exists():
         operator.report({'WARNING'}, f'NUHLPB file not found: {nuhlpb_name}. Continuing without helper bones.')
         nuhlpb_name = None
+    from ..link.anim_state import remember_item
+    remember_item(context, 'MODEL')
 
     start = time.time()
     # Read MATL first and kick off background .nutexb -> .png + SHA1 conversions immediately
@@ -769,7 +771,7 @@ def import_model(operator: bpy.types.Operator, context: bpy.types.Context):
     material_label_to_material = {}
     if ssbh_matl is not None:
         try:
-            conversion_job = start_material_image_conversions(ssbh_matl, str(dir))
+            conversion_job = start_material_image_conversions(ssbh_matl, str(dir), fallback_raw)
             material_label_to_material = {
                 entry.material_label: bpy.data.materials.new(entry.material_label)
                 for entry in ssbh_matl.entries

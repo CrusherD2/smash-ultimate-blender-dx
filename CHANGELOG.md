@@ -12,6 +12,8 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 
 ## Unreleased
 
+- A button at the right of Blender's top bar opens your model, animation, swing.prc or stage light in SSBH Studio. An animation you haven't changed opens straight from its own file; anything else is exported first, and it asks before replacing files.
+- SSBH Studio's Open in Blender button opens its model, animation, swing.prc, stage light or ambient light in Blender. If the model is already in the scene, you choose to keep it, replace it, or add a copy. Both need a version of SSBH Studio that has that button.
 - Smash Viewport (Windows) uses SSBH Studio's renderer, which runs the game's own material shaders, so skin, metal, hair, and glow look much closer to the game.
 - Smash Viewport opens in about 1 second instead of 8 and uses about 40% less graphics memory. The first load of a model can take up to about a second longer.
 - Soft edges and glowing effects blend over the 3D View background, and copied photos keep them.

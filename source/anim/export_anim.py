@@ -981,6 +981,13 @@ def ensure_nuanmb_filename(filename):
     return strip_nuanmb_suffix(filename) + '.nuanmb'
 
 
+def _modified(path):
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return None
+
+
 def ensure_nuanmb_filepath(filepath):
     directory, filename = os.path.split(filepath)
     filename = ensure_nuanmb_filename(filename)
@@ -1285,7 +1292,14 @@ class SUB_OP_anim_export(AnimationExport, Operator):
         had_victim_snapshot = _victim_preset_snapshot is not None
         auto_applied_victim = (not had_victim_snapshot) and _apply_victim_thrown_preset(context)
         try:
-            return (yield from SUB_OP_anim_export._export_steps_impl(self, context))
+            path = os.path.abspath(ensure_nuanmb_filepath(self.filepath))
+            before = _modified(path)
+            result = yield from SUB_OP_anim_export._export_steps_impl(self, context)
+            # Unchanged when the name was altered or a locked file was saved beside it.
+            if result == {'FINISHED'} and _modified(path) != before:
+                from ..link.anim_state import mark_saved
+                mark_saved(context, context.active_object, path)
+            return result
         finally:
             if had_victim_snapshot or auto_applied_victim:
                 _restore_victim_thrown_preset(context)

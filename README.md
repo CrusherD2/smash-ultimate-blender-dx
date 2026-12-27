@@ -187,6 +187,10 @@ The Ultimate tab opens with five workflow tabs — **Model**, **Anim**, **Rig**,
 - **Prep**: Export Doctor, Bulk Animation Files, Smash Viewport & Utilities
 - **Stage**: Stage Tools
 
+#### Open in SSBH Studio
+
+The button at the right end of Blender's top bar opens the model, animation, swing.prc or stage light you last opened or sent in [SSBH Studio](https://github.com/joobert/ssbh_studio), which reloads it if it is already open. The arrow beside it lists everything else in the scene you can send. An animation you haven't changed opens straight from its own file. Anything else is exported first, and you see which files it will replace unless you turn that off for the folder. **Open in Blender** in SSBH Studio does the reverse, and starts Blender if it is closed.
+
 Includes an optional [Simple Tabs startup patch](patches/simple-tabs-immediate-startup.patch).
 
 ### Helper Bones (`BL_*`)

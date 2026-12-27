@@ -318,9 +318,13 @@ def import_animation_file(
         is_model_anim = target.type == 'ARMATURE' and path.lower().endswith('.nuanmb')
         link = throw_preview.without_link(context, target) if is_model_anim else nullcontext()
         with link, data_layers.layered_import(context, target, layer_target):
-            return _import_animation_file(context, operator, target, path, include_transform,
-                                          include_material, include_visibility, first_frame,
-                                          refresh_smash_viewport)
+            success = _import_animation_file(context, operator, target, path, include_transform,
+                                             include_material, include_visibility, first_frame,
+                                             refresh_smash_viewport)
+        if success and path.lower().endswith('.nuanmb'):
+            from ..link.anim_state import mark_imported
+            mark_imported(context, target, path)
+        return success
 
     if include_transform and obj.type == 'ARMATURE':
         return throw_preview.import_with_pair(context, operator, obj, filepath, import_one)

@@ -2101,6 +2101,8 @@ def swing_prc_import(operator: Operator, context: Context, filepath: str) -> boo
     except Exception as exc:
         operator.report({'ERROR'}, f'Could not read Swing PRC: {exc}')
         return False
+    from ..link.anim_state import remember_item
+    remember_item(context, 'SWING')
     
     # Clear existing swing data & Blender Objects before importing
     master_collection = get_swing_mesh_master_collection(context, arma_obj)
