@@ -31,6 +31,10 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Smash Viewport shows stage light changes right away, and a missing or broken light file resets to the default lights.
 - Material animations stay in step with the pose when you change the playback range.
 - Smash Viewport picks up a second character's files after you export them again, and returns to your previous render engine after undo or reopening a file.
+- Auto Swing is rebuilt. It starts each piece of hair or cloth from a similar vanilla fighter or from its own values, plays every animation in the model's animation folder plus the current one, and fits physics, limits, collisions and connections until the cloth stays out of the body.
+- Auto Swing leaves a group alone unless it finds something clearly better, so good swing data is not replaced. Legs that show through gaps and cloth that is pulled apart count as faults too.
+- The Auto Swing panel says what happened to each group, and its buttons load the animations that still clip at the right moment. Esc stops a run.
+- Live Swing handles skirt chains (`Is Skirt`) like the game.
 
 ## 0.9.3 - 2026-12-23
 
