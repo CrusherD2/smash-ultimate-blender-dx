@@ -1,6 +1,7 @@
 import os
 import os.path
 from ..core import arc_picker, game_files
+from ..core.fighter_names import by_name, fighter_name
 from ..core.import_paths import walk_import_folders
 import re
 import bpy
@@ -298,15 +299,18 @@ def _populate_individual_model(ssp, directory: str) -> int:
 def populate_arc_fighters(ssp) -> int:
     """List the fighters in the data.arc in use. Models are extracted when they're imported."""
     index = ssp.model_import_models_index
-    selected = ssp.model_import_models[index].name if 0 <= index < len(ssp.model_import_models) else ''
+    selected = ssp.model_import_models[index].internal_name if 0 <= index < len(ssp.model_import_models) else ''
     ssp.model_import_models.clear()
     try:
-        fighters = list(game_files.open_arc(game_files.active_arc()).fighter_models())
+        fighters = by_name(game_files.open_arc(game_files.active_arc()).fighter_models())
     except game_files.ArcError as error:
         print(f'Smash_ultimate_blender: {error}')
         return 0
     for name in fighters:
-        ssp.model_import_models.add().name = name
+        item = ssp.model_import_models.add()
+        item.name = fighter_name(name)
+        item.internal_name = name
+        item.tooltip = arc_picker.internal_name_tip(name)
     ssp.model_import_models_index = fighters.index(selected) if selected in fighters else 0
     sync_arc_model(ssp)
     sync_auto_import_default_eyelid(ssp)
@@ -321,7 +325,7 @@ def sync_arc_model(ssp):
     if not part:
         return
     item = ssp.model_import_models[ssp.model_import_models_index]
-    folder = Path(ssp.model_import_folder_path) / 'fighter' / item.name / 'model' / part
+    folder = Path(ssp.model_import_folder_path) / 'fighter' / item.internal_name / 'model' / part
     item.alts.clear()
     for costume in arc_picker.model_parts(ssp)[part]:
         alt = item.alts.add()
@@ -463,7 +467,8 @@ class SUB_PT_import_model(Panel):
 
         row = layout.row()
         layout.prop(ssp, "auto_import_default_eyelid")
-        row.template_list("SUB_UL_model_import_list", "", ssp, "model_import_models", ssp, "model_import_models_index")
+        row.template_list("SUB_UL_model_import_list", "", ssp, "model_import_models", ssp, "model_import_models_index",
+                          item_dyntip_propname="tooltip" if arc_picker.showing_fighters(ssp) else "")
         if arc_picker.showing_fighters(ssp) and arc_picker.model_parts(ssp):
             layout.prop(ssp, 'arc_model_part')
 
@@ -639,6 +644,17 @@ class SUB_OP_import_model(bpy.types.Operator):
         return {'FINISHED'}
 
 class SUB_UL_model_import_list(bpy.types.UIList):
+    def filter_items(self, _context, data, propname):
+        # Fighters are found by their internal name too.
+        items = getattr(data, propname)
+        helpers = bpy.types.UI_UL_list
+        flags = None
+        for prop in ('name', 'internal_name'):
+            flags = helpers.filter_items_by_name(
+                self.filter_name, self.bitflag_filter_item, items, prop, flags=flags)
+        order = helpers.sort_items_by_name(items, 'name') if self.use_filter_sort_alpha else []
+        return flags, order
+
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             layout.label(text=item.name)

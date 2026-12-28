@@ -199,6 +199,9 @@ class ModelImportAlt(PropertyGroup):
 
 class ModelImportItem(PropertyGroup):
     name: StringProperty()
+    # Only fighters listed from a data.arc have these.
+    internal_name: StringProperty()
+    tooltip: StringProperty()
     path: StringProperty()
     fallback_path: StringProperty()
     files: CollectionProperty(type=ModelImportFile)

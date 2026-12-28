@@ -36,10 +36,11 @@ for slot in ("c00", "c01"):
                            [("Trans", IDENTITY, None), ("Throw", IDENTITY, 0), ("HaveR", IDENTITY, 0)], "MarioShape")
 _write_synthetic_model(source / "fighter/mario/model/cappy/c00", [("Trans", IDENTITY, None)], "CappyShape")
 _write_synthetic_model(source / "fighter/luigi/model/body/c00", [("Trans", IDENTITY, None)], "LuigiShape")
+_write_synthetic_model(source / "fighter/koopa/model/body/c00", [("Trans", IDENTITY, None)], "BowserShape")
 _write_synthetic_model(source / "item/homerunbat/model/body/c00",
                        [("Root", IDENTITY, None), ("Have", IDENTITY, 0)], "BatShape")
 for folder in ("fighter/mario/motion/body/c00", "fighter/mario/motion/body/c01", "fighter/mario/motion/mantle/c00",
-               "fighter/luigi/motion/body/c00"):
+               "fighter/luigi/motion/body/c00", "fighter/koopa/motion/body/c00"):
     (source / folder).mkdir(parents=True)
     clip = ssbh_data_py.anim_data.AnimData()
     clip.final_frame_index = 0.0
@@ -111,35 +112,48 @@ def draw(cls):
 assert "Folder: Select a folder..." in draw(import_model.SUB_PT_import_model).texts("menu")
 assert draw(import_model.SUB_MT_model_import_folders).texts("operator") == ["Data.arc"]
 assert bpy.ops.sub.switch_model_import_folder(folder=arc_picker.arc_folder(context)) == {"FINISHED"}
-assert [item.name for item in ssp.model_import_models] == ["luigi", "mario"]
+assert [item.name for item in ssp.model_import_models] == ["Bowser", "Luigi", "Mario"]
+assert [item.internal_name for item in ssp.model_import_models] == ["koopa", "luigi", "mario"]
+assert ssp.model_import_models[0].tooltip == "Internal name: koopa"
 panel = draw(import_model.SUB_PT_import_model)
+assert [settings["item_dyntip_propname"] for kind, _args, settings in panel.drawn if kind == "template_list"] == ["tooltip"]
 assert "Folder: Data.arc" in panel.texts("menu") and "arc_model_part" in panel.props()
 assert draw(import_model.SUB_MT_model_import_folders).texts("operator") == ["Data.arc"]
+
+# The list can be searched by either name.
+def found(text):
+    search = SimpleNamespace(filter_name=text, bitflag_filter_item=1, use_filter_sort_alpha=False)
+    flags, order = import_model.SUB_UL_model_import_list.filter_items(search, context, ssp, "model_import_models")
+    assert order == []
+    return [item.internal_name for item, flag in zip(ssp.model_import_models, flags) if flag]
+
+
+assert found("bows") == found("koop") == ["koopa"] and found("nobody") == []
 
 # The part belongs to the selected fighter, and is its body when it has nothing else chosen.
 part_items = lambda: [item[0] for item in arc_picker._enum(arc_picker.model_parts(ssp))]
 assert ssp.arc_model_part == "body" and part_items() == ["body"]
 assert not ssp.auto_import_default_eyelid
-ssp.model_import_models_index = 1
+ssp.model_import_models_index = 2
 assert ssp.arc_model_part == "body" and part_items() == ["body", "cappy"]
 assert ssp.auto_import_default_eyelid
-alts = lambda: [(alt.name, Path(alt.path)) for alt in ssp.model_import_models[1].alts]
+alts = lambda: [(alt.name, Path(alt.path)) for alt in ssp.model_import_models[2].alts]
 assert alts() == [(slot, root / "fighter/mario/model/body" / slot) for slot in ("c00", "c01")]
 ssp.arc_model_part = "cappy"
 assert ssp.arc_model_part == "cappy" and alts() == [("c00", root / "fighter/mario/model/cappy/c00")]
 assert not ssp.auto_import_default_eyelid
 ssp.model_import_models_index = 0
 assert ssp.arc_model_part == "body"
-ssp.model_import_models_index = 1
+ssp.model_import_models_index = 2
 ssp.arc_model_part = "body"
 assert bpy.ops.sub.refresh_model_import_list() == {"FINISHED"}
-assert ssp.model_import_models_index == 1 and len(alts()) == 2
+assert ssp.model_import_models_index == 2 and len(alts()) == 2
 
 # Only the imported costume is extracted, and the list of fighters stays.
 assert not (root / "fighter").exists()
 ssp.auto_import_default_eyelid = False
 assert bpy.ops.sub.import_selected_model(color="c01") == {"FINISHED"}
-assert Path(ssp.model_import_folder_path) == root and len(ssp.model_import_models) == 2
+assert Path(ssp.model_import_folder_path) == root and len(ssp.model_import_models) == 3
 mario = next(obj for obj in scene.objects if obj.type == "ARMATURE")
 c01 = root / "fighter/mario/model/body/c01"
 assert Path(mario["sub_smash_model_folder"]) == c01
@@ -176,6 +190,10 @@ assert {"arc_animation_fighter", "arc_animation_part", "arc_animation_costume"} 
 anim.remember_animation_folder(ssp, work_dir)
 assert draw(anim.SUB_MT_animation_folders).texts("operator") == ["Data.arc", str(work_dir)]
 
+# Fighters go by their real name there too, with the internal one as the tooltip.
+assert arc_picker._enum(arc_picker._animation_names(ssp, 0), fighters=True) == [
+    ("koopa", "Bowser", "Internal name: koopa"), ("luigi", "Luigi", "Internal name: luigi"),
+    ("mario", "Mario", "Internal name: mario")]
 ssp.arc_animation_part = "mantle"
 assert choice(ssp) == ("mario", "mantle", "c00")
 assert Path(ssp.animation_import_folder_path) == root / "fighter/mario/motion/mantle/c00"

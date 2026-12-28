@@ -13,6 +13,7 @@ from bpy.props import BoolProperty, EnumProperty, StringProperty
 from bpy.types import Operator
 
 from . import game_files
+from .fighter_names import by_name, fighter_name
 from .game_files import ArcError
 
 LABEL = 'Data.arc'
@@ -41,11 +42,16 @@ def _open():
         return None
 
 
-def _enum(names):
-    names = tuple(names)
-    if names not in _items:
-        _items[names] = [(name, name, '') for name in names]
-    return _items[names]
+def internal_name_tip(name) -> str:
+    return f'Internal name: {name}'
+
+
+def _enum(names, fighters=False):
+    key = (fighters, *names)
+    if key not in _items:
+        _items[key] = [(name, fighter_name(name), internal_name_tip(name)) if fighters else (name, name, '')
+                       for name in key[1:]]
+    return _items[key]
 
 
 def _index(names, name):
@@ -71,7 +77,7 @@ def model_parts(ssp) -> dict[str, list[str]]:
     index = ssp.model_import_models_index
     if arc is None or not 0 <= index < len(ssp.model_import_models):
         return {}
-    return arc.fighter_models().get(ssp.model_import_models[index].name, {})
+    return arc.fighter_models().get(ssp.model_import_models[index].internal_name, {})
 
 
 def model_part(ssp) -> str:
@@ -113,6 +119,8 @@ def _animation_names(browser, level):
     """The choices of one dropdown: 0 for fighters, 1 for parts, 2 for costumes."""
     arc = _open()
     names = arc.fighter_animations() if arc is not None else {}
+    if level == 0:
+        return by_name(names)
     for name in (animation_choice(browser.animation_import_folder_path) or ('', '', ''))[:level]:
         names = names.get(name, {})
     return names
@@ -153,7 +161,7 @@ def _animation_property(level, name, description):
             print(f'Smash_ultimate_blender: {error}')
 
     return EnumProperty(name=name, description=description, get=get, set=set_,
-                        items=lambda self, _context: _enum(_animation_names(self, level)))
+                        items=lambda self, _context: _enum(_animation_names(self, level), fighters=level == 0))
 
 
 class ArcAnimationPicker:

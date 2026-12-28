@@ -12,7 +12,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 
 ## Unreleased
 
-- Use the game's `data.arc` as the game dump: set Vanilla Game Files to data.arc in the add-on preferences instead of extracting everything with ArcExplorer. Model I/O and Animation I/O list it as a Data.arc folder, where you pick a fighter and which part of it to import.
+- Use the game's `data.arc` as the game dump: set Vanilla Game Files to data.arc in the add-on preferences instead of extracting everything with ArcExplorer. Model I/O and Animation I/O list it as a Data.arc folder, where you pick a fighter by name (hover for the internal one) and which part of it to import.
 
 ## 0.9.3 - 2026-12-23
 

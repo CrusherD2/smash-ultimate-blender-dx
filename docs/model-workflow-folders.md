@@ -17,7 +17,7 @@ Animation folder lists belong to each model's armature and are saved in the `.bl
 The game's `data.arc` can stand in for a folder extracted with ArcExplorer. In Blender Preferences, expand Smash Ultimate Blender Deluxe, set **Vanilla Game Files** to **data.arc**, and choose the file. The same setting is in the **Animation Objects** section of the Ultimate sidebar.
 
 - **Animation Objects** finds held items and grab/throw victims in it, the same as in a game dump.
-- **Model I/O** has a **Data.arc** folder in its **Folder** menu that lists the fighters by name. **Part** chooses between the body and the fighter's other models, such as weapons and projectiles, and the costume is picked when you import. The model's animations and `.prc` files come with it.
+- **Model I/O** has a **Data.arc** folder in its **Folder** menu that lists the fighters by name; hover over one for the internal name its files use, such as `koopa` for Bowser. The list can be searched by either name. **Part** chooses between the body and the fighter's other models, such as weapons and projectiles, and the costume is picked when you import. The model's animations and `.prc` files come with it.
 - **Animation I/O** has the same **Data.arc** folder, with dropdowns for the fighter, part, and costume. It starts with the fighter of the active model.
 
 Only the folders you use are extracted, to Blender's cache folder, and they are kept for next time. They are your vanilla copies, so exporters don't suggest them as a destination and Bulk Animation Files won't edit them in place. **Delete Extracted Files** in the preferences frees the space; the files are extracted again when they are needed, but a `.blend` that uses their paths won't find them until then.
