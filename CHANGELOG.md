@@ -35,6 +35,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Auto Swing leaves a group alone unless it finds something clearly better, so good swing data is not replaced. Legs that show through gaps and cloth that is pulled apart count as faults too.
 - The Auto Swing panel says what happened to each group, and its buttons load the animations that still clip at the right moment. Esc stops a run.
 - Live Swing handles skirt chains (`Is Skirt`) like the game.
+- Use the game's `data.arc` as the game dump: set Vanilla Game Files to data.arc in the add-on preferences instead of extracting everything with ArcExplorer. Model I/O and Animation I/O list it as a Data.arc folder, where you pick a fighter by name (hover for the internal one) and which part of it to import.
 
 ## 0.9.3 - 2026-12-23
 
