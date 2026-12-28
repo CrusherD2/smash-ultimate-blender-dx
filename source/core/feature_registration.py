@@ -58,6 +58,7 @@ from ..model.tools import bulk_blend_from_shape
 from ..ui import performance_probe
 from ..ui import smash_toolbar
 from ..anim import anim_preview_objects
+from .. import link
 
 # Track attempts as well as successful modules so a half-registered feature
 # is cleaned up without trying to unregister features we have not reached.
@@ -134,8 +135,10 @@ def register():
     _register_module(create_ik_armsandlegs)
     _register_module(ik_fk_switch)
     _register_module(ik_pole_alignment)
+    _register_module(link)
     
 def unregister():
+    _unregister_module(link)
     _unregister_module(anim_preview_objects)
     _unregister_module(smash_toolbar)
     _unregister_module(performance_probe)

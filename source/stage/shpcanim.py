@@ -285,6 +285,8 @@ def import_shpcanim(context, filepath: str):
     shan = shpc_format.read_shpcanim(filepath)
     if not shan.tpcbs:
         raise ValueError("This shpcanim has no TPCB lighting grids")
+    from ..link.anim_state import remember_item
+    remember_item(context, 'SHPC')
 
     stem = Path(filepath).stem
     collection = bpy.data.collections.new(f"{COLLECTION_NAME} ({stem})")

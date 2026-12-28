@@ -308,8 +308,11 @@ class _MaterialImageConversionJob:
                 pass
 
 
-def start_material_image_conversions(ssbh_matl: ssbh_data_py.matl_data.MatlData, model_dir: str):
-    """Scan ``model_dir`` and launch background .nutexb conversions immediately."""
+def start_material_image_conversions(ssbh_matl: ssbh_data_py.matl_data.MatlData, model_dir: str, fallback_dir: str = ''):
+    """Scan ``model_dir`` and launch background .nutexb conversions immediately.
+
+    Textures it lacks are read from ``fallback_dir``, for mods that only replace some files.
+    """
     texture_names_by_lowercase: dict[str, list[str]] = {}
     for mat in ssbh_matl.entries:
         for texture in mat.textures:
@@ -320,6 +323,8 @@ def start_material_image_conversions(ssbh_matl: ssbh_data_py.matl_data.MatlData,
     texture_names_in_matl = [aliases[0] for aliases in texture_names_by_lowercase.values()]
     model_dir_path = Path(model_dir)
     nutexb_paths, png_paths = _index_model_dir(model_dir_path)
+    if fallback_dir and Path(fallback_dir) != model_dir_path:
+        nutexb_paths = {**_index_model_dir(Path(fallback_dir))[0], **nutexb_paths}
 
     conversions: list[tuple[str, Path, Path]] = []
     temp_png_paths: dict[str, Path] = {}

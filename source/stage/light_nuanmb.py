@@ -524,6 +524,8 @@ def _import_node_tracks(obj, node, start_frame, stem):
 
 def import_stage_light(context, filepath: str, start_frame: int = 1):
     anim = ssbh_data_py.anim_data.read_anim(filepath)
+    from ..link.anim_state import remember_item
+    remember_item(context, 'LIGHT')
     transform_group = None
     for group in anim.groups:
         if group.group_type.name == "Transform":
