@@ -27,6 +27,7 @@ from ..rig.ik import fk_to_ik
 from ..rig.ik import bulk_ik
 from ..anim.layers import anim_layers_compat
 from ..anim.layers import data_layers
+from . import game_files
 from . import startup_gate
 from ..anim.layers import anim_layers_prompt
 from ..rig import anim_rig_extras
@@ -83,6 +84,7 @@ def _unregister_module(module):
 # Explicit registration function for the package
 def register():
     _register_module(clipboard_image)
+    _register_module(game_files)
     # Register reset_animation first to ensure it's available for the panel
     _register_module(reset_animation)
     
@@ -140,6 +142,7 @@ def unregister():
     _unregister_module(smash_toolbar)
     _unregister_module(performance_probe)
     _unregister_module(clipboard_image)
+    _unregister_module(game_files)
     _unregister_module(custom_components)
     _unregister_module(custom_ik)
     _unregister_module(face_picker)

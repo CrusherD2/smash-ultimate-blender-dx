@@ -156,7 +156,7 @@ Compact floating window (stays on top on Windows unless you toggle **Front** off
 
 ### Misc.
 
-- **Animation Objects:** Point **Game Dump Folder** in add-on preferences at your Smash Ultimate dump to automatically load, scale, attach, and hide/unhide held items and grab/throw victims as you switch animations (with Swing/Shoot/Victim selectors, a searchable Victim Anim picker, and manual throw pairing).
+- **Animation Objects:** Point **Vanilla Game Files** in add-on preferences at your Smash Ultimate dump, or [straight at the game's `data.arc`](docs/model-workflow-folders.md#using-dataarc-instead-of-a-game-dump), to automatically load, scale, attach, and hide/unhide held items and grab/throw victims as you switch animations (with Swing/Shoot/Victim selectors, a searchable Victim Anim picker, and manual throw pairing).
 - **Eye Look (`CustomVector31`):** Set up `EyeL`/`EyeR` tracks, add `BL_EyeLook` (`BL_EyeLookL`/`BL_EyeLookR`), match from material, preview live, and bake for export.
 - **Convert All to Principled BSDF** / **Revert to Smash Material**, plus a quick Smash Viewport toggle.
 

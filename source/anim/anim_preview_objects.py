@@ -23,6 +23,7 @@ from bpy.types import Operator
 from mathutils import Matrix
 
 from . import throw_preview
+from ..core import game_files
 from ..core.blender_compat import assign_action
 
 
@@ -178,6 +179,8 @@ _forced_victim_actions: dict[str, str] = {}
 _item_scale_cache: dict[str, dict] = {}
 _victim_anim_enum_items: list[tuple[str, str, str]] = []
 _last_status_note: str = ""
+# Why the data.arc can't be read, until the next refresh.
+_last_arc_error: str = ""
 _last_disabled_clean = False
 _msgbus_owner = object()
 
@@ -187,11 +190,24 @@ def is_preview_object(obj) -> bool:
 
 
 def get_status_note() -> str:
-    return _last_status_note
+    return _last_arc_error or _last_status_note
+
+
+def _fetch(folder: Path, *, recursive: bool = False) -> None:
+    """Extract a folder if the game files come from a data.arc."""
+    global _last_arc_error
+    try:
+        game_files.fetch(folder, recursive=recursive)
+    except game_files.ArcError as error:
+        if _last_arc_error != str(error):
+            print(f"Smash_ultimate_blender: {error}")
+        _last_arc_error = str(error)
 
 
 def clear_cache() -> None:
-    global _last_status_note, _last_disabled_clean
+    global _last_status_note, _last_disabled_clean, _last_arc_error
+    _last_arc_error = ""
+    game_files.retry()
     _last_synced_state.clear()
     _item_scale_cache.clear()
     _last_status_note = ""
@@ -346,9 +362,16 @@ def victim_motion_for_action(action_name: str) -> tuple[str, bool] | None:
 
 
 def resolve_dump_roots(raw_path: str) -> list[Path]:
-    """Return candidate Smash Ultimate dump roots (including ``romfs``/``data`` if present)."""
+    """Return candidate Smash Ultimate dump roots (including ``romfs``/``data`` if present).
+
+    For a ``data.arc`` it's the folder its files are extracted to, so ``_fetch`` a folder of it
+    before looking inside.
+    """
     if not raw_path:
         return []
+    arc_root = game_files.arc_root(raw_path)
+    if arc_root is not None:
+        return [arc_root]
     expanded = os.path.expanduser(bpy.path.abspath(raw_path).strip())
     if not expanded:
         return []
@@ -399,6 +422,7 @@ def resolve_item_model_dir(dump_path: str, item_folder: str) -> Path | None:
     """Locate an item's model folder in the game dump (prefers ``model/body/c00``)."""
     for root in resolve_dump_roots(dump_path):
         model_root = root / "item" / item_folder / "model"
+        _fetch(model_root, recursive=True)
         if not model_root.is_dir():
             continue
         # Prefer standard body/c00, then normal/c00, then any model part subfolder.
@@ -451,6 +475,7 @@ def resolve_fighter_body(dump_path: str, fighter: str) -> tuple[Path, Path | Non
     model_dir = None
     for root in roots:
         body_dir = root / "fighter" / fighter_clean / "model" / "body"
+        _fetch(body_dir / "c00")
         model_dir = _pick_costume_dir(body_dir, "c00", require_model=True)
         if model_dir is not None:
             break
@@ -460,6 +485,7 @@ def resolve_fighter_body(dump_path: str, fighter: str) -> tuple[Path, Path | Non
     motion_dir = None
     for root in roots:
         body_dir = root / "fighter" / fighter_clean / "motion" / "body"
+        _fetch(body_dir / "c00")
         motion_dir = _pick_costume_dir(body_dir, "c00", require_model=False)
         if motion_dir is not None:
             break
@@ -576,6 +602,8 @@ def resolve_item_scale(dump_path: str, item_folder: str) -> float:
     scales = _item_scale_cache.get(cache_key)
     if scales is None:
         scales = {}
+        for root in roots:
+            _fetch(root / "item" / "common" / "param")
         prc_path = next(
             (r / "item" / "common" / "param" / "param.prc" for r in roots if (r / "item" / "common" / "param" / "param.prc").is_file()),
             None,
@@ -1200,14 +1228,9 @@ def _notify_smash_viewport() -> None:
 
 def _get_game_dump_folder(context: bpy.types.Context | None) -> str:
     try:
-        from ..core.addon_preferences import get_addon_preferences
-
-        prefs = get_addon_preferences(context)
-        if prefs is not None:
-            return getattr(prefs, "game_dump_folder", "") or ""
+        return game_files.game_dump_path(context)
     except Exception:
-        pass
-    return ""
+        return ""
 
 
 def _effective_action_name(fighter: bpy.types.Object) -> str:
@@ -1453,7 +1476,7 @@ def sync_scene(context: bpy.types.Context | None = None, *, force: bool = False)
         return False
 
     if not resolve_dump_roots(dump_path):
-        _last_status_note = "Set a valid Game Dump folder to auto-load animation objects."
+        _last_status_note = "Set a valid Game Dump folder or data.arc to auto-load animation objects."
         if force:
             _syncing = True
             try:
@@ -1764,7 +1787,7 @@ def load_victim_on_current_animation(context: bpy.types.Context | None = None) -
 
     dump_path = _get_game_dump_folder(ctx)
     if not resolve_dump_roots(dump_path):
-        note = "Set a valid Game Dump folder to load a victim."
+        note = "Set a valid Game Dump folder or data.arc to load a victim."
         _last_status_note = note
         return False, note
 

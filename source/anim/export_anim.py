@@ -17,6 +17,7 @@ from bpy.props import IntProperty, StringProperty, BoolProperty, CollectionPrope
 from pathlib import Path
 
 from ...dependencies import ssbh_data_py
+from ..core.game_files import is_extracted
 from ..core.progress import BatchOperator, SHOW_PROGRESS, finish_steps
 from .import_anim import get_hierarchy_order
 from .fcurve_compat import get_all_action_fcurves, get_fcurves, get_fcurves_for_assigned_slot
@@ -342,7 +343,10 @@ class SUB_OP_toggle_action_export_selection(Operator):
         return {'FINISHED'}
 
 def effective_anim_export_folder(ssp) -> str:
-    """Return the active export folder, defaulting to the active import folder."""
+    """Return the active export folder, defaulting to the active import folder.
+
+    Never one extracted from data.arc: those are in a cache that gets deleted.
+    """
     if ssp is None:
         return ""
     for candidate in (
@@ -351,7 +355,7 @@ def effective_anim_export_folder(ssp) -> str:
         getattr(ssp, 'last_anim_import_dir', ''),
         getattr(ssp, 'last_anim_export_dir', ''),
     ):
-        if candidate:
+        if candidate and not is_extracted(candidate):
             return candidate
     return ""
 
@@ -364,7 +368,7 @@ def available_anim_export_folders(ssp) -> list[str]:
     seen = set()
 
     def _add(folder):
-        if not folder:
+        if not folder or is_extracted(folder):
             return
         key = os.path.normcase(os.path.normpath(str(folder)))
         if key not in seen:

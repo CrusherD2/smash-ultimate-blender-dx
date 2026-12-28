@@ -1,5 +1,6 @@
 import os
 import os.path
+from ..core import game_files
 from ..core.import_paths import walk_import_folders
 import re
 import bpy
@@ -294,6 +295,41 @@ def _populate_individual_model(ssp, directory: str) -> int:
     return count
 
 
+def populate_arc_model(ssp, directory: str) -> int:
+    """List a model of the data.arc in use. Its costumes are extracted when they're imported."""
+    try:
+        costumes = game_files.model_costumes(directory)
+    except game_files.ArcError as error:
+        print(f'Smash_ultimate_blender: {error}')
+        return 0
+    if not costumes:
+        return 0
+    ssp.model_import_models.clear()
+    item = ssp.model_import_models.add()
+    parts = Path(directory).parts
+    item.name = parts[-3] if len(parts) > 3 and parts[-2:] == ('model', 'body') else parts[-1]
+    item.path = costumes[0][1]
+    for name, folder, _files in costumes:
+        alt = item.alts.add()
+        alt.name = name
+        alt.path = folder
+    model_files = [name for name in costumes[0][2] if _is_model_file(name)]
+    for name in model_files:
+        item.files.add().name = name
+    _assign_model_file_names(ssp, model_files)
+    _select_first_model(ssp)
+    return 1
+
+
+def fetch_model_or_report(operator, folder: str) -> bool:
+    try:
+        game_files.fetch_model(folder)
+    except game_files.ArcError as error:
+        operator.report({'ERROR'}, str(error))
+        return False
+    return True
+
+
 def refresh_model_import_list(ssp, directory: str) -> int:
     previous_path = ""
     if 0 <= ssp.model_import_models_index < len(ssp.model_import_models):
@@ -301,7 +337,7 @@ def refresh_model_import_list(ssp, directory: str) -> int:
 
     if _folder_has_model_files(directory):
         count = populate_individual_model(ssp, directory)
-    else:
+    elif not (count := populate_arc_model(ssp, directory)):
         count = populate_mods_directory_models(ssp, directory)
         if count == 0:
             count = populate_individual_model(ssp, directory)
@@ -393,6 +429,8 @@ class SUB_PT_import_model(Panel):
             btn_row = load_col.row(align=True)
             btn_row.operator(SUB_OP_select_model_import_folder.bl_idname, icon='FILE_FOLDER', text='Folder')
             btn_row.operator(SUB_OP_select_individual_model.bl_idname, icon='IMPORT', text='Single Model')
+            if game_files.active_arc(context):
+                load_col.operator('sub.arc_model_search', icon='VIEWZOOM', text='From data.arc')
 
         if ssp.model_import_folder_path == '':
             if saved_folders:
@@ -651,6 +689,8 @@ class SUB_OP_import_selected_model(bpy.types.Operator):
             return context.window_manager.invoke_props_dialog(self)
         nuhlpb = getattr(ssp, 'model_import_nuhlpb_file_name', '')
         folder = selected_model.path
+        if not fetch_model_or_report(self, folder):
+            return {'CANCELLED'}
         missing = (not nuhlpb) or (not os.path.exists(os.path.join(folder, nuhlpb)))
         if missing:
             self.confirm_message = "NUHLPB file is missing. Continue import without helper bone data?"
@@ -670,6 +710,8 @@ class SUB_OP_import_selected_model(bpy.types.Operator):
                 if alt.name == self.color:
                     folder = alt.path
                     break
+        if not fetch_model_or_report(self, folder):
+            return {'CANCELLED'}
         ssp.model_import_folder_path = folder
         fallback = getattr(selected_model, "fallback_path", "") or ""
         ssp["sub_model_import_fallback"] = fallback

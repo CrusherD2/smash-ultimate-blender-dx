@@ -10,6 +10,10 @@ The updater shows every section newer than the user's installed version, and
 the "What's New" popup shows them once after the update installs. Sections
 that aren't headed by a version number (like "Unreleased") are never shown.
 
+## Unreleased
+
+- Use the game's `data.arc` as the game dump: set Vanilla Game Files to data.arc in the add-on preferences instead of extracting everything with ArcExplorer. Model I/O and Animation I/O can also search it by name.
+
 ## 0.9.3 - 2026-12-23
 
 - Animation export runs about 4.5x faster, or 2.5x with a live IK rig.
