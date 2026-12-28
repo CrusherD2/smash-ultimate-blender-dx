@@ -393,8 +393,11 @@ class SUB_PT_toolbar_animations(_ToolbarPanel, Panel):
         folders.add(ssp.animation_import_folder_path)
         if len(folders - {""}) > 1:
             from ..anim.import_anim import SUB_MT_animation_folders
+            from ..core.arc_picker import LABEL, animation_choice
             # Same folder switcher as the Animation Importer; it refreshes this list.
             folder = Path(ssp.animation_import_folder_path).name or ssp.animation_import_folder_path
+            if animation_choice(ssp.animation_import_folder_path):
+                folder = LABEL
             layout.menu(SUB_MT_animation_folders.bl_idname, text=f"Folder: {folder}", icon="FILE_FOLDER")
         layout.template_list(SUB_UL_toolbar_animations_expanded.__name__, "smash_toolbar_expanded", ssp,
                              "animation_import_files", wm, "sub_toolbar_popup_index", rows=12)

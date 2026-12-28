@@ -11,6 +11,7 @@ exec(compile(fixture.read_text(encoding="utf-8").split("context = bpy.context")[
 
 from arc_fixture import build_arc
 
+arc_picker = importlib.import_module(MODULE + ".source.core.arc_picker")
 game_files = importlib.import_module(MODULE + ".source.core.game_files")
 import_model = importlib.import_module(MODULE + ".source.model.import_model")
 raw_anim = importlib.import_module(MODULE + ".source.anim.raw_anim")
@@ -33,13 +34,18 @@ source = work_dir / "source"
 for slot in ("c00", "c01"):
     _write_synthetic_model(source / "fighter/mario/model/body" / slot,
                            [("Trans", IDENTITY, None), ("Throw", IDENTITY, 0), ("HaveR", IDENTITY, 0)], "MarioShape")
+_write_synthetic_model(source / "fighter/mario/model/cappy/c00", [("Trans", IDENTITY, None)], "CappyShape")
+_write_synthetic_model(source / "fighter/luigi/model/body/c00", [("Trans", IDENTITY, None)], "LuigiShape")
 _write_synthetic_model(source / "item/homerunbat/model/body/c00",
                        [("Root", IDENTITY, None), ("Have", IDENTITY, 0)], "BatShape")
-for folder in ("fighter/mario/motion/body/c00", "fighter/mario/motion/body/c01"):
+for folder in ("fighter/mario/motion/body/c00", "fighter/mario/motion/body/c01", "fighter/mario/motion/mantle/c00",
+               "fighter/luigi/motion/body/c00"):
     (source / folder).mkdir(parents=True)
     clip = ssbh_data_py.anim_data.AnimData()
     clip.final_frame_index = 0.0
     clip.save(str(source / folder / "a00wait1.nuanmb"))
+    if folder == "fighter/mario/motion/body/c00":
+        clip.save(str(source / folder / "a00defaulteyelid.nuanmb"))
 files = {path.relative_to(source).as_posix(): path.read_bytes() for path in sorted(source.rglob("*")) if path.is_file()}
 data, names = build_arc(files)
 arc_path = work_dir / "game" / "data.arc"
@@ -59,13 +65,10 @@ addon_prefs.get_addon_preferences = lambda context=None: fake_prefs
 
 # The arc is only used once it's chosen as the source.
 assert game_files.active_arc(context) == ""
-assert not game_files.SUB_OP_arc_model_search.poll(context)
+assert arc_picker.arc_folder(context) == "" and not arc_picker.SUB_OP_arc_animations.poll(context)
 fake_prefs.game_files_source = "ARC"
 assert game_files.active_arc(context) == str(arc_path)
-assert game_files.SUB_OP_arc_model_search.poll(context)
-# Blender ignores an inherited `bl_property`, which leaves the search popup empty.
-for operator in (game_files.SUB_OP_arc_model_search, game_files.SUB_OP_arc_animation_search):
-    assert operator.__dict__["bl_property"] == "path"
+assert arc_picker.SUB_OP_arc_animations.poll(context)
 
 # Looking at the setting doesn't open the arc or write anything.
 root = game_files.arc_root(arc_path)
@@ -75,18 +78,68 @@ assert game_files.arc_status(str(arc_path))[1] == "CHECKMARK"
 assert game_files.arc_status(str(arc_path.parent / "Hashes.txt"))[1] == "ERROR"
 assert game_files._opened is None and not cache.exists()
 
-# Fighters are listed before everything else.
-game_files.open_arc(arc_path)
-assert [item[0] for item in game_files._model_items(None, context)] == ["fighter/mario/model/body", "item/homerunbat/model/body"]
 
-# Model I/O: a model is listed with its costumes, and only the imported one is extracted.
-assert bpy.ops.sub.arc_model_search(path="fighter/mario/model/body") == {"FINISHED"}
-assert [item.name for item in ssp.model_import_models] == ["mario"]
-assert [alt.name for alt in ssp.model_import_models[0].alts] == ["c00", "c01"]
-assert not (root / "fighter/mario/model/body/c01").exists()
+
+class Layout:
+    """Records what a panel or menu draws."""
+
+    def __init__(self):
+        self.drawn = []
+
+    def __getattr__(self, kind):
+        def draw(*args, **settings):
+            if kind in {"row", "column", "box"}:
+                return self
+            self.drawn.append((kind, args, settings))
+            return SimpleNamespace()
+        return draw
+
+    def texts(self, kind):
+        return [settings.get("text") for drawn, _args, settings in self.drawn if drawn == kind]
+
+    def props(self):
+        return [args[1] for drawn, args, _settings in self.drawn if drawn == "prop"]
+
+
+def draw(cls):
+    layout = Layout()
+    cls.draw(SimpleNamespace(layout=layout), context)
+    return layout
+
+
+# Model I/O: Data.arc is one of the folders, and lists the fighters by name.
+assert "Folder: Select a folder..." in draw(import_model.SUB_PT_import_model).texts("menu")
+assert draw(import_model.SUB_MT_model_import_folders).texts("operator") == ["Data.arc"]
+assert bpy.ops.sub.switch_model_import_folder(folder=arc_picker.arc_folder(context)) == {"FINISHED"}
+assert [item.name for item in ssp.model_import_models] == ["luigi", "mario"]
+panel = draw(import_model.SUB_PT_import_model)
+assert "Folder: Data.arc" in panel.texts("menu") and "arc_model_part" in panel.props()
+assert draw(import_model.SUB_MT_model_import_folders).texts("operator") == ["Data.arc"]
+
+# The part belongs to the selected fighter, and is its body when it has nothing else chosen.
+part_items = lambda: [item[0] for item in arc_picker._enum(arc_picker.model_parts(ssp))]
+assert ssp.arc_model_part == "body" and part_items() == ["body"]
+assert not ssp.auto_import_default_eyelid
+ssp.model_import_models_index = 1
+assert ssp.arc_model_part == "body" and part_items() == ["body", "cappy"]
+assert ssp.auto_import_default_eyelid
+alts = lambda: [(alt.name, Path(alt.path)) for alt in ssp.model_import_models[1].alts]
+assert alts() == [(slot, root / "fighter/mario/model/body" / slot) for slot in ("c00", "c01")]
+ssp.arc_model_part = "cappy"
+assert ssp.arc_model_part == "cappy" and alts() == [("c00", root / "fighter/mario/model/cappy/c00")]
+assert not ssp.auto_import_default_eyelid
+ssp.model_import_models_index = 0
+assert ssp.arc_model_part == "body"
+ssp.model_import_models_index = 1
+ssp.arc_model_part = "body"
 assert bpy.ops.sub.refresh_model_import_list() == {"FINISHED"}
-assert len(ssp.model_import_models[0].alts) == 2
+assert ssp.model_import_models_index == 1 and len(alts()) == 2
+
+# Only the imported costume is extracted, and the list of fighters stays.
+assert not (root / "fighter").exists()
+ssp.auto_import_default_eyelid = False
 assert bpy.ops.sub.import_selected_model(color="c01") == {"FINISHED"}
+assert Path(ssp.model_import_folder_path) == root and len(ssp.model_import_models) == 2
 mario = next(obj for obj in scene.objects if obj.type == "ARMATURE")
 c01 = root / "fighter/mario/model/body/c01"
 assert Path(mario["sub_smash_model_folder"]) == c01
@@ -111,12 +164,36 @@ bulk.current_folder = lambda _context, _state: str(motion)
 assert "data.arc" in bulk.find_problem(context, SimpleNamespace(save_to="SAME"), job)[0]
 bulk.current_folder = original_folder
 
-# Animation I/O: a folder found by name.
+# Animation I/O: the imported model's animations are shown as Data.arc, with dropdowns.
 context.view_layer.objects.active = mario
 mario.select_set(True)
-assert bpy.ops.sub.arc_animation_search(path="fighter/mario/motion/body/c00") == {"FINISHED"}
-assert Path(ssp.animation_import_folder_path) == root / "fighter/mario/motion/body/c00"
-assert len(ssp.animation_import_files) == 1
+choice = lambda browser: (browser.arc_animation_fighter, browser.arc_animation_part, browser.arc_animation_costume)
+assert choice(ssp) == ("mario", "body", "c01")
+ssp.related_animations_expanded = True
+panel = draw(anim.SUB_PT_import_anim)
+assert "Folder: Data.arc" in panel.texts("menu")
+assert {"arc_animation_fighter", "arc_animation_part", "arc_animation_costume"} <= set(panel.props())
+anim.remember_animation_folder(ssp, work_dir)
+assert draw(anim.SUB_MT_animation_folders).texts("operator") == ["Data.arc", str(work_dir)]
+
+ssp.arc_animation_part = "mantle"
+assert choice(ssp) == ("mario", "mantle", "c00")
+assert Path(ssp.animation_import_folder_path) == root / "fighter/mario/motion/mantle/c00"
+assert Path(mario["sub_anim_import_folder"]) == root / "fighter/mario/motion/mantle/c00"
+ssp.arc_animation_fighter = "luigi"
+assert choice(ssp) == ("luigi", "body", "c00") and len(ssp.animation_import_files) == 1
+assert draw(anim.SUB_MT_animation_folders).texts("operator") == ["Data.arc", str(work_dir)]
+
+# Choosing the folder again starts from the active model. The layer browser has a choice of its own.
+assert bpy.ops.sub.arc_animations() == {"FINISHED"}
+assert choice(ssp) == ("mario", "body", "c01")
+assert bpy.ops.sub.arc_animations(overlay=True) == {"FINISHED"}
+ssp.data_overlay_browser.arc_animation_fighter = "luigi"
+assert choice(ssp.data_overlay_browser) == ("luigi", "body", "c00")
+assert choice(ssp) == ("mario", "body", "c01")
+
+# The default eyelid comes from c00 when the costume has none.
+assert import_model.find_default_eyelid(c01) == root / "fighter/mario/motion/body/c00/a00defaulteyelid.nuanmb"
 
 # Animation Objects: a held item is found, extracted, and imported.
 fighter = _make_fighter_armature("Fighter")

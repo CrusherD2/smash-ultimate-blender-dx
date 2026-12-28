@@ -200,8 +200,8 @@ class GameArc:
         self._index(names)
         if len(self.folders) < 2:
             raise ArcError(f"none of the files in {self.path} are in the list of file names")
-        self._model_groups = None
-        self._animation_folders = None
+        self._models = None
+        self._animations = None
 
     def _read_table(self, offset):
         with open(self.path, 'rb') as file:
@@ -278,29 +278,32 @@ class GameArc:
         except (OSError, ArcError) as error:
             raise ArcError(f'Could not read {path} from data.arc: {error}') from error
 
-    def model_groups(self) -> dict[str, list[str]]:
-        """Every model by its folder, with the costumes it has: ``fighter/mario/model/body`` to
-        ``['c00', ...]``. A model without costumes has an empty list."""
-        if self._model_groups is None:
-            groups = {}
-            for path, folder in self.folders.items():
-                if not all(any(name.endswith(suffix) for name in folder.files) for suffix in MODEL_SUFFIXES):
-                    continue
-                parent, _, name = path.rpartition('/')
-                if _COSTUME.fullmatch(name):
-                    groups.setdefault(parent, []).append(name)
-                else:
-                    groups.setdefault(path, [])
-            self._model_groups = {path: sorted(groups[path]) for path in sorted(groups)}
-        return self._model_groups
+    def _fighters(self, kind, wanted) -> dict[str, dict[str, list[str]]]:
+        fighters = {}
+        for path, folder in self.folders.items():
+            parts = path.split('/')
+            if (len(parts) == 5 and parts[0] == 'fighter' and parts[2] == kind
+                    and _COSTUME.fullmatch(parts[4]) and wanted(folder.files)):
+                fighters.setdefault(parts[1], {}).setdefault(parts[3], []).append(parts[4])
+        # The body comes before the weapons and other parts.
+        return {fighter: {part: sorted(fighters[fighter][part])
+                          for part in sorted(fighters[fighter], key=lambda part: (part != 'body', part))}
+                for fighter in sorted(fighters)}
 
-    def animation_folders(self) -> dict[str, int]:
-        """Every folder that has animations, with how many."""
-        if self._animation_folders is None:
-            counts = {path: sum(name.endswith('.nuanmb') for name in folder.files)
-                      for path, folder in self.folders.items()}
-            self._animation_folders = {path: counts[path] for path in sorted(counts) if counts[path]}
-        return self._animation_folders
+    def fighter_models(self) -> dict[str, dict[str, list[str]]]:
+        """The costumes of every part of every fighter that has a complete model:
+        ``{'mario': {'body': ['c00', ...], 'cappy': [...]}}``."""
+        if self._models is None:
+            self._models = self._fighters('model', lambda files: all(
+                any(name.endswith(suffix) for name in files) for suffix in MODEL_SUFFIXES))
+        return self._models
+
+    def fighter_animations(self) -> dict[str, dict[str, list[str]]]:
+        """The same for the parts that have animations."""
+        if self._animations is None:
+            self._animations = self._fighters('motion', lambda files: any(
+                name.endswith('.nuanmb') for name in files))
+        return self._animations
 
 
 def has_files(folder: Path) -> bool:

@@ -12,6 +12,7 @@ from ..anim import anim_data, import_anim, export_anim
 from ..swing import sub_swing_data
 from ..model.material import sub_matl_data
 from ..model import helper_bone_data
+from .arc_picker import ArcAnimationPicker, ArcModelPicker
 
 
 def _update_idle_pose_folder(self, context):
@@ -22,7 +23,8 @@ def _update_idle_pose_folder(self, context):
 def _update_model_import_selection(self, context):
     """Re-derive the eyelid default for the newly selected model."""
     try:
-        from ..model.import_model import sync_auto_import_default_eyelid
+        from ..model.import_model import sync_arc_model, sync_auto_import_default_eyelid
+        sync_arc_model(self)
         sync_auto_import_default_eyelid(self)
     except Exception:
         pass
@@ -216,7 +218,7 @@ class AnimationImportFile(PropertyGroup):
     )
 
 
-class DataOverlayBrowser(PropertyGroup):
+class DataOverlayBrowser(ArcAnimationPicker, PropertyGroup):
     animation_import_folders: CollectionProperty(type=AnimationImportFolder)
     animation_import_folder_path: StringProperty(subtype='DIR_PATH')
     animation_import_files: CollectionProperty(type=AnimationImportFile)
@@ -332,7 +334,7 @@ class UserPoseItem(PropertyGroup):
     )
 
 
-class SubSceneProperties(PropertyGroup):
+class SubSceneProperties(ArcModelPicker, ArcAnimationPicker, PropertyGroup):
     auto_import_default_eyelid: BoolProperty(
         name="Auto-import Default Eyelid",
         description="Import a00defaulteyelid.nuanmb from the model's motion folder when available",

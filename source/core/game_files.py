@@ -14,7 +14,6 @@ from pathlib import Path
 from zlib import crc32
 
 import bpy
-from bpy.props import BoolProperty, EnumProperty
 from bpy.types import Operator
 
 from . import data_arc
@@ -116,7 +115,7 @@ def arc_status(path) -> tuple[str, str]:
     return 'Files are extracted from data.arc as they are needed.', 'CHECKMARK'
 
 
-def _locate(folder) -> tuple[str, str, Path] | None:
+def locate(folder) -> tuple[str, str, Path] | None:
     """The arc ``folder`` is extracted from: (arc path, path in the arc, its root)."""
     folder = _absolute(folder)
     if not folder:
@@ -147,7 +146,7 @@ def fetch(folder, *, recursive: bool = False) -> None:
 
     Raises ``ArcError``. A folder that the arc doesn't have is left missing.
     """
-    found = _locate(folder)
+    found = locate(folder)
     if found is None:
         return
     path, inside, root = found
@@ -165,6 +164,21 @@ def fetch(folder, *, recursive: bool = False) -> None:
             pending.extend(f'{inside}/{name}' for name in arc.folders[inside].folders)
 
 
+def has_file(path) -> bool:
+    """Whether a file is on the disk, or in the arc without being extracted yet."""
+    path = Path(path)
+    if path.is_file():
+        return True
+    found = locate(path)
+    if found is None:
+        return False
+    try:
+        folder = open_arc(found[0]).folders.get(found[1].rpartition('/')[0])
+    except ArcError:
+        return False
+    return folder is not None and path.name.lower() in folder.files
+
+
 def fetch_model(folder) -> None:
     """``fetch`` a model's folder, and the animations and .prc files that go with it."""
     fetch(folder)
@@ -174,130 +188,6 @@ def fetch_model(folder) -> None:
             parts[index] = 'motion'
             fetch(Path(*parts))
             return
-
-
-def model_costumes(folder) -> list[tuple[str, str, list[str]]] | None:
-    """The costumes of a model in the arc, extracted or not: ``[(name, folder, file names)]``.
-    None when ``folder`` isn't one of the arc's models. Raises ``ArcError``."""
-    found = _locate(folder)
-    if found is None or not found[1]:
-        return None
-    path, inside, root = found
-    arc = open_arc(path)
-    costumes = arc.model_groups().get(inside)
-    if costumes is None:
-        return None
-    paths = [f'{inside}/{name}' for name in costumes] or [inside]
-    return [(item.rpartition('/')[2], str(root / item), list(arc.folders[item].files)) for item in paths]
-
-
-# Blender doesn't keep the strings of an enum's items, so these have to stay alive.
-_enum_items: dict[str, tuple[object, list]] = {}
-
-
-def _listed(kind, describe):
-    path = active_arc()
-    try:
-        arc = open_arc(path) if path else None
-    except ArcError:
-        arc = None
-    if arc is None:
-        return []
-    known = _enum_items.get(kind)
-    if known is None or known[0] is not arc:
-        known = _enum_items[kind] = (arc, describe(arc))
-    return known[1]
-
-
-# Listed before the rest, which is mostly the parts of stages.
-_LISTED_FIRST = ('fighter/', 'item/', 'assist/', 'pokemon/', 'boss/', 'enemy/')
-
-
-def _listing_order(entry):
-    path = entry[0]
-    return next((index for index, top in enumerate(_LISTED_FIRST) if path.startswith(top)), len(_LISTED_FIRST)), path
-
-
-def _model_items(_self, _context):
-    return _listed('MODELS', lambda arc: [
-        (path, path, f'{len(costumes)} costumes' if costumes else 'One model')
-        for path, costumes in sorted(arc.model_groups().items(), key=_listing_order)])
-
-
-def _animation_items(_self, _context):
-    return _listed('ANIMATIONS', lambda arc: [
-        (path, path, f'{count} animations')
-        for path, count in sorted(arc.animation_folders().items(), key=_listing_order)])
-
-
-class _ArcSearch:
-    """Shared by the operators that pick something from the arc by name."""
-    bl_options = {'UNDO'}
-
-    @classmethod
-    def poll(cls, context):
-        if active_arc(context):
-            return True
-        cls.poll_message_set('Choose a data.arc in the add-on preferences first')
-        return False
-
-    def invoke(self, context, _event):
-        try:
-            open_arc(active_arc(context))
-        except ArcError as error:
-            self.report({'ERROR'}, str(error))
-            retry()
-            return {'CANCELLED'}
-        context.window_manager.invoke_search_popup(self)
-        return {'FINISHED'}
-
-
-class SUB_OP_arc_model_search(_ArcSearch, Operator):
-    bl_idname = 'sub.arc_model_search'
-    bl_label = 'Choose Model from data.arc'
-    bl_description = "Search the game's data.arc for a model to import, such as mario or beamsword"
-    # Blender only looks for this in the class itself, not in the shared one.
-    bl_property = 'path'
-
-    path: EnumProperty(name='Model', items=_model_items)
-
-    def execute(self, context):
-        from ..model.import_model import refresh_model_import_list
-        folder = arc_root(active_arc(context)) / self.path
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-        except OSError as error:
-            self.report({'ERROR'}, f'Could not use the cache folder: {error}')
-            return {'CANCELLED'}
-        ssp = context.scene.sub_scene_properties
-        ssp.model_import_folder_path = str(folder)
-        refresh_model_import_list(ssp, str(folder))
-        if context.area is not None:
-            context.area.tag_redraw()
-        return {'FINISHED'}
-
-
-class SUB_OP_arc_animation_search(_ArcSearch, Operator):
-    bl_idname = 'sub.arc_animation_search'
-    bl_label = 'Choose Animation Folder from data.arc'
-    bl_description = "Search the game's data.arc for a folder of animations to import from"
-    bl_property = 'path'
-
-    path: EnumProperty(name='Animation Folder', items=_animation_items)
-    overlay: BoolProperty(options={'HIDDEN'})
-
-    def execute(self, context):
-        from ..anim.import_anim import add_animation_folder
-        folder = arc_root(active_arc(context)) / self.path
-        try:
-            fetch(folder)
-        except ArcError as error:
-            self.report({'ERROR'}, str(error))
-            return {'CANCELLED'}
-        result = add_animation_folder(self, context, str(folder), self.overlay)
-        if context.area is not None:
-            context.area.tag_redraw()
-        return result
 
 
 class SUB_OP_arc_clear_extracted(Operator):
@@ -343,18 +233,14 @@ def draw_source(layout, prefs):
         layout.prop(prefs, 'game_dump_folder', text='')
 
 
-CLASSES = (SUB_OP_arc_model_search, SUB_OP_arc_animation_search, SUB_OP_arc_clear_extracted)
 
 
 def register():
-    for cls in CLASSES:
-        bpy.utils.register_class(cls)
+    bpy.utils.register_class(SUB_OP_arc_clear_extracted)
 
 
 def unregister():
     global _opened
-    for cls in reversed(CLASSES):
-        bpy.utils.unregister_class(cls)
+    bpy.utils.unregister_class(SUB_OP_arc_clear_extracted)
     _opened = None
     _roots.clear()
-    _enum_items.clear()

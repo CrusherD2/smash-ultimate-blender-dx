@@ -1,6 +1,6 @@
 import os
 import os.path
-from ..core import game_files
+from ..core import arc_picker, game_files
 from ..core.import_paths import walk_import_folders
 import re
 import bpy
@@ -295,30 +295,39 @@ def _populate_individual_model(ssp, directory: str) -> int:
     return count
 
 
-def populate_arc_model(ssp, directory: str) -> int:
-    """List a model of the data.arc in use. Its costumes are extracted when they're imported."""
+def populate_arc_fighters(ssp) -> int:
+    """List the fighters in the data.arc in use. Models are extracted when they're imported."""
+    index = ssp.model_import_models_index
+    selected = ssp.model_import_models[index].name if 0 <= index < len(ssp.model_import_models) else ''
+    ssp.model_import_models.clear()
     try:
-        costumes = game_files.model_costumes(directory)
+        fighters = list(game_files.open_arc(game_files.active_arc()).fighter_models())
     except game_files.ArcError as error:
         print(f'Smash_ultimate_blender: {error}')
         return 0
-    if not costumes:
-        return 0
-    ssp.model_import_models.clear()
-    item = ssp.model_import_models.add()
-    parts = Path(directory).parts
-    item.name = parts[-3] if len(parts) > 3 and parts[-2:] == ('model', 'body') else parts[-1]
-    item.path = costumes[0][1]
-    for name, folder, _files in costumes:
+    for name in fighters:
+        ssp.model_import_models.add().name = name
+    ssp.model_import_models_index = fighters.index(selected) if selected in fighters else 0
+    sync_arc_model(ssp)
+    sync_auto_import_default_eyelid(ssp)
+    return len(fighters)
+
+
+def sync_arc_model(ssp):
+    """Give the selected fighter of the data.arc the costumes and files of the chosen part."""
+    if not arc_picker.showing_fighters(ssp):
+        return
+    part = arc_picker.model_part(ssp)
+    if not part:
+        return
+    item = ssp.model_import_models[ssp.model_import_models_index]
+    folder = Path(ssp.model_import_folder_path) / 'fighter' / item.name / 'model' / part
+    item.alts.clear()
+    for costume in arc_picker.model_parts(ssp)[part]:
         alt = item.alts.add()
-        alt.name = name
-        alt.path = folder
-    model_files = [name for name in costumes[0][2] if _is_model_file(name)]
-    for name in model_files:
-        item.files.add().name = name
-    _assign_model_file_names(ssp, model_files)
-    _select_first_model(ssp)
-    return 1
+        alt.name = costume
+        alt.path = str(folder / costume)
+    item.path = item.alts[0].path
 
 
 def fetch_model_or_report(operator, folder: str) -> bool:
@@ -335,9 +344,11 @@ def refresh_model_import_list(ssp, directory: str) -> int:
     if 0 <= ssp.model_import_models_index < len(ssp.model_import_models):
         previous_path = ssp.model_import_models[ssp.model_import_models_index].path
 
+    if arc_picker.is_arc_folder(directory):
+        return populate_arc_fighters(ssp)
     if _folder_has_model_files(directory):
         count = populate_individual_model(ssp, directory)
-    elif not (count := populate_arc_model(ssp, directory)):
+    else:
         count = populate_mods_directory_models(ssp, directory)
         if count == 0:
             count = populate_individual_model(ssp, directory)
@@ -419,7 +430,7 @@ class SUB_PT_import_model(Panel):
             _schedule_last_model_folder_load(context.scene, ssp.last_model_folder)
 
         from ..core.addon_preferences import default_model_import_folders, label_for_model_import_folder
-        saved_folders = default_model_import_folders(context)
+        saved_folders = default_model_import_folders(context) or arc_picker.arc_folder(context)
 
         def _draw_load_buttons():
             load_col = layout.column(align=True)
@@ -429,8 +440,6 @@ class SUB_PT_import_model(Panel):
             btn_row = load_col.row(align=True)
             btn_row.operator(SUB_OP_select_model_import_folder.bl_idname, icon='FILE_FOLDER', text='Folder')
             btn_row.operator(SUB_OP_select_individual_model.bl_idname, icon='IMPORT', text='Single Model')
-            if game_files.active_arc(context):
-                load_col.operator('sub.arc_model_search', icon='VIEWZOOM', text='From data.arc')
 
         if ssp.model_import_folder_path == '':
             if saved_folders:
@@ -444,7 +453,8 @@ class SUB_PT_import_model(Panel):
 
         row = layout.row(align=True)
         if saved_folders:
-            folder_label = label_for_model_import_folder(ssp.model_import_folder_path, context)
+            folder_label = (arc_picker.LABEL if arc_picker.is_arc_folder(ssp.model_import_folder_path)
+                            else label_for_model_import_folder(ssp.model_import_folder_path, context))
             row.menu(SUB_MT_model_import_folders.bl_idname, text=f"Folder: {folder_label}")
         else:
             row.label(text='Selected Folder: "' + ssp.model_import_folder_path + '"')
@@ -454,6 +464,8 @@ class SUB_PT_import_model(Panel):
         row = layout.row()
         layout.prop(ssp, "auto_import_default_eyelid")
         row.template_list("SUB_UL_model_import_list", "", ssp, "model_import_models", ssp, "model_import_models_index")
+        if arc_picker.showing_fighters(ssp) and arc_picker.model_parts(ssp):
+            layout.prop(ssp, 'arc_model_part')
 
         row = layout.row()
         row.operator(SUB_OP_import_selected_model.bl_idname, text="Import Selected Model")
@@ -476,6 +488,9 @@ class SUB_MT_model_import_folders(Menu):
             else ""
         )
         saved = default_model_import_folders(context)
+        arc_folder = arc_picker.arc_folder(context)
+        if arc_folder:
+            saved = [(arc_picker.LABEL, arc_folder), *saved]
         matched_current = False
         for label, resolved in saved:
             is_current = bool(current_key and os.path.normcase(resolved) == current_key)
@@ -509,6 +524,14 @@ class SUB_OP_switch_model_import_folder(Operator):
     def execute(self, context):
         ssp: SubSceneProperties = context.scene.sub_scene_properties
         target = os.path.normpath(os.path.expanduser(bpy.path.abspath((self.folder or "").strip())))
+        if arc_picker.is_arc_folder(target):
+            try:
+                game_files.retry()
+                game_files.open_arc(game_files.active_arc(context))
+                os.makedirs(target, exist_ok=True)
+            except (game_files.ArcError, OSError) as error:
+                self.report({'ERROR'}, str(error))
+                return {'CANCELLED'}
         if not target or not os.path.isdir(target):
             self.report({'WARNING'}, f"Folder not found: {target or self.folder}")
             return {'CANCELLED'}
@@ -712,6 +735,7 @@ class SUB_OP_import_selected_model(bpy.types.Operator):
                     break
         if not fetch_model_or_report(self, folder):
             return {'CANCELLED'}
+        browsed_folder = ssp.model_import_folder_path
         ssp.model_import_folder_path = folder
         fallback = getattr(selected_model, "fallback_path", "") or ""
         ssp["sub_model_import_fallback"] = fallback
@@ -729,6 +753,9 @@ class SUB_OP_import_selected_model(bpy.types.Operator):
         start = time.time()
 
         import_model(self, context)
+        if arc_picker.is_arc_folder(browsed_folder):
+            # Stay on the list of fighters.
+            ssp.model_import_folder_path = browsed_folder
 
         end = time.time()
         print(f'Imported model in {end - start} seconds')
@@ -1033,7 +1060,7 @@ def import_model(operator: bpy.types.Operator, context: bpy.types.Context):
 
     if armature is not None and ssp.auto_import_default_eyelid:
         eyelid = find_default_eyelid(dir)
-        if eyelid is not None:
+        if eyelid is not None and fetch_model_or_report(operator, str(eyelid.parent)):
             context.view_layer.objects.active = armature
             armature.select_set(True)
             try:
@@ -1261,7 +1288,7 @@ def find_default_eyelid(model_folder):
             direct = motion / relative
             for candidate in (direct, direct.parent / 'c00', motion / 'body' / 'c00', motion / 'body', motion):
                 path = candidate / 'a00defaulteyelid.nuanmb'
-                if path.is_file():
+                if game_files.has_file(path):
                     return path
             break
     return None
@@ -1273,6 +1300,8 @@ def default_eyelid_available(ssp):
         return False
     index = min(max(ssp.model_import_models_index, 0), len(ssp.model_import_models) - 1)
     item = ssp.model_import_models[index]
+    if arc_picker.showing_fighters(ssp) and arc_picker.model_part(ssp) != 'body':
+        return False
     folders = [item.path, *(alt.path for alt in getattr(item, 'alts', []))]
     return any(folder and find_default_eyelid(folder) is not None for folder in folders)
 

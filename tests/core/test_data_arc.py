@@ -22,6 +22,7 @@ FILES = {
     'ui/message/msg_name.msbt': [str(region).encode() for region in range(15)],
     **{f'fighter/mario/model/body/{slot}/{name}': (slot + name).encode() for slot in ('c00', 'c01') for name in MODEL},
     **{f'stage/end/normal/model/floor/{name}': name.encode() for name in MODEL},
+    **{f'fighter/mario/model/aura/c00/{name}': name.encode() for name in MODEL},
     'fighter/mario/model/cape/c00/model.numdlb': b'incomplete',
     'fighter/mario/motion/body/c00/a00wait1.nuanmb': b'wait',
     'fighter/mario/motion/body/c00/a00walk.nuanmb': b'walk',
@@ -54,13 +55,12 @@ def test_reads_every_file(arc_file):
         arc.read('fighter/mario/param/luigi.prc')
 
 
-def test_lists_models_and_animations(arc_file):
+def test_lists_the_parts_of_fighters(arc_file):
     arc = data_arc.GameArc(*arc_file)
-    assert arc.model_groups() == {
-        'fighter/mario/model/body': ['c00', 'c01'],
-        'stage/end/normal/model/floor': [],
-    }
-    assert arc.animation_folders() == {'fighter/mario/motion/body/c00': 2}
+    # The cape's model is incomplete, and only fighters are listed.
+    assert arc.fighter_models() == {'mario': {'body': ['c00', 'c01'], 'aura': ['c00']}}
+    assert list(arc.fighter_models()['mario']) == ['body', 'aura']
+    assert arc.fighter_animations() == {'mario': {'body': ['c00']}}
 
 
 def test_leaves_out_files_without_a_name(arc_file):

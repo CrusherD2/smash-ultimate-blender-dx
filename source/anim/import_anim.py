@@ -15,7 +15,7 @@ from bpy_extras.io_utils import ImportHelper
 from bpy.props import CollectionProperty, IntProperty, StringProperty, BoolProperty, FloatProperty, EnumProperty
 from bpy.types import Operator, Panel, Menu
 from mathutils import Matrix, Quaternion, Vector
-from ..core import game_files
+from ..core import arc_picker
 from ..core.import_paths import walk_import_folders
 from ..model.import_model import get_blender_transform
 from ..core.blender_compat import assign_action, ensure_action_slot
@@ -1053,8 +1053,6 @@ class SUB_PT_import_anim(Panel):
             btn_row = load_col.row(align=True)
             btn_row.operator(SUB_OP_select_animation_folder.bl_idname, icon='FILE_FOLDER', text='Folder')
             btn_row.operator(SUB_OP_import_anim.bl_idname, icon='IMPORT', text='Single Anim')
-            if game_files.active_arc(context):
-                load_col.operator('sub.arc_animation_search', icon='VIEWZOOM', text='From data.arc')
 
             from .layers import anim_layers_compat as layers
             if layers.anim_layers_enabled(obj):
@@ -1062,7 +1060,8 @@ class SUB_PT_import_anim(Panel):
                 split.label(text='Import Into')
                 split.row(align=True).prop(ssp, 'anim_import_layer_target', expand=True)
 
-            if ssp.animation_import_folder_path or len(ssp.animation_import_folders) > 0:
+            has_arc = bool(arc_picker.arc_folder(context))
+            if ssp.animation_import_folder_path or len(ssp.animation_import_folders) > 0 or has_arc:
                 # Collapsible Related Animations section
                 box = layout.box()
                 header_row = box.row()
@@ -1088,9 +1087,12 @@ class SUB_PT_import_anim(Panel):
                         col.prop(ssp, "anim_include_material", text="Include Material")  
                         col.prop(ssp, "anim_include_visibility", text="Include Visibility")
                     
-                    if ssp.animation_import_folder_path:
+                    if ssp.animation_import_folder_path or has_arc:
                         row = box.row()
-                        row.menu(SUB_MT_animation_folders.bl_idname, text=f"Folder: {ssp.animation_import_folder_path}")
+                        folder_label = (arc_picker.animation_folder_label(ssp.animation_import_folder_path)
+                                        or 'Select a folder...')
+                        row.menu(SUB_MT_animation_folders.bl_idname, text=f"Folder: {folder_label}")
+                        arc_picker.draw_animations(box, ssp)
                     
                     row = box.row()
                     row.template_list(
@@ -1155,12 +1157,13 @@ class SUB_PT_data_overlays(Panel):
         op.start_frame = browser.start_frame
         op = layout.operator(SUB_OP_select_animation_folder.bl_idname, icon='FILE_FOLDER')
         op.overlay = True
-        if game_files.active_arc(context):
-            op = layout.operator('sub.arc_animation_search', icon='VIEWZOOM', text='Add Folder from data.arc')
-            op.overlay = True
+        if browser.animation_import_folder_path or arc_picker.arc_folder(context):
+            folder = browser.animation_import_folder_path
+            label = (arc_picker.LABEL if arc_picker.animation_choice(folder)
+                     else Path(folder).name or folder or 'Select a folder...')
+            layout.menu(SUB_MT_data_overlay_folders.bl_idname, text=label)
+            arc_picker.draw_animations(layout, browser)
         if browser.animation_import_folder_path:
-            folder = Path(browser.animation_import_folder_path)
-            layout.menu(SUB_MT_data_overlay_folders.bl_idname, text=folder.name or str(folder))
             layout.template_list(
                 'SUB_UL_animation_import_list', 'data_overlays', browser, 'animation_import_files',
                 browser, 'animation_import_files_index', rows=4)
@@ -2598,12 +2601,27 @@ def _draw_animation_folders(layout, context, overlay):
     paths = [item.path for item in ssp.animation_import_folders]
     if ssp.animation_import_folder_path and ssp.animation_import_folder_path not in paths:
         paths.append(ssp.animation_import_folder_path)
+    if arc_picker.arc_folder(context):
+        shown = arc_picker.animation_choice(ssp.animation_import_folder_path)
+        op = layout.operator(
+            'sub.arc_animations', text=arc_picker.LABEL, icon='CHECKMARK' if shown else 'FILE_FOLDER')
+        op.overlay = overlay
+        paths = [path for path in paths if not arc_picker.animation_choice(path)]
     for path in paths:
         op = layout.operator(
             SUB_OP_switch_animation_folder.bl_idname, text=path,
             icon='CHECKMARK' if path == ssp.animation_import_folder_path else 'FILE_FOLDER')
         op.folder = path
         op.overlay = overlay
+
+
+def switch_animation_folder(context, folder, overlay):
+    if not overlay:
+        sync_anim_importer_to_active(context)
+    ssp = animation_browser(context, overlay)
+    fill_animation_import_list(ssp, folder)
+    if not overlay:
+        bind_anim_folder_to_armature(active_import_armature(context), folder, ssp)
 
 
 class SUB_OP_switch_animation_folder(Operator):
@@ -2616,38 +2634,8 @@ class SUB_OP_switch_animation_folder(Operator):
     overlay: BoolProperty(options={'HIDDEN'})
 
     def execute(self, context):
-        if not self.overlay:
-            sync_anim_importer_to_active(context)
-        ssp = animation_browser(context, self.overlay)
-        fill_animation_import_list(ssp, self.folder)
-        if not self.overlay:
-            bind_anim_folder_to_armature(active_import_armature(context), self.folder, ssp)
+        switch_animation_folder(context, self.folder, self.overlay)
         return {'FINISHED'}
-
-
-def add_animation_folder(operator, context, directory, overlay):
-    if not overlay:
-        sync_anim_importer_to_active(context)
-    ssp = animation_browser(context, overlay)
-    folder = os.path.normpath(bpy.path.abspath(directory))
-    if not os.path.isdir(folder):
-        operator.report({'ERROR'}, f'Animation directory not found: {folder}')
-        return {'CANCELLED'}
-    folders = []
-    for root, dirs, files in walk_import_folders(folder):
-        if any(name.lower().endswith('.nuanmb') for name in files):
-            folders.append(root)
-            if root == folder:
-                break
-    for path in folders or [folder]:
-        remember_animation_folder(ssp, path)
-    count = fill_animation_import_list(ssp, folders[0] if folders else folder)
-    if not overlay:
-        refresh_raw_animation_import_list(ssp)
-        bind_anim_folder_to_armature(
-            active_import_armature(context), ssp.animation_import_folder_path, ssp)
-    operator.report({'INFO'}, f'Added {len(folders) or 1} folder(s); {count} animations in selected folder')
-    return {'FINISHED'}
 
 
 class SUB_OP_select_animation_folder(Operator):
@@ -2667,7 +2655,28 @@ class SUB_OP_select_animation_folder(Operator):
         return {'RUNNING_MODAL'}
 
     def execute(self, context):
-        return add_animation_folder(self, context, self.directory, self.overlay)
+        if not self.overlay:
+            sync_anim_importer_to_active(context)
+        ssp = animation_browser(context, self.overlay)
+        folder = os.path.normpath(bpy.path.abspath(self.directory))
+        if not os.path.isdir(folder):
+            self.report({'ERROR'}, f'Animation directory not found: {folder}')
+            return {'CANCELLED'}
+        folders = []
+        for root, dirs, files in walk_import_folders(folder):
+            if any(name.lower().endswith('.nuanmb') for name in files):
+                folders.append(root)
+                if root == folder:
+                    break
+        for path in folders or [folder]:
+            remember_animation_folder(ssp, path)
+        count = fill_animation_import_list(ssp, folders[0] if folders else folder)
+        if not self.overlay:
+            refresh_raw_animation_import_list(ssp)
+            bind_anim_folder_to_armature(
+                active_import_armature(context), ssp.animation_import_folder_path, ssp)
+        self.report({'INFO'}, f'Added {len(folders) or 1} folder(s); {count} animations in selected folder')
+        return {'FINISHED'}
 
 
 def create_fcurve(action, id_type: str, data_path: str, index: int = 0, action_group: str = '') -> bpy.types.FCurve:
