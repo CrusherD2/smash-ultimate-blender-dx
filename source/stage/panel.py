@@ -94,12 +94,13 @@ class SUB_PT_stage_tools(Panel):
     @staticmethod
     def _draw_game_dump(context, box):
         from ..core.addon_preferences import get_addon_preferences
+        from ..core.game_files import draw_source, game_dump_path
         prefs = get_addon_preferences(context)
         if prefs is None:
             return
-        box.label(text="No stage folder in this dump." if prefs.game_dump_folder
-                  else "Set your game dump first.", icon="INFO")
-        box.prop(prefs, "game_dump_folder", text="Game Dump")
+        box.label(text="No stages in these game files." if game_dump_path(context)
+                  else "Set your vanilla game files first.", icon="INFO")
+        draw_source(box, prefs)
 
     def _draw_folder(self, context, layout, ssp):
         box, expanded = _section(layout, ssp, "stage_folder_expanded", "Stage Render Folder")

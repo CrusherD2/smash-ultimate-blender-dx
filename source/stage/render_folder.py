@@ -20,6 +20,7 @@ import bpy
 from bpy.props import StringProperty
 from bpy.types import Operator
 
+from ..core.game_files import is_extracted
 from ..core.progress import BatchOperator, Progress, finish_steps
 from . import cubemap, light_nuanmb, render_param, shpcanim, stage_files
 from .viewport_look import GRID_OFF_KEY, SHPC_ROLE_KEY, SHPC_ROLES, shpc_role
@@ -241,12 +242,13 @@ def _summary(report):
 
 
 class _FolderPicker:
+    is_export = False
     directory: StringProperty(subtype="DIR_PATH")
     filter_folder: bpy.props.BoolProperty(default=True, options={"HIDDEN"})
 
     def invoke(self, context, event):
         folder = context.scene.sub_scene_properties.stage_render_folder
-        if folder:
+        if folder and not (self.is_export and is_extracted(folder)):
             self.directory = folder
         context.window_manager.fileselect_add(self)
         return {"RUNNING_MODAL"}
@@ -280,6 +282,7 @@ class SUB_OP_export_stage_render_folder(BatchOperator, Operator, _FolderPicker):
     bl_label = "Export Render Folder"
     bl_description = "Write the stage lighting to a render/ folder. Unchanged files are copied byte-for-byte; the color grading LUT is never written"
     bl_options = {"REGISTER"}
+    is_export = True
 
     def batch_steps(self, context):
         try:

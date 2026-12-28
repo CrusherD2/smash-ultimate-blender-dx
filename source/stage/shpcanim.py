@@ -12,6 +12,7 @@ from bpy.props import StringProperty
 from bpy.types import Operator
 from bpy_extras.io_utils import ExportHelper, ImportHelper
 
+from ..core.game_files import export_path
 from . import shpc_format
 
 
@@ -408,6 +409,7 @@ class SUB_OP_export_shpcanim(Operator, ExportHelper):
             ssp = context.scene.sub_scene_properties
             last = getattr(ssp, "last_stage_shpc_dir", "")
             self.filepath = os.path.join(last, "chara.shpcanim") if last else "chara.shpcanim"
+        self.filepath = export_path(self.filepath)
         return ExportHelper.invoke(self, context, event)
 
     def execute(self, context):

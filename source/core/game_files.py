@@ -141,27 +141,48 @@ def is_extracted(folder) -> bool:
     return bool(folder) and folder.startswith(os.path.join(os.path.normcase(str(cache_folder())), ''))
 
 
+def export_path(path) -> str:
+    """Where an export dialog starts: ``path``, or only its file name when that is in the cache."""
+    return os.path.basename(path) if is_extracted(path) else str(path)
+
+
+def folders_below(folder) -> list[Path]:
+    """``folder`` and every folder in it that has files, if it's one of the arc's. Raises ``ArcError``."""
+    found = locate(folder)
+    if found is None:
+        return []
+    path, inside, root = found
+    arc = open_arc(path)
+    result, pending = [], [inside]
+    while pending:
+        inside = pending.pop()
+        if inside not in arc.folders:
+            continue
+        if arc.folders[inside].files:
+            result.append(root / inside)
+        pending.extend(f'{inside}/{name}'.lstrip('/') for name in reversed(arc.folders[inside].folders))
+    return result
+
+
 def fetch(folder, *, recursive: bool = False) -> None:
     """Make sure the files in ``folder`` are on the disk, if it's one of the arc's.
 
     Raises ``ArcError``. A folder that the arc doesn't have is left missing.
     """
+    if recursive:
+        for below in folders_below(folder):
+            fetch(below)
+        return
     found = locate(folder)
     if found is None:
         return
     path, inside, root = found
-    if not recursive and data_arc.has_files(root / inside):
+    if data_arc.has_files(root / inside):
         return
-    arc = open_arc(path)
-    pending = [inside]
-    while pending:
-        inside = pending.pop()
-        try:
-            data_arc.extract_folder(arc, inside, root / inside)
-        except OSError as error:
-            raise ArcError(f'Could not extract {inside} from data.arc: {error}') from error
-        if recursive and inside in arc.folders:
-            pending.extend(f'{inside}/{name}' for name in arc.folders[inside].folders)
+    try:
+        data_arc.extract_folder(open_arc(path), inside, root / inside)
+    except OSError as error:
+        raise ArcError(f'Could not extract {inside} from data.arc: {error}') from error
 
 
 def has_file(path) -> bool:
@@ -231,8 +252,6 @@ def draw_source(layout, prefs):
             layout.label(text=text, icon=icon)
     else:
         layout.prop(prefs, 'game_dump_folder', text='')
-
-
 
 
 def register():

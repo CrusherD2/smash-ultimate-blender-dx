@@ -13,6 +13,8 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, StringProperty
 from bpy.types import Operator
 
+from ..core import game_files
+from ..core.data_arc import has_files
 from ..core.progress import BatchOperator, Progress
 from . import cubemap, light_nuanmb, render_folder, render_param, shpcanim, stage_files, stage_names
 from .viewport_look import GRID_OFF_KEY, SHPC_ROLE_KEY, SHPC_ROLES, shpc_role
@@ -316,8 +318,24 @@ def _fit_views(context, armatures, frame_stage):
 def import_steps(context, folder, form_name="normal", motion=True, lighting=True, replace=True, modal=False):
     """Generator that imports a stage. Returns (StageForm, model count, problems), or None if stopped."""
     from ..viewport.smash_viewport import hold_model_loading
+    if not (yield from _extract_steps(context, folder, form_name, modal)):
+        return None
     with hold_model_loading():
         return (yield from _import_steps(context, folder, form_name, motion, lighting, replace, modal))
+
+
+def _extract_steps(context, folder, form_name, modal):
+    """Extract the stage first when it comes from a data.arc. False if stopped."""
+    missing = [path for path in game_files.folders_below(Path(folder) / form_name)
+               if not has_files(path)]
+    if missing:
+        with Progress(context, total=len(missing), label="Extracting from data.arc", modal=modal,
+                      cancellable=True) as progress:
+            for index, path in enumerate(missing):
+                if not (yield from progress.before_item(index, path.name)):
+                    return False
+                game_files.fetch(path)
+    return True
 
 
 def _import_steps(context, folder, form_name, motion, lighting, replace, modal):
@@ -525,7 +543,10 @@ def _alive(block):
 # -- game dump ----------------------------------------------------------------
 
 def game_stages_dir(context):
-    """The stage folder of the game dump that is set in the add-on preferences."""
+    """The stage folder of the game files that are set in the add-on preferences.
+
+    Those of a data.arc are only on the disk once they are imported.
+    """
     return _read_game_dump(context)[0]
 
 
@@ -533,9 +554,10 @@ def _read_game_dump(context):
     """The stage folder and when it changed. Every redraw asks, so the disk is read once a second."""
     global _game_dump
     from ..anim.anim_preview_objects import resolve_dump_roots
-    from ..core.addon_preferences import get_addon_preferences
-    prefs = get_addon_preferences(context)
-    dump = prefs.game_dump_folder if prefs is not None else ""
+    dump = game_files.game_dump_path(context)
+    root = game_files.arc_root(dump)
+    if root is not None:
+        return (root / "stage", 0) if _arc_stages(root) else (None, 0)
     now = time.monotonic()
     if dump != _game_dump[0] or now >= _game_dump[1]:
         folder = stage_files.game_stages_dir(resolve_dump_roots(dump))
@@ -547,6 +569,16 @@ def _read_game_dump(context):
     return _game_dump[2]
 
 
+def _arc_stages(root, form=None):
+    """The stages of the data.arc that is extracted to ``root``, or those with models for ``form``."""
+    try:
+        arc = game_files.open_arc(game_files.locate(root)[0])
+    except game_files.ArcError:
+        return []  # The setting shows why.
+    stages = arc.folders["stage"].folders if "stage" in arc.folders else []
+    return [name for name in stages if form is None or f"stage/{name}/{form}/model" in arc.folders]
+
+
 def game_stage_items(ssp, context):
     """The stages of the dropdown. Listed again only when the dump or the form is another one."""
     # Kept in the module, like the looks.
@@ -554,7 +586,11 @@ def game_stage_items(ssp, context):
     folder, changed = _read_game_dump(context)
     key = (folder, changed, ssp.stage_form)
     if key != _game_stages[0]:
-        names = sorted(stage_files.game_stages(folder, ssp.stage_form), key=stage_names.sort_key)
+        if folder is not None and game_files.locate(folder) is not None:
+            names = _arc_stages(folder.parent, ssp.stage_form)
+        else:
+            names = stage_files.game_stages(folder, ssp.stage_form)
+        names = sorted(names, key=stage_names.sort_key)
         _game_stages = (key, [("NONE", "Choose a Stage", "", 0)] + [
             (name, stage_names.stage_label(name), f"stage/{name}", index) for index, name in enumerate(names, 1)])
     return _game_stages[1]

@@ -39,6 +39,11 @@ _write_synthetic_model(source / "fighter/luigi/model/body/c00", [("Trans", IDENT
 _write_synthetic_model(source / "fighter/koopa/model/body/c00", [("Trans", IDENTITY, None)], "BowserShape")
 _write_synthetic_model(source / "item/homerunbat/model/body/c00",
                        [("Root", IDENTITY, None), ("Have", IDENTITY, 0)], "BatShape")
+for form in ("normal", "battle"):
+    _write_synthetic_model(source / "stage/streetpass" / form / "model/street_set", [("Trans", IDENTITY, None)], "FloorShape")
+_write_synthetic_model(source / "stage/battlefield/battle/model/ground", [("Trans", IDENTITY, None)], "GroundShape")
+(source / "stage/common/shared/param").mkdir(parents=True)
+(source / "stage/common/shared/param/common.bin").write_bytes(b"param")
 for folder in ("fighter/mario/motion/body/c00", "fighter/mario/motion/body/c01", "fighter/mario/motion/mantle/c00",
                "fighter/luigi/motion/body/c00", "fighter/koopa/motion/body/c00"):
     (source / folder).mkdir(parents=True)
@@ -237,6 +242,33 @@ assert [path.name for path in cache.iterdir()] == ["Hashes.txt"]
 game_files.fetch(model.parent)
 assert model.read_bytes() == files["item/homerunbat/model/body/c00/model.numdlb"]
 
+# Import Stage lists the stages in the arc, and extracts only the one that is imported.
+stage_import = importlib.import_module(MODULE + ".source.stage.stage_import")
+render_folder = importlib.import_module(MODULE + ".source.stage.render_folder")
+listed = lambda: [item[0] for item in stage_import.game_stage_items(ssp, context)]
+stages = stage_import.game_stages_dir(context)
+assert stages == root / "stage" and not stages.exists()
+assert ssp.stage_form == "normal" and listed() == ["NONE", "streetpass"]
+ssp.stage_form = "battle"
+assert sorted(listed()) == ["NONE", "battlefield", "streetpass"]
+ssp.stage_form = "normal"
+ssp.stage_game = "streetpass"
+assert bpy.ops.sub.import_stage(directory=str(stages / "streetpass"), form="normal", lighting=False) == {"FINISHED"}
+assert Path(ssp.stage_root) == stages / "streetpass/normal" and len(stage_import.stage_collections(scene)) == 1
+assert [path.name for path in stages.iterdir()] == ["streetpass"]
+assert [path.name for path in (stages / "streetpass").iterdir()] == ["normal"]
+
+# The render folder in the cache is offered for importing, not for exporting.
+ssp.stage_render_folder = str(stages / "streetpass/normal/render")
+picker = SimpleNamespace(scene=scene, window_manager=SimpleNamespace(fileselect_add=lambda _operator: None))
+for is_export, suggested in ((False, ssp.stage_render_folder), (True, "")):
+    operator = SimpleNamespace(is_export=is_export, directory="")
+    render_folder._FolderPicker.invoke(operator, picker, None)
+    assert operator.directory == suggested
+assert game_files.export_path(stages / "streetpass/normal/render/light/light00.nuanmb") == "light00.nuanmb"
+assert game_files.export_path(str(work_dir / "light00.nuanmb")) == str(work_dir / "light00.nuanmb")
+ssp.stage_render_folder = ""
+
 # An arc that can't be opened is reported once, and tried again on Refresh.
 (cache / "Hashes.txt").unlink()
 (arc_path.parent / "Hashes.txt").rename(arc_path.parent / "elsewhere.txt")
@@ -250,6 +282,7 @@ for _ in range(3):
     assert preview_objs.resolve_fighter_body(str(arc_path), "mario") is None
 assert len(attempts) == 1 and "Hashes.txt" in preview_objs.get_status_note()
 assert game_files.arc_status(str(arc_path))[1] == "ERROR"
+assert stage_import.game_stages_dir(context) is None and listed() == ["NONE"] and len(attempts) == 1
 (arc_path.parent / "elsewhere.txt").rename(arc_path.parent / "Hashes.txt")
 preview_objs.clear_cache()
 assert preview_objs.get_status_note() == ""

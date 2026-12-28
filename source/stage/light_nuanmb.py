@@ -17,6 +17,7 @@ from mathutils import Matrix, Quaternion, Vector
 from ...dependencies import ssbh_data_py
 from ..anim.fcurve_compat import find_fcurve, get_fcurves, new_fcurve
 from ..core.blender_compat import assign_action
+from ..core.game_files import export_path
 
 
 COLLECTION_NAME = "Ultimate Stage Lights"
@@ -1336,6 +1337,7 @@ class SUB_OP_export_stage_light(Operator, ExportHelper):
             ssp = context.scene.sub_scene_properties
             last = getattr(ssp, "last_stage_light_dir", "")
             self.filepath = os.path.join(last, "light.nuanmb") if last else "light.nuanmb"
+        self.filepath = export_path(self.filepath)
         return ExportHelper.invoke(self, context, event)
 
     def execute(self, context):
