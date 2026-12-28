@@ -19,6 +19,7 @@ from .viewport_look import GRID_OFF_KEY, SHPC_ROLE_KEY, SHPC_ROLES, shpc_role
 
 STAGE_KEY = "sub_stage_root"
 MODEL_KEY = "sub_stage_model_name"
+GAME_FPS = 60
 # The stage file that a light set or ambient grid was made from. Its source changes with an export.
 FILE_KEY = "sub_stage_file"
 
@@ -212,6 +213,7 @@ def _loop_action(action, start, frames):
     """Make a clip repeat, as stage clips do: one more key that equals the first."""
     from ..anim.fcurve_compat import get_all_action_fcurves
     from ..viewport.smash_viewport import CLIP_DIGEST_KEY, LOOP_FRAMES_KEY, material_curves_digest
+    from ..viewport.smash_vp_stage_play import CLIP_WHOLE_KEY, clip_digest
     action[LOOP_FRAMES_KEY] = int(frames)
     for curve in get_all_action_fcurves(action):
         keys = curve.keyframe_points
@@ -228,6 +230,7 @@ def _loop_action(action, start, frames):
             continue
         curve.modifiers.new("CYCLES")
     action[CLIP_DIGEST_KEY] = material_curves_digest(action)
+    action[CLIP_WHOLE_KEY] = clip_digest(action)
 
 
 def _import_clip(context, armature, path):
@@ -386,12 +389,16 @@ def _import_steps(context, folder, form_name, motion, lighting, replace, modal):
                 _hide_grid(context, root)
 
     ssp.stage_root = str(form.root)
+    before_rate = (scene.render.fps, scene.render.fps_base)
+    if longest > 1 and before_rate == (24, 1.0):
+        scene.render.fps = GAME_FPS  # Blender's default would play the stage in slow motion.
     _form_cache = (ssp.stage_root, form)  # The files can have changed since the last import.
     scene.frame_start, scene.frame_end = (1, longest) if longest > 1 else frame_range
     if stopped:
         remove_stage(context)
         _restore_selection(context, selected, active)
         scene.frame_start, scene.frame_end = frame_range
+        scene.render.fps, scene.render.fps_base = before_rate
         if replaced:
             # The stage that was here before is gone, so this has to be a step to undo.
             bpy.ops.ed.undo_push(message="Remove Stage")

@@ -62,6 +62,7 @@ def shown():
 
 assert bpy.ops.sub.import_stage(directory=str(work / 'castle')) == {'FINISHED'}
 assert ssp.stage_root == str(root), ssp.stage_root
+assert scene.render.fps == (60 if scene.frame_end > 1 else 24), 'game clips are made for 60 fps'
 form = importer.imported_form(ssp)
 assert form.looks == [0, 1] and [item[1] for item in importer.look_items(ssp)] == ['Area 1', 'Area 2']
 assert shown() == {'stc_s00_island'}, shown()
@@ -125,6 +126,7 @@ assert bpy.ops.sub.remove_stage() == {'FINISHED'}
 from importlib import import_module
 progress = import_module(MODULE + '.source.core.progress')
 scene.frame_start, scene.frame_end = frames = (3, 77)
+scene.render.fps = 30
 steps = importer.import_steps(context, root)
 for _ in range(3):
     next(steps)
@@ -133,6 +135,7 @@ assert progress.finish_steps(steps) is None
 assert {kind: len(getattr(bpy.data, kind)) for kind in kinds} == before
 assert not vp._loading_held and not ssp.stage_root
 assert (scene.frame_start, scene.frame_end) == frames, (scene.frame_start, scene.frame_end)
+assert scene.render.fps == 30
 
 # -- a stage from the game dump, picked by name ---------------------------------------
 if context.preferences.addons.get(MODULE) is None:
@@ -150,6 +153,7 @@ ssp.stage_game = 'fe_siege'
 assert bpy.ops.sub.import_stage(
     'INVOKE_DEFAULT', directory=str(importer.game_stages_dir(context) / ssp.stage_game), browse=False) == {'FINISHED'}
 assert Path(ssp.stage_root) == work / 'dump/stage/fe_siege/normal', ssp.stage_root
+assert scene.render.fps == 30, 'the rate was picked by the user'
 assert bpy.ops.sub.remove_stage() == {'FINISHED'}
 # The list gets shorter, but the pick must never turn into another stage.
 ssp.stage_form = 'battle'

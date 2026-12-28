@@ -19,7 +19,10 @@ addon update:
 Linux and macOS use CPU blit into the viewport. Windows uses DX12/OpenGL
 interop with Blender's OpenGL backend and CPU readback with its Vulkan backend.
 Current builds submit readback at frame change and upload only the covered
-rectangle. Rebuild and replace the matching file when the crate changes.
+rectangle, packed as three RGBA8 pixels per four floats. During Fast Playback
+the plugin also plays the `.nuanmb` clips of unedited stage models itself
+(`src/clips.rs`, `source/viewport/smash_vp_stage_play.py`). An older plugin
+without these functions still works, only slower. Rebuild and replace the matching file when the crate changes.
 
 ## Build
 

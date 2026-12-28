@@ -13,6 +13,7 @@ use ssbh_wgpu::{
     RenderSettings, SharedRenderData, SkinningSettings, SsbhRenderer, REQUIRED_FEATURES, REQUIRED_LIMITS,
 };
 mod ambient;
+mod clips;
 #[cfg(windows)]
 mod gpu_share;
 
@@ -79,6 +80,8 @@ struct ModelCache {
     mesh_by_name: HashMap<String, Vec<usize>>,
     mat_lower: HashMap<String, Vec<usize>>,
     mat_norm: HashMap<String, Vec<usize>>,
+    /// Meshes whose visibility comes from the clip the model plays.
+    follows_clip: Vec<bool>,
 }
 
 impl ModelCache {
@@ -122,6 +125,7 @@ impl ModelCache {
             mesh_by_name,
             mat_lower,
             mat_norm,
+            follows_clip: vec![false; render_model.meshes.len()],
         }
     }
 }
@@ -170,12 +174,17 @@ pub struct Preview {
     model_anims: HashMap<usize, String>,
     /// Files read for `model_anims`. None for a file that could not be read.
     anim_files: HashMap<String, Option<Arc<AnimData>>>,
+    /// Stage models posed by their own clip instead of by Blender.
+    clips: HashMap<usize, clips::ModelClip>,
     /// Ambient probes for stage models and for everything else.
     ambient: [Option<AmbientAnimation>; 2],
     character_color_correction: Option<ColorCorrectionValues>,
     look_serial: u64,
     uploaded_look: Option<(u64, u64)>,
 }
+
+/// Mesh visibility value: whatever the clip says.
+const FOLLOW_CLIP: u8 = 2;
 
 const STAGE: usize = 0;
 const CHARACTER: usize = 1;
@@ -479,6 +488,7 @@ impl Preview {
             material_anim: None,
             model_anims: HashMap::new(),
             anim_files: HashMap::new(),
+            clips: HashMap::new(),
             ambient: [None, None],
             character_color_correction: None,
             look_serial: 0,
@@ -691,6 +701,7 @@ impl Preview {
         if index < self.primary_count || index >= self.models.len() {
             return Err(format!("No extra model at index {index}"));
         }
+        self.clips.clear();
         self.models.remove(index);
         self.render_models.remove(index);
         self.model_caches.remove(index);
@@ -711,6 +722,7 @@ impl Preview {
     }
 
     fn clear_extra_models(&mut self) {
+        self.clips.clear();
         let keep = self.primary_count.min(self.models.len());
         self.models.truncate(keep);
         self.render_models.truncate(keep);
@@ -1187,7 +1199,8 @@ impl Preview {
 
     /// Show or hide meshes by name. With `model_indices`, each name only applies to its own
     /// model, since the models of a stage can use the same mesh names, and the model's meshes
-    /// that are not named are hidden: they were deleted in Blender.
+    /// that are not named are hidden: they were deleted in Blender. With `FOLLOW_CLIP`, a mesh
+    /// appears and disappears with the clip its model plays.
     fn set_mesh_visibility(
         &mut self,
         model_indices: Option<&[u32]>,
@@ -1208,7 +1221,7 @@ impl Preview {
         for (model_index, (render_model, cache)) in self
             .render_models
             .iter_mut()
-            .zip(self.model_caches.iter())
+            .zip(self.model_caches.iter_mut())
             .enumerate()
         {
             let items = if model_indices.is_some() { &by_model[model_index] } else { &all };
@@ -1228,13 +1241,18 @@ impl Preview {
                     for &mesh_idx in cache.mesh_by_name.get(names[i]).into_iter().flatten() {
                         let mesh = &mut render_model.meshes[mesh_idx];
                         if !exact || mesh.subindex == subindices[i] as u64 {
-                            mesh.is_visible = visibles[i] != 0;
+                            cache.follows_clip[mesh_idx] = visibles[i] == FOLLOW_CLIP;
+                            if visibles[i] != FOLLOW_CLIP {
+                                mesh.is_visible = visibles[i] != 0;
+                            } else {
+                                mesh.is_visible = was_visible[mesh_idx];
+                            }
                         }
                     }
                 }
             }
             // Hidden meshes are not skinned, so a mesh that reappears needs the current pose.
-            if render_model.meshes.iter().zip(was_visible).any(|(m, was)| m.is_visible && !was) {
+            if render_model.meshes.iter().zip(&was_visible).any(|(m, was)| m.is_visible && !*was) {
                 render_model.mark_skinning_dirty();
             }
         }
@@ -1599,7 +1617,7 @@ impl Preview {
     /// Returns (x, y, width, height) of the box, top-down; empty when nothing drew.
     fn render_float(&mut self, out: &mut [f32]) -> Result<[u32; 4], String> {
         self.submit_readback()?;
-        self.collect_float(out)?
+        self.collect_float(out, false)?
             .ok_or_else(|| "Render was not submitted".to_string())
     }
 
@@ -1614,11 +1632,15 @@ impl Preview {
     }
 
     /// Wait for the submitted frame; None when nothing is pending.
-    fn collect_float(&mut self, out: &mut [f32]) -> Result<Option<[u32; 4]>, String> {
+    ///
+    /// `packed` stores three RGBA8 pixels in four floats, each a whole number below 2^24 that
+    /// a float holds exactly. Blender only takes float pixels, and this is a third of them.
+    fn collect_float(&mut self, out: &mut [f32], packed: bool) -> Result<Option<[u32; 4]>, String> {
         let width = self.width as usize;
         let height = self.height as usize;
-        if out.len() < width * height * 4 {
-            return Err(format!("Float buffer too small: need {}, got {}", width * height * 4, out.len()));
+        let needed = height * if packed { packed_row_len(width) } else { width * 4 };
+        if out.len() < needed {
+            return Err(format!("Float buffer too small: need {needed}, got {}", out.len()));
         }
         let Some(slot) = (0..2).find(|&i| self.slots[i].is_some()) else {
             return Ok(None);
@@ -1639,10 +1661,15 @@ impl Preview {
                 .map_err(|e| format!("Map readback failed: {e}"))?;
             let rect = covered_rect(&mapped, padded, width, height);
             let [x, y, w, h] = rect.map(|v| v as usize);
+            let row_len = if packed { packed_row_len(w) } else { w * 4 };
             for row in 0..h {
                 let src_start = (y + row) * padded + x * 4;
                 let src = &mapped[src_start..src_start + w * 4];
-                let dst = &mut out[row * w * 4..(row + 1) * w * 4];
+                let dst = &mut out[row * row_len..(row + 1) * row_len];
+                if packed {
+                    pack_row(src, dst);
+                    continue;
+                }
                 for (d, &b) in dst.iter_mut().zip(src) {
                     *d = SCALE_U8_TO_F32[b as usize];
                 }
@@ -1743,6 +1770,49 @@ mod unpremultiply_tests {
 }
 
 /// Bounding box (x, y, w, h) of pixels with visible color or alpha in padded RGBA rows.
+/// Floats in a packed row of `width` pixels.
+fn packed_row_len(width: usize) -> usize {
+    width.div_ceil(3) * 4
+}
+
+fn pack_row(src: &[u8], dst: &mut [f32]) {
+    let whole = src.len() / 12;
+    let pack = |s: &[u8], d: &mut [f32]| {
+        for (value, bytes) in d.iter_mut().zip(s.chunks_exact(3)) {
+            *value = (bytes[0] as u32 | (bytes[1] as u32) << 8 | (bytes[2] as u32) << 16) as f32;
+        }
+    };
+    for (s, d) in src.chunks_exact(12).zip(dst.chunks_exact_mut(4)) {
+        pack(s, d);
+    }
+    let rest = &src[whole * 12..];
+    if !rest.is_empty() {
+        let mut last = [0u8; 12];
+        last[..rest.len()].copy_from_slice(rest);
+        pack(&last, &mut dst[whole * 4..whole * 4 + 4]);
+    }
+}
+
+#[cfg(test)]
+mod pack_tests {
+    use super::{pack_row, packed_row_len};
+
+    #[test]
+    fn keeps_every_byte() {
+        for width in [1usize, 2, 3, 4, 7, 90] {
+            let src: Vec<u8> = (0..width * 4).map(|i| (i * 37 + 255) as u8).collect();
+            let mut dst = vec![-1.0; packed_row_len(width)];
+            pack_row(&src, &mut dst);
+            let back: Vec<u8> = dst
+                .iter()
+                .flat_map(|v| (*v as u32).to_le_bytes()[..3].to_vec())
+                .collect();
+            assert_eq!(back[..src.len()], src);
+            assert!(back[src.len()..].iter().all(|b| *b == 0));
+        }
+    }
+}
+
 /// Uses 64-bit (2-pixel) masked loads to scan uncached readback buffers ~8x faster.
 fn covered_rect(pixels: &[u8], padded: usize, width: usize, height: usize) -> [u32; 4] {
     // Any alpha, or additive glow bright enough to see (8/255 is 0.2% linear).
@@ -2850,6 +2920,27 @@ pub unsafe extern "C" fn ssbh_preview_collect_float(
     out_len: usize,
     out_rect: *mut u32,
 ) -> i32 {
+    unsafe { collect(ptr, out_rgba, out_len, out_rect, false) }
+}
+
+/// Like `ssbh_preview_collect_float`, with three RGBA8 pixels in every four floats.
+#[no_mangle]
+pub unsafe extern "C" fn ssbh_preview_collect_packed(
+    ptr: *mut Preview,
+    out: *mut f32,
+    out_len: usize,
+    out_rect: *mut u32,
+) -> i32 {
+    unsafe { collect(ptr, out, out_len, out_rect, true) }
+}
+
+unsafe fn collect(
+    ptr: *mut Preview,
+    out_rgba: *mut f32,
+    out_len: usize,
+    out_rect: *mut u32,
+    packed: bool,
+) -> i32 {
     clear_error();
     let result = catch(|| {
         if out_rgba.is_null() || out_rect.is_null() {
@@ -2857,7 +2948,7 @@ pub unsafe extern "C" fn ssbh_preview_collect_float(
         }
         let preview = unsafe { preview_mut(ptr)? };
         let out = unsafe { std::slice::from_raw_parts_mut(out_rgba, out_len) };
-        preview.collect_float(out)
+        preview.collect_float(out, packed)
     });
     match result {
         Ok(Some(rect)) => {
@@ -2870,6 +2961,62 @@ pub unsafe extern "C" fn ssbh_preview_collect_float(
             -1
         }
     }
+}
+
+/// Let a stage model play its own clip. `root` is the armature object's matrix.
+/// 1 = playing, 0 = the clip doesn't give the pose Blender set for `frame`, -1 = error.
+#[no_mangle]
+pub unsafe extern "C" fn ssbh_preview_start_model_clip(
+    ptr: *mut Preview,
+    index: u32,
+    path: *const c_char,
+    bone_prefix: *const c_char,
+    root: *const f32,
+    frame: f32,
+) -> i32 {
+    clear_error();
+    let result = catch(|| {
+        let preview = unsafe { preview_mut(ptr)? };
+        let (path, prefix) = unsafe { (c_str(path)?, c_str(bone_prefix)?) };
+        let root = unsafe { mat4_from_cols(slice(root, 16)?.as_ptr()) };
+        preview.start_model_clip(index as usize, path, prefix, root, frame)
+    });
+    match result {
+        Ok(started) => started as i32,
+        Err(err) => {
+            set_error(err);
+            -1
+        }
+    }
+}
+
+/// Pose the models that play their own clip.
+#[no_mangle]
+pub unsafe extern "C" fn ssbh_preview_set_clip_frames(
+    ptr: *mut Preview,
+    indices: *const u32,
+    frames: *const f32,
+    count: u32,
+) -> i32 {
+    clear_error();
+    status(catch(|| {
+        let preview = unsafe { preview_mut(ptr)? };
+        let (indices, frames) = unsafe { (slice(indices, count as usize)?, slice(frames, count as usize)?) };
+        for (&index, &frame) in indices.iter().zip(frames) {
+            preview.set_clip_frame(index as usize, frame);
+        }
+        Ok(())
+    }))
+}
+
+/// Blender poses every model again.
+#[no_mangle]
+pub unsafe extern "C" fn ssbh_preview_stop_model_clips(ptr: *mut Preview) -> i32 {
+    clear_error();
+    status(catch(|| {
+        unsafe { preview_mut(ptr)? }.clips.clear();
+        Ok(())
+    }))
 }
 
 #[no_mangle]

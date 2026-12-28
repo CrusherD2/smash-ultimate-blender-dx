@@ -6,19 +6,22 @@ without either. Run with Blender --background --factory-startup
 --python-exit-code 1 --python this_file.
 """
 import ctypes as c
-import importlib.util
+import importlib
 import tempfile
 from pathlib import Path
 import sys
+import types
 
 import numpy as np
 from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parents[2]
 NORMAL = ROOT / '.tests/stage_render/normal'
-spec = importlib.util.spec_from_file_location('viewport_test', ROOT / 'source/viewport/smash_viewport.py')
-vp = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(vp)
+# The renderer's module on its own, without enabling the add-on.
+package = types.ModuleType('viewport_test')
+package.__path__ = [str(ROOT / 'source/viewport')]
+sys.modules['viewport_test'] = package
+vp = importlib.import_module('viewport_test.smash_viewport')
 
 name = {'win32': 'ssbh_blender_preview.dll', 'darwin': 'libssbh_blender_preview.dylib'}.get(
     sys.platform, 'libssbh_blender_preview.so')

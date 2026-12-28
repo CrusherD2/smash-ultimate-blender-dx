@@ -22,6 +22,8 @@ from bpy.props import StringProperty
 from bpy_extras.io_utils import ImportHelper
 from mathutils import Matrix, Vector
 
+from . import smash_vp_stage_play
+
 ENGINE_ID = "SMASH_VIEWPORT"
 _DRAW_HANDLER_ATTR = "_sub_smash_vp_draw_handler"
 _ANIM_RIG_FLAG = "sub_animation_rig"
@@ -64,6 +66,7 @@ _reload_after_undo = False
 _pixels = bytearray()
 _float_pixels = None
 _blit_shader = None
+_blit_shader_packed = None
 _blit_batch = None
 _blit_rect = None
 _presubmitted = False
@@ -170,6 +173,7 @@ _vis_plan_cache = {}
 _vis_ctypes_cache = None
 _nusktb_path_cache = {}
 _rest_correction_cache = {}
+_clip_bones_cache = {}
 _mat_anim_path_cache = {}
 _mesh_track_cache = {}
 _mesh_track_playback_cache = {}
@@ -204,6 +208,7 @@ def _clear_shade_caches():
     _vis_ctypes_cache = None
     _nusktb_path_cache.clear()
     _rest_correction_cache.clear()
+    _clip_bones_cache.clear()
     _mat_anim_path_cache.clear()
     _clip_digest_cache.clear()
     _mesh_track_cache.clear()
@@ -244,6 +249,7 @@ def _clear_undo_object_caches():
     _vis_plan_cache.clear()
     _vis_ctypes_cache = None
     _rest_correction_cache.clear()
+    _clip_bones_cache.clear()
     _mat_anim_path_cache.clear()
     _clip_digest_cache.clear()
     _mesh_track_cache.clear()
@@ -263,6 +269,7 @@ def _drop_viewport_object_maps():
     _fast_play_saved_mods.clear()
     _fast_play_saved_drivers.clear()
     _fast_play_saved_groups.clear()
+    smash_vp_stage_play.forget()
     _fast_play_restore_mesh_vis()
     _fast_play_restore_grids()
 
@@ -514,6 +521,11 @@ def _bind_lib(lib):
         ("ssbh_preview_set_ambient", c_int, [c_void_p, c_uint, c_char_p]),
         ("ssbh_preview_set_color_correction", c_int, [c_void_p, c_uint, POINTER(c_float)]),
         ("ssbh_preview_set_bloom", c_int, [c_void_p, c_int]),
+        ("ssbh_preview_start_model_clip", c_int, [
+            c_void_p, c_uint, c_char_p, c_char_p, POINTER(c_float), c_float]),
+        ("ssbh_preview_set_clip_frames", c_int, [c_void_p, POINTER(c_uint), POINTER(c_float), c_uint]),
+        ("ssbh_preview_stop_model_clips", c_int, [c_void_p]),
+        ("ssbh_preview_collect_packed", c_int, [c_void_p, c_void_p, c_size_t, POINTER(c_uint)]),
     )
     for name, restype, argtypes in optional:
         if hasattr(lib, name):
@@ -591,6 +603,7 @@ def shutdown_preview():
     global _blit_tex, _blit_tex_key, _gpu_failed, _gpu_presubmitted, _bone_order_uploaded
     global _applied_bg, _applied_light, _applied_light_frame, _bone_name_tuple, _name_arr_keep, _reload_after_undo
     global _presubmit_prepared
+    smash_vp_stage_play.release(update_view_layer=False)
     if _lib is not None and _preview:
         try:
             _lib.ssbh_preview_destroy(_preview)
@@ -1386,6 +1399,8 @@ def _visible_in_view_layer_safe(obj, view_layer=None):
     hovers over a 3D Viewport, which returns False for every mesh while Fast Playback hides
     the duplicate mesh overlay.
     """
+    if smash_vp_stage_play.counts_as_visible(_id_key(obj)):
+        return True
     if bool(_fast_play_saved_mesh_vis) and getattr(obj, "type", "") == "MESH":
         vl = view_layer or getattr(bpy.context, "view_layer", None)
         if vl is None:
@@ -1406,6 +1421,8 @@ def _object_visible(obj, view_layer=None, space=None):
     """Outliner eye, view-layer restriction, collection, and this 3D View."""
     if obj is None:
         return False
+    if smash_vp_stage_play.counts_as_visible(_id_key(obj)):
+        return True
     try:
         if obj.hide_get():
             return False
@@ -2169,6 +2186,25 @@ def _loaded_rest_bones(folder=None):
     return _source_rest_bones(path, mtime)
 
 
+def _stage_clip_bones(arm):
+    """Names of the bones that a stage model's clip moves.
+
+    Blender can't keep the scale of a rest bone, or the exact angle of a tiny one. The clip
+    already gives these bones their place in the world, so a correction would count twice.
+    """
+    action = getattr(arm.animation_data, "action", None)
+    if action is None or not arm.get(STAGE_MODEL_KEY):
+        return frozenset()
+    stamp = (_scene_edit_serial, _id_key(action))
+    cached = _clip_bones_cache.get(_id_key(arm))
+    if cached is None or cached[0] != stamp:
+        from ..anim.fcurve_compat import get_all_action_fcurves
+        names = frozenset(curve.data_path.split('"')[1] for curve in get_all_action_fcurves(action)
+                          if curve.data_path.startswith('pose.bones["'))
+        cached = _clip_bones_cache[_id_key(arm)] = (stamp, names)
+    return cached[1]
+
+
 def _rest_bone_corrections(arm, pose, count, source_rest):
     """Cached per-bone rest corrections when Edit Mode shifted rest bones."""
     import numpy as np
@@ -2176,7 +2212,8 @@ def _rest_bone_corrections(arm, pose, count, source_rest):
         arm_ptr = int(arm.as_pointer())
     except Exception:
         arm_ptr = id(arm)
-    cache_key = (arm_ptr, count, id(source_rest))
+    in_clip = _stage_clip_bones(arm)
+    cache_key = (arm_ptr, count, id(source_rest), in_clip)
     cached = _rest_correction_cache.get(cache_key)
     if (
         cached is not None
@@ -2204,7 +2241,7 @@ def _rest_bone_corrections(arm, pose, count, source_rest):
     corrections = []
     for index, pbone in enumerate(pose.bones):
         original = source_rest.get(pbone.name)
-        if original is None:
+        if original is None or pbone.name in in_clip:
             continue
         rest = pbone.bone.matrix_local
         if any(abs(rest[r][c] - original[r][c]) > 1e-5
@@ -2273,7 +2310,7 @@ def _collect_smash_bones(depsgraph, context):
         return names, np.empty(0, dtype=np.float32)
     for arma in _iter_pose_armatures(depsgraph, context):
         pose = getattr(arma, "pose", None)
-        if pose is None or not len(pose.bones):
+        if pose is None or not len(pose.bones) or smash_vp_stage_play.plays(_id_key(arma)):
             continue
         indices, selected = _smash_bone_selection(pose)
         if not indices:
@@ -2297,7 +2334,7 @@ def _collect_extra_bones(context):
         return names, np.empty(0, dtype=np.float32)
     for arma in _loaded_extra_armatures(scene):
         pose = getattr(arma, "pose", None)
-        if pose is None or not len(pose.bones):
+        if pose is None or not len(pose.bones) or smash_vp_stage_play.plays(_id_key(arma)):
             continue
         world = arma.matrix_world
         arm_name = arma.name
@@ -2586,6 +2623,8 @@ def _mesh_hidden(obj, view_layer, space=None):
 
 
 def _mesh_hidden_now(obj, view_layer, space=None):
+    if smash_vp_stage_play.counts_as_visible(_id_key(obj)):
+        return False
     try:
         if obj.hide_get():
             return True
@@ -2724,14 +2763,8 @@ def _iter_folder_smash_armatures(scene):
 
 def visibility_key(context, space):
     """Everything mesh visibility depends on during playback, or None if unreadable."""
-    if _frame_memo is not None:
-        memo_key = ("visibility_key", id(context), id(space))
-        if memo_key in _frame_memo:
-            return _frame_memo[memo_key]
-    key = _visibility_key_now(context, space)
-    if _frame_memo is not None:
-        _frame_memo[("visibility_key", id(context), id(space))] = key
-    return key
+    # Blender makes a new Python object for the space on each access, so go by its pointer.
+    return _memo(("visibility_key", id(context), _id_key(space)), lambda: _visibility_key_now(context, space))
 
 
 def _visibility_key_now(context, space):
@@ -2918,6 +2951,7 @@ def _collect_mesh_visibility(context, space=None):
         result = _collect_mesh_visibility_fast(context, space)
     if result is None:
         result = _collect_mesh_visibility_now(context, space)
+    result = smash_vp_stage_play.mesh_visibility(result)
     _vis_cache["mesh"] = (key, result)
     return result
 
@@ -3287,7 +3321,7 @@ def _collect_material_params(context, depsgraph=None):
     models = _model_indices()
     playing = _animation_playing(context)
     for obj in arms:
-        if playing and _file_plays_materials(context, obj):
+        if (playing or smash_vp_stage_play.plays(_id_key(obj))) and _file_plays_materials(context, obj):
             continue
         model = models.get(_id_key(obj), 0)
         eval_obj = _evaluated_armature(obj, depsgraph)
@@ -4502,6 +4536,7 @@ def _prepare_preview_now(context=None, depsgraph=None):
             if _set_bones(preview, depsgraph, context) != 0:
                 _last_error = _native_error() or "bones failed"
                 return None
+            smash_vp_stage_play.pose(context, frame)
             _last_pose_fp = pose_fp
             _last_pose_arm_fp = pose_arm_fp
             needs_gpu = True
@@ -5105,6 +5140,7 @@ def _heal_fast_play_marks():
                     group.mute = False
                     healed = True
             _fp_mark_clear(action, _FP_GROUP_MARK)
+        healed = smash_vp_stage_play.heal() or healed
     finally:
         _in_mod_sync = False
     return healed
@@ -5287,8 +5323,10 @@ def _fast_playback_restore(context=None, update_view_layer=True):
         and not _fast_play_saved_groups
         and not _fast_play_saved_mesh_vis
         and not _fast_play_saved_grids
+        and not smash_vp_stage_play.active()
     ):
         return False
+    handed_back = smash_vp_stage_play.release(context, update_view_layer=False)
     touched = []
     _in_mod_sync = True
     try:
@@ -5324,7 +5362,7 @@ def _fast_playback_restore(context=None, update_view_layer=True):
         _fast_play_active = False
     finally:
         _in_mod_sync = False
-    if update_view_layer and touched:
+    if update_view_layer and (touched or handed_back):
         for obj in touched:
             try:
                 obj.update_tag()
@@ -5380,6 +5418,7 @@ def _on_frame_change(*args):
         presubmit_frame(bpy.context, depsgraph)
     except Exception as exc:
         _last_error = f"Readback failed: {exc}"
+    smash_vp_stage_play.update(bpy.context)
     _tag_preview_redraw()
 
 
@@ -5436,7 +5475,18 @@ void main() {
 """
 BLIT_FRAGMENT = """
 void main() {
+#ifdef PACKED
+    // Four floats hold three RGBA8 pixels, three bytes in each.
+    ivec2 pixel = min(ivec2(uv * image_size), ivec2(image_size) - 1);
+    uvec4 v = uvec4(texelFetch(image, ivec2(pixel.x / 3, pixel.y), 0));
+    int part = pixel.x % 3;
+    uint bits = part == 0 ? (v.x | (v.y << 24u)) :
+                part == 1 ? ((v.y >> 8u) | (v.z << 16u)) :
+                            ((v.z >> 16u) | (v.w << 8u));
+    vec4 t = vec4(uvec4(bits, bits >> 8u, bits >> 16u, bits >> 24u) & 255u) / 255.0;
+#else
     vec4 t = texture(image, uv);
+#endif
     vec3 encoded = clamp(t.rgb, 0.0, 1.0);
     vec3 linear = mix(encoded / 12.92, pow((encoded + 0.055) / 1.055, vec3(2.4)),
                       step(vec3(0.04045), encoded));
@@ -5446,11 +5496,12 @@ void main() {
 """
 
 
-def _blit_shader_get():
-    global _blit_shader, _blit_batch
-    if _blit_shader is None:
+def _blit_shader_get(packed=False):
+    global _blit_shader, _blit_shader_packed, _blit_batch
+    shader = _blit_shader_packed if packed else _blit_shader
+    if shader is None:
         import gpu
-        interface = gpu.types.GPUStageInterfaceInfo("sub_smash_blit_interface")
+        interface = gpu.types.GPUStageInterfaceInfo("sub_smash_blit_packed" if packed else "sub_smash_blit_interface")
         interface.smooth("VEC2", "uv")
         info = gpu.types.GPUShaderCreateInfo()
         info.push_constant("VEC4", "rect_ndc")
@@ -5461,9 +5512,15 @@ def _blit_shader_get():
         info.fragment_out(0, "VEC4", "fragColor")
         info.vertex_source(BLIT_VERTEX)
         info.fragment_source(BLIT_FRAGMENT)
-        _blit_shader = gpu.shader.create_from_info(info)
-        _blit_batch = None
-    return _blit_shader
+        if packed:
+            info.define("PACKED")
+            info.push_constant("VEC2", "image_size")
+        shader = gpu.shader.create_from_info(info)
+        if packed:
+            _blit_shader_packed = shader
+        else:
+            _blit_shader = shader
+    return shader
 
 
 def _blit_batch_get(shader):
@@ -5493,9 +5550,9 @@ def upload_readback(pixels, width, height):
     return gpu.types.GPUTexture((width, height), format="RGBA8", data=buf)
 
 
-def draw_readback(texture, rect=None, size=None):
+def draw_readback(texture, rect=None, size=None, packed=False):
     """Draw readback pixels; `rect` is (x, y, w, h) top-down within a `size` (w, h) image."""
-    shader = _blit_shader_get()
+    shader = _blit_shader_get(packed)
     batch = _blit_batch_get(shader)
     left, right, top, bottom = -1.0, 1.0, 1.0, -1.0
     if rect is not None:
@@ -5505,6 +5562,8 @@ def draw_readback(texture, rect=None, size=None):
         top, bottom = 1.0 - y / full_h * 2.0, 1.0 - (y + h) / full_h * 2.0
     shader.bind()
     shader.uniform_float("rect_ndc", (left, bottom, right, top))
+    if packed:
+        shader.uniform_float("image_size", rect[2:])
     shader.uniform_sampler("image", texture)
     batch.draw(shader)
 
@@ -5643,6 +5702,10 @@ def render_cropped(preview, width, height, force):
             return True
         _presubmitted = False
         needed = width * height * 4
+        packed = getattr(_lib, "ssbh_preview_collect_packed", None)
+        if packed is not None:
+            collect = packed
+            needed = (width + 2) // 3 * 4 * height
         if _float_pixels is None or _float_pixels.size != needed:
             _float_pixels = np.empty(needed, dtype=np.float32)
         rect = (c_uint * 4)()
@@ -5656,12 +5719,17 @@ def render_cropped(preview, width, height, force):
             _blit_tex = None
             _blit_tex_key = key
             _, _, w, h = _blit_rect
-            if w and h:
+            if w and h and packed is not None:
+                texels = (w + 2) // 3
+                buf = gpu.types.Buffer("FLOAT", texels * h * 4, _float_pixels[:texels * h * 4])
+                _blit_tex = gpu.types.GPUTexture((texels, h), format="RGBA32F", data=buf)
+            elif w and h:
                 buf = gpu.types.Buffer("FLOAT", w * h * 4, _float_pixels[:w * h * 4])
                 # Source pixels are 8-bit sRGB; RGBA8 uses 4x less VRAM and uploads >2x faster on Vulkan & OpenGL.
                 _blit_tex = gpu.types.GPUTexture((w, h), format="RGBA8", data=buf)
     if _blit_tex is not None:
-        _draw_with_state(lambda: draw_readback(_blit_tex, _blit_rect, (width, height)))
+        packed = _blit_tex.format == "RGBA32F"
+        _draw_with_state(lambda: draw_readback(_blit_tex, _blit_rect, (width, height), packed))
     status = f"{width}x{height} ssbh_wgpu readback"
     if _last_status != status:
         globals()["_last_status"] = status

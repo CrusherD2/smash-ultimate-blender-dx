@@ -69,6 +69,33 @@ assert len(calls) == 2 and len(submits) == 1, (calls, submits)
 assert np.allclose(pixels[1][1], (1.0, 0.2158605, 0.0, 1.0), atol=2e-3), pixels
 for row, col in ((1, 0), (1, 2), (0, 0), (0, 1), (0, 2)):
     assert np.allclose(pixels[row][col], backdrop, atol=1e-3), (row, col, pixels)
+
+# Packed readback: the plugin puts three RGBA8 pixels in four floats. Same picture, any width.
+def packed_render(_preview, address, length, rect):
+    row = np.zeros((2, 6, 4), dtype=np.uint8)
+    row[:, :5] = image
+    rows = row.reshape(2, -1, 3).astype(np.uint32)
+    values = (rows[..., 0] | rows[..., 1] << 8 | rows[..., 2] << 16).astype(np.float32).ravel()
+    assert length >= values.size, (length, values.size)
+    (ctypes.c_float * values.size).from_address(address)[:] = values.tolist()
+    rect[0], rect[1], rect[2], rect[3] = 1, 0, 5, 2
+    return 0
+
+
+image = np.random.default_rng(3).integers(0, 256, (2, 5, 4), dtype=np.uint8)
+image[..., 3] = 255
+viewport._lib.ssbh_preview_collect_packed = packed_render
+offscreen = gpu.types.GPUOffScreen(7, 2, format='RGBA32F')
+with offscreen.bind():
+    framebuffer = gpu.state.active_framebuffer_get()
+    framebuffer.clear(color=backdrop)
+    assert viewport.render_cropped(1, 7, 2, True)
+    pixels = np.array(framebuffer.read_color(0, 0, 7, 2, 4, 0, 'FLOAT').to_list()).reshape(2, 7, 4)[::-1]
+offscreen.free()
+srgb = image[..., :3] / 255
+linear = np.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
+assert np.allclose(pixels[:, 1:6, :3], linear, atol=2e-3), (pixels[:, 1:6, :3], linear)
+assert np.allclose(pixels[:, (0, 6)], backdrop, atol=1e-3), pixels
 print('SMASH_VIEWPORT_CPU_BLIT_GPU_OK', gpu.platform.backend_type_get())
 # quit_blender can hang during Vulkan startup shutdown; exit directly once checked.
 import os, sys
