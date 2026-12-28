@@ -12,12 +12,13 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 
 ## Unreleased
 
-- Import Stage (Stage tab) loads a whole stage in one go: every model with its motion, lights, ambient light, reflections, color grading, and render params. A dropdown lists the stages of your game dump by name, and Import Custom Stage opens a stage or mod folder.
+- Import Stage (Stage tab) loads a whole stage in one go: every model with its motion, lights, ambient light, reflections, color grading, and render params. A dropdown lists the stages of your game dump or `data.arc` by name, and Import Custom Stage opens a stage or mod folder.
 - Stages with several areas, seasons, or rooms get a Look menu that switches models and lighting together and keeps your edits. Remove Stage takes the whole stage out again without touching your other objects.
 - Smash Viewport (Windows) shows stages with their own ambient light, color correction, bloom, and background color, and plays each stage model's material animation.
 - Stages play much faster in Smash Viewport (Windows), often close to 60 fps. Fast Playback lets the renderer play the clips of stage models directly, and gives a model back to Blender as soon as you edit it.
 - Importing a stage sets the scene to 60 fps, the game's speed, if it still has Blender's default of 24.
 - Adding a fighter to a stage no longer reloads the stage.
+- Importing a model no longer loses its materials after many different models were imported.
 - Import Render Folder reads stages that number or name their lighting files, and export keeps those names.
 - A button at the right of Blender's top bar opens your model, animation, swing.prc or stage light in SSBH Studio. An animation you haven't changed opens straight from its own file; anything else is exported first, and it asks before replacing files.
 - SSBH Studio's Open in Blender button opens its model, animation, swing.prc, stage light or ambient light in Blender. If the model is already in the scene, you choose to keep it, replace it, or add a copy. Both need a version of SSBH Studio that has that button.
@@ -34,6 +35,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 - Auto Swing is rebuilt. It starts each piece of hair or cloth from a similar vanilla fighter or from its own values, plays every animation in the model's animation folder plus the current one, and fits physics, limits, collisions and connections until the cloth stays out of the body.
 - Auto Swing leaves a group alone unless it finds something clearly better, so good swing data is not replaced. Legs that show through gaps and cloth that is pulled apart count as faults too.
 - The Auto Swing panel says what happened to each group, and its buttons load the animations that still clip at the right moment. Esc stops a run.
+- The Selected Bones button of a swing group adds the chains of the selected bones instead of failing with an error.
 - Live Swing handles skirt chains (`Is Skirt`) like the game.
 - Use the game's `data.arc` as the game dump: set Vanilla Game Files to data.arc in the add-on preferences instead of extracting everything with ArcExplorer. Model I/O and Animation I/O list it as a Data.arc folder, where you pick a fighter by name (hover for the internal one) and which part of it to import.
 
