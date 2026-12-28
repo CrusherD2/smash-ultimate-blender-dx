@@ -6,6 +6,9 @@
     render/render_param.prc
     ../lut/color_grading_lut.nutexb   preview only, never written
 
+Stages with several looks number or name these files (chara_s01.shpcanim); the first
+look is loaded unless the stage's Look says otherwise, and export keeps the names.
+
 Export copies every file you didn't change byte-for-byte and rewrites the rest.
 """
 from __future__ import annotations
@@ -18,27 +21,43 @@ from bpy.props import StringProperty
 from bpy.types import Operator
 
 from ..core.progress import BatchOperator, Progress, finish_steps
-from . import cubemap, light_nuanmb, render_param, shpcanim
-
-SHPC_ROLES = ("chara", "stage")
-SHPC_ROLE_KEY = "sub_stage_shpc_role"
+from . import cubemap, light_nuanmb, render_param, shpcanim, stage_files
+from .viewport_look import GRID_OFF_KEY, SHPC_ROLE_KEY, SHPC_ROLES, shpc_role
 
 
 def resolve_render_folder(folder) -> Path:
     """Accept the render/ folder itself or the stage folder that contains it."""
     folder = Path(folder)
-    if (folder / "light").is_dir() or (folder / "render_param.prc").is_file():
-        return folder
-    if (folder / "render").is_dir():
-        return folder / "render"
+    for path in (folder, folder / "render"):
+        if path.is_dir() and stage_files.read_render_folder(path).has_lighting:
+            return path
     raise ValueError(f"{folder} has no light/ folder or render_param.prc. Pick a stage's render folder.")
 
 
-def _shpc_root_for(context, role):
-    for obj in context.scene.objects:
-        if obj.get(shpcanim.ROOT_MARKER) and obj.get(SHPC_ROLE_KEY) == role:
-            return obj
-    return None
+def _shpc_roots(context, every=False):
+    """[(role, grid)] of the shown look, or of ``every`` look that was edited."""
+    grids = [(shpc_role(obj), obj) for obj in context.scene.objects
+             if obj.type == "EMPTY" and obj.get(shpcanim.ROOT_MARKER)]
+    if every:
+        return grids
+    found = {}
+    for role, obj in grids:
+        if not obj.get(GRID_OFF_KEY):
+            found.setdefault(role, obj)
+    return [(role, found[role]) for role in SHPC_ROLES if role in found]
+
+
+def _grid_name(role, root):
+    """The file a grid goes back to: chara_s01.shpcanim stays that."""
+    stem = Path(root.get("sub_shpc_source") or "").stem
+    kept = stem and role == stage_files.grid_kind(stem)
+    return f"{stem if kept else role}.shpcanim"
+
+
+def _kept_name(source, default):
+    """``reflection_cubemap_01.nutexb`` keeps its name, any other file takes the game's."""
+    name = Path(source).name
+    return name if Path(default).stem in name and Path(name).suffix == Path(default).suffix else default
 
 
 def import_render_folder(context, folder):
@@ -46,13 +65,16 @@ def import_render_folder(context, folder):
     return finish_steps(_import_steps(context, folder))
 
 
-def _import_steps(context, folder, modal=False):
+def _import_steps(context, folder, modal=False, look=None):
     render = resolve_render_folder(folder)
     ssp = context.scene.sub_scene_properties
-    lights = sorted((render / "light").glob("light*.nuanmb")) if (render / "light").is_dir() else []
-    shpcs = [render / f"{role}.shpcanim" for role in SHPC_ROLES]
-    cube = render / "reflection_cubemap.nutexb"
-    params = render / "render_param.prc"
+    form = stage_files.read_render_folder(render)
+    if look is None:
+        look = form.looks[0] if form.looks else ""
+    lights = stage_files.light_files(render)
+    shpcs = [form.file_for(role, look) or render / f"{role}.shpcanim" for role in SHPC_ROLES]
+    cube = form.file_for("cubemap", look) or render / "reflection_cubemap.nutexb"
+    params = form.file_for("params", look) or render / "render_param.prc"
     lut = render.parent / "lut" / "color_grading_lut.nutexb"
     report = []
 
@@ -76,21 +98,22 @@ def _import_steps(context, folder, modal=False):
             except Exception as error:
                 report.append((path.name, str(error)))
 
-        first = None
+        first, chosen = None, form.file_for("light", look)
         for path in lights:
             if not (yield from progress.before_item(done, path.name)):
                 break
             done += 1
             try:
                 collection, _count, _frames = light_nuanmb.import_stage_light(context, str(path), 1)
-                first = first or collection
+                if first is None or path == chosen:
+                    first = collection
                 report.append((f"light/{path.name}", "loaded"))
             except Exception as error:
                 report.append((f"light/{path.name}", str(error)))
         if not lights:
             report.append(("light/", "missing"))
         if first is not None:
-            light_nuanmb.set_active_light_set(context, first)
+            light_nuanmb.set_active_light_set(context, first, unchanged=True)
         if progress.cancel_requested:
             return report
 
@@ -125,6 +148,8 @@ def _import_steps(context, folder, modal=False):
         report.append(("../lut/" + lut.name, "loaded" if lut.is_file() else "missing"))
         progress.update(len(steps))
 
+    stprm = form.file_for("stprm", look)
+    ssp.stage_param_path = str(stprm or "")
     ssp.stage_render_folder = str(render)
     ssp.last_stage_light_dir = str(render / "light")
     ssp.last_stage_shpc_dir = str(render)
@@ -145,8 +170,9 @@ def _export_steps(context, folder, modal=False):
     out = Path(folder)
     ssp = context.scene.sub_scene_properties
     sets = light_nuanmb.light_set_collections()
-    roots = [(role, _shpc_root_for(context, role)) for role in SHPC_ROLES]
-    roots = [(role, root) for role, root in roots if root is not None]
+    roots = {}
+    for role, root in [*_shpc_roots(context), *_shpc_roots(context, every=True)]:
+        roots.setdefault(_grid_name(role, root), root)
     cube = ssp.stage_cubemap_path
     has_params = bool(context.scene.sub_stage_render_params_source)
     total = len(sets) + len(roots) + bool(cube) + has_params
@@ -175,8 +201,7 @@ def _export_steps(context, folder, modal=False):
             collection[light_nuanmb.SET_BASELINE_KEY] = light_nuanmb.light_set_digest(context, collection)
             report.append((f"light/{name}", "written"))
 
-        for role, root in roots:
-            name = f"{role}.shpcanim"
+        for name, root in roots.items():
             if not (yield from progress.before_item(done, name)):
                 return report
             done += 1
@@ -190,19 +215,20 @@ def _export_steps(context, folder, modal=False):
                 report.append((name, "written"))
 
         if cube:
-            if not (yield from progress.before_item(done, "reflection_cubemap.nutexb")):
+            if not (yield from progress.before_item(done, cube_name := _kept_name(cube, "reflection_cubemap.nutexb"))):
                 return report
             done += 1
             if not Path(cube).is_file():
                 raise ValueError(f"Reflection cube map is missing: {cube}")
-            _copy(cube, out / "reflection_cubemap.nutexb")
-            report.append(("reflection_cubemap.nutexb", "copied"))
+            _copy(cube, out / cube_name)
+            report.append((cube_name, "copied"))
 
         if has_params:
-            if not (yield from progress.before_item(done, "render_param.prc")):
+            name = _kept_name(context.scene.sub_stage_render_params_source, "render_param.prc")
+            if not (yield from progress.before_item(done, name)):
                 return report
             done += 1
-            report.append(("render_param.prc", render_param.export_render_params(context, out / "render_param.prc")))
+            report.append((name, render_param.export_render_params(context, out / name)))
         progress.update(total)
     return report
 
@@ -280,15 +306,20 @@ def file_status(context):
     rows = []
     for collection in light_nuanmb.light_set_collections():
         rows.append((f"light/{light_nuanmb.light_set_name(collection)}", "CHECKMARK"))
-    for role in SHPC_ROLES:
-        root = _shpc_root_for(context, role)
+    grids = dict(_shpc_roots(context))
+    for role in reversed(SHPC_ROLES):
+        root = grids.get(role)
         if root is None:
             rows.append((f"{role}.shpcanim", "X"))
         else:
-            rows.append((f"{role}.shpcanim", "MODIFIER" if shpcanim.shpc_changed(root) else "CHECKMARK"))
-    rows.append(("reflection_cubemap", "CHECKMARK" if ssp.stage_cubemap_path else "X"))
-    if context.scene.sub_stage_render_params_source:
-        rows.append(("render_param.prc", "MODIFIER" if render_param.render_params_changed(context) else "CHECKMARK"))
+            rows.append((_grid_name(role, root), "MODIFIER" if shpcanim.shpc_changed(root) else "CHECKMARK"))
+    cube = ssp.stage_cubemap_path
+    rows.append((_kept_name(cube, "reflection_cubemap.nutexb").removesuffix(".nutexb"), "CHECKMARK") if cube
+                else ("reflection_cubemap", "X"))
+    params = context.scene.sub_stage_render_params_source
+    if params:
+        rows.append((_kept_name(params, "render_param.prc"),
+                     "MODIFIER" if render_param.render_params_changed(context) else "CHECKMARK"))
     else:
         rows.append(("render_param.prc", "X"))
     rows.append(("color_grading_lut (preview)", "CHECKMARK" if ssp.stage_lut_path else "X"))

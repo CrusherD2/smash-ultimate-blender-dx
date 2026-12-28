@@ -364,7 +364,8 @@ def shan_to_json(shan: Shan) -> str:
                 for cell in tpcb.cells
             ],
         })
-    return json.dumps(payload, separators=(",", ":"))
+    # One cell per line: Blender's text blocks take minutes to store one very long line.
+    return json.dumps(payload, separators=(",", ":")).replace('{"r":', '\n{"r":')
 
 
 def shan_from_json(text: str, original_bytes: bytes = b"") -> Shan:

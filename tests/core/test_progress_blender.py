@@ -189,7 +189,7 @@ with tempfile.TemporaryDirectory() as directory:
         progress._stack[0].request_cancel()
         report = progress.finish_steps(steps)
         assert report[-1] == ('light/light0.nuanmb', 'loaded')
-        activate.assert_called_once_with(bpy.context, collection)
+        activate.assert_called_once_with(bpy.context, collection, unchanged=True)
 assert not progress.operation_in_progress()
 
 # Non-cancellable BatchOperator steps ignore ESC presses rather than aborting.

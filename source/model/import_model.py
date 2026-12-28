@@ -1070,8 +1070,12 @@ def import_model_folder_silent(
     target_collection: bpy.types.Collection | None = None,
     *,
     armature_name: str | None = None,
+    skeleton_required: bool = True,
 ):
     """Import an SSBU model folder without mutating UI panels, active object, or mode.
+
+    Stage models can lack a skeleton; ``skeleton_required=False`` gives those an
+    armature without bones.
 
     Returns ``(armature, meshes)`` on success or ``(None, [])`` if required files
     are missing or import fails.
@@ -1085,7 +1089,7 @@ def import_model_folder_silent(
     nusktb_path = _pick_model_file(folder, ".nusktb")
     numatb_path = _pick_model_file(folder, ".numatb")
     nuhlpb_path = _pick_model_file(folder, ".nuhlpb")
-    if not (numdlb_path and numshb_path and nusktb_path and numatb_path):
+    if not (numdlb_path and numshb_path and numatb_path and (nusktb_path or not skeleton_required)):
         return None, []
 
     reporter = _SilentImportReporter()
@@ -1127,7 +1131,8 @@ def import_model_folder_silent(
 
         ssbh_model = ssbh_data_py.modl_data.read_modl(str(numdlb_path))
         ssbh_mesh = ssbh_data_py.mesh_data.read_mesh(str(numshb_path))
-        ssbh_skel = ssbh_data_py.skel_data.read_skel(str(nusktb_path))
+        ssbh_skel = (ssbh_data_py.skel_data.read_skel(str(nusktb_path)) if nusktb_path
+                     else ssbh_data_py.skel_data.SkelData())
 
         if ssbh_skel is not None:
             armature = create_armature(reporter, ssbh_skel, context)

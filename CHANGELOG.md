@@ -10,6 +10,26 @@ The updater shows every section newer than the user's installed version, and
 the "What's New" popup shows them once after the update installs. Sections
 that aren't headed by a version number (like "Unreleased") are never shown.
 
+## Unreleased
+
+- Import Stage (Stage tab) loads a whole stage in one go: every model with its motion, lights, ambient light, reflections, color grading, and render params. A dropdown lists the stages of your game dump by name, and Import Custom Stage opens a stage or mod folder.
+- Stages with several areas, seasons, or rooms get a Look menu that switches models and lighting together and keeps your edits. Remove Stage takes the whole stage out again without touching your other objects.
+- Smash Viewport (Windows) shows stages with their own ambient light, color correction, bloom, and background color, and plays each stage model's material animation.
+- Stages play much faster in Smash Viewport (Windows), often close to 60 fps. Fast Playback lets the renderer play the clips of stage models directly, and gives a model back to Blender as soon as you edit it.
+- Importing a stage sets the scene to 60 fps, the game's speed, if it still has Blender's default of 24.
+- Adding a fighter to a stage no longer reloads the stage.
+- Import Render Folder reads stages that number or name their lighting files, and export keeps those names.
+- Smash Viewport (Windows) uses SSBH Studio's renderer, which runs the game's own material shaders, so skin, metal, hair, and glow look much closer to the game.
+- Smash Viewport opens in about 1 second instead of 8 and uses about 40% less graphics memory. The first load of a model can take up to about a second longer.
+- Soft edges and glowing effects blend over the 3D View background, and copied photos keep them.
+- The floor grid no longer shows through characters while an animation plays in Smash Viewport.
+- Switching workspace while an animation plays no longer leaves models hidden in the workspace you left.
+- Saving or turning off Smash Viewport no longer unhides or unlocks meshes you hid or made unselectable.
+- Smash Viewport switches the scene to the Standard view transform so colors match the game, and gives your own setting back when you turn it off.
+- Smash Viewport shows stage light changes right away, and a missing or broken light file resets to the default lights.
+- Material animations stay in step with the pose when you change the playback range.
+- Smash Viewport picks up a second character's files after you export them again, and returns to your previous render engine after undo or reopening a file.
+
 ## 0.9.3 - 2026-12-23
 
 - Animation export runs about 4.5x faster, or 2.5x with a live IK rig.

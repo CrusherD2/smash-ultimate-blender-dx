@@ -24,6 +24,7 @@ DATA_MARKER = "sub_shpc_data_text"
 GAIN_MARKER = "sub_shpc_display_gain"
 FRAME_MARKER = "sub_shpc_last_key"
 BASELINE_MARKER = "sub_shpc_baseline"
+KEYS_MARKER = "sub_shpc_key_frames"
 
 
 def find_shpc_root(context):
@@ -95,13 +96,18 @@ def _store_shan(root, shan: shpc_format.Shan):
     if shan.original_bytes:
         root[BYTES_MARKER] = _write_text(
             root.get(BYTES_MARKER) or f"{prefix}_bin",
-            base64.b64encode(shan.original_bytes).decode("ascii"),
+            base64.encodebytes(shan.original_bytes).decode("ascii"),
         )
 
 
 def _data_digest(root) -> str:
     import hashlib
     return hashlib.sha1(_read_text(root.get(DATA_MARKER, "")).encode("utf-8")).hexdigest()
+
+
+def grid_text(root) -> str:
+    """The stored grid, as text that changes with every edit to it."""
+    return _read_text(root.get(DATA_MARKER, ""))
 
 
 def shpc_changed(root) -> bool:
@@ -234,6 +240,7 @@ def refresh_shpc_preview_object(root, frame: float):
     if not shan.tpcbs:
         return
     key_index, tpcb = shpc_format.tpcb_for_frame(shan, frame)
+    root[KEYS_MARKER] = [int(start) for start in shan.starting_frames]
     mesh_obj = find_shpc_mesh(root)
     if mesh_obj is None:
         return
@@ -328,6 +335,13 @@ def export_shpcanim(context, filepath: str, root=None):
     root = root or find_shpc_root(context)
     if root is None:
         raise ValueError("No imported SHPC grid found. Import a .shpcanim first.")
+    result = write_edited_grid(root, filepath)
+    root["sub_shpc_source"] = filepath
+    return result
+
+
+def write_edited_grid(root, filepath: str):
+    """Write the grid with its intensity, tint and painted colors. Returns (keyframes, cells)."""
     shan = _load_shan(root)
     if not shan.tpcbs:
         raise ValueError("SHPC object has no grid data")
@@ -342,7 +356,6 @@ def export_shpcanim(context, filepath: str, root=None):
 
     shan.original_bytes = _original_bytes(root)
     shpc_format.write_shpcanim(filepath, shan)
-    root["sub_shpc_source"] = filepath
     return len(shan.tpcbs), shan.tpcbs[0].grid_cell_count
 
 
@@ -456,11 +469,17 @@ def shpc_frame_change(scene):
     if is_sampling():
         return
     for obj in scene.objects:
-        if not obj.get(ROOT_MARKER):
+        if obj.type != "EMPTY" or not obj.get(ROOT_MARKER):
             continue
         settings = getattr(obj, "sub_shpc", None)
         if settings is None or not settings.sync_scene_frame:
             continue
+        # Reading a stage's grid takes a while, so only do it when another one starts.
+        starts = obj.get(KEYS_MARKER)
+        if starts is not None:
+            passed = [index for index, start in enumerate(starts) if scene.frame_current >= start]
+            if (passed[-1] if passed else 0) == obj.get(FRAME_MARKER):
+                continue
         try:
             refresh_shpc_preview_object(obj, scene.frame_current)
         except Exception:

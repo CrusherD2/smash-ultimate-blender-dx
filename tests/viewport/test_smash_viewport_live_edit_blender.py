@@ -64,7 +64,7 @@ update_mesh()
 assert 'sub_smash_live_edit_preview' not in data
 assert vp._mesh_live_preview(obj, arm)
 assert not vp._gpu_covers_mesh(obj, arm)
-assert native_visibility() == (['Body'], [0], [0])
+assert native_visibility() == ([0], ['Body'], [0], [0])
 assert obj in list(vp._iter_blender_shade_meshes_now(bpy.context, True))
 first = vp._shade_cache_entry(obj, bpy.context, None, False)
 assert np.max(first[1][0][0][:, 0]) == 2.0
@@ -90,7 +90,7 @@ assert extra_fingerprint() == editing_extra
 # Old blend files must not keep the entire character in simplified shading.
 data['sub_smash_live_edit_preview'] = True
 assert not vp._mesh_live_preview(obj, arm)
-assert native_visibility() == (['Body'], [0], [1])
+assert native_visibility() == ([0], ['Body'], [0], [1])
 assert obj not in list(vp._iter_blender_shade_meshes_now(bpy.context, True))
 assert len(data.vertices) == 4 and max(vertex.co.x for vertex in data.vertices) == 4.0
 # A second copy sharing GPU mesh ids stays native while the edited character is hidden.
@@ -122,11 +122,11 @@ bpy.context.view_layer.objects.active = arm
 bpy.ops.object.mode_set(mode='EDIT')
 arm.data.edit_bones['Hip'].head.x += 0.4
 assert vp._mesh_live_preview(obj, arm)
-assert native_visibility() == (['Body'], [0], [0])
+assert native_visibility() == ([0], ['Body'], [0], [0])
 assert obj in list(vp._iter_blender_shade_meshes_now(bpy.context, True))
 bpy.ops.object.mode_set(mode='OBJECT')
 assert not vp._mesh_live_preview(obj, arm)
-assert native_visibility() == (['Body'], [0], [1])
+assert native_visibility() == ([0], ['Body'], [0], [1])
 # Shared GPU presentation must still draw the live edit layer at full resolution.
 prepared = (1, 1920, 1080, False, None, None, False)
 with patch.object(vp, '_viewport_enabled', return_value=True), patch.object(vp, '_prepare_preview', return_value=prepared), patch.object(vp, '_viewport_pixel_size', return_value=(1920, 1080)), patch.object(vp, '_fill_viewport_color'), patch.object(vp, '_gpu_covers_scene', return_value=True), patch.object(vp, '_has_live_edit_preview', return_value=True), patch.object(vp, 'gl_present_supported', return_value=True), patch.object(vp, '_gpu_failed', False), patch.object(vp, '_lib', SimpleNamespace(ssbh_preview_present_gl=Mock(return_value=0))), patch.object(vp, '_draw_blender_meshes') as draw:
