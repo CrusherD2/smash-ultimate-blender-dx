@@ -16,6 +16,7 @@ from bpy.types import Operator
 from mathutils import Matrix, Vector
 import numpy as np
 
+from ..core.blender_compat import is_armature_bone_selected
 from ..core.param_labels import deferred_hash_labels
 from ..core.progress import SHOW_PROGRESS, BatchOperator, Progress
 from ..model.tools import create_meshes
@@ -660,7 +661,7 @@ class SUB_OT_swing_group_chain_add(Operator, _ArmaturePoll):
             index = ssd.active_swing_bone_chain_index
             picked = [chains[index]] if 0 <= index < len(chains) else []
         else:
-            selected = {bone.name for bone in arm_data.bones if bone.select}
+            selected = {bone.name for bone in arm_data.bones if is_armature_bone_selected(context.object, bone)}
             picked = [chain for chain in chains if any(b.name in selected for b in chain.swing_bones)]
         picked = [chain for chain in picked if group.chains.find(chain.name) == -1]
         if not picked:

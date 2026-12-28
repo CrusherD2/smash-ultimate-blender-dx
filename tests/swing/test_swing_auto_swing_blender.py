@@ -85,6 +85,18 @@ group.swing_type = 'CUSTOM'
 assert not group.use_vanilla_physics and not group.connect_chains
 group.swing_type = 'SKIRT'
 
+# Chains can also be picked by their bones in the viewport.
+other = ssd.swing_groups.add()
+other.name, ssd.active_swing_group_index = 'Other', 1
+for pose_bone in arm.pose.bones:
+    pose_bone.select = pose_bone.name == 'S_SkirtB2'
+assert bpy.ops.sub.swing_group_chain_add(source='SELECTED') == {'FINISHED'}
+assert [chain.name for chain in ssd.swing_groups[1].chains] == [ssd.swing_bone_chains[1].name]
+ssd.swing_groups.clear()
+assert auto.detect_groups(arm.data) == 2
+group = ssd.swing_groups[0]
+ssd.active_swing_group_index = 0
+
 
 def values(chain):
     return [(tuple(bone.angle_z), tuple(bone.angle_y), bone.goal_strength, bone.inertial_mass, bone.local_gravity,
