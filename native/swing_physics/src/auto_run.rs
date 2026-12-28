@@ -26,7 +26,6 @@ use crate::swing::{
         setup::ChainInput,
         trial::ChainScore,
     },
-    is_valid_transform,
     prc::SwingPrc,
 };
 
@@ -213,9 +212,6 @@ fn read(request: &[u8], data: &[u8], swing: &[u8]) -> Result<Input, String> {
             .chunks_exact(16)
             .map(|m| Mat4::from_cols_array(m.try_into().unwrap()))
             .collect();
-        if matrices.iter().any(|&m| !is_valid_transform(m)) {
-            return Err("Animated bone matrices must be finite and invertible".into());
-        }
         let frames = matrices.chunks_exact(count).map(<[Mat4]>::to_vec).collect();
         poses.push((pose.name, frames));
     }

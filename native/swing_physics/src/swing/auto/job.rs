@@ -400,21 +400,46 @@ impl Prepared {
 
     /// Plays every clip with the chains of one group from `swing`.
     pub fn judge(&self, group: usize, swing: &SwingPrc) -> Option<Vec<Score>> {
+        self.judge_cancellable(group, swing, None)
+    }
+
+    fn judge_cancellable(
+        &self,
+        group: usize,
+        swing: &SwingPrc,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<Vec<Score>> {
         let part = self.part(group, swing)?;
         let trial = self.trial(group);
         self.clips
             .par_iter()
-            .map(|clip| trial.run(Some(&part), clip, false, false, None).ok())
+            .map(|clip| {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    return None;
+                }
+                trial.run(Some(&part), clip, false, false, None).ok()
+            })
             .collect()
     }
 
     /// Plays every clip with all of `swing` at once, like the game does with the file, and
     /// judges the groups of the run. Only right before the first [Self::bake].
     pub fn judge_file(&self, swing: &SwingPrc) -> Option<Vec<Vec<Score>>> {
+        self.judge_file_cancellable(swing, None)
+    }
+
+    fn judge_file_cancellable(
+        &self,
+        swing: &SwingPrc,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<Vec<Vec<Score>>> {
         let scores: Vec<Vec<Score>> = self
             .clips
             .par_iter()
             .map(|clip| {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    return None;
+                }
                 let mut simulation = Simulation::new(Some(swing), &self.slim.skel, clip).ok()?;
                 let mut judges: Vec<Judge> = (0..self.own)
                     .map(|group| Judge::new(self.trial(group), false, false))
@@ -434,6 +459,10 @@ impl Prepared {
 
     /// Makes the movement of a finished group part of the clips, for the ones on top of it.
     pub fn bake(&mut self, group: usize, swing: &SwingPrc) {
+        self.bake_cancellable(group, swing, None);
+    }
+
+    fn bake_cancellable(&mut self, group: usize, swing: &SwingPrc, cancel: Option<&AtomicBool>) {
         if self.stack.iter().all(|s| s.0 != group) {
             return;
         }
@@ -442,6 +471,9 @@ impl Prepared {
         };
         let (slim, chains) = (&self.slim, &self.groups[group].chains);
         self.clips.par_iter_mut().for_each(|clip| {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return;
+            }
             let solved = Simulation::new(Some(&part), &slim.skel, clip).and_then(|mut s| {
                 let steps = clip.frames.iter().enumerate();
                 steps.map(|(tick, frame)| s.step(tick, frame)).collect()
@@ -653,7 +685,10 @@ pub fn run(
     let size = |g: &Group| 4.0 + g.chains.iter().map(Vec::len).sum::<usize>() as f32;
     let all: f32 = prepared.groups[..prepared.own].iter().map(size).sum();
     let mut done = 0.0;
-    let mut original = input.current.as_ref().and_then(|c| prepared.judge_file(c));
+    let mut original = input
+        .current
+        .as_ref()
+        .and_then(|c| prepared.judge_file_cancellable(c, Some(&progress.cancel)));
     progress.check()?;
     // Shapes in the file after the run: first the ones of chains that are not part of it.
     let mut shapes = input.current.as_ref().map_or(0, |current| {
@@ -669,8 +704,9 @@ pub fn run(
     for index in layers::inside_out(&prepared.stack, prepared.groups.len()) {
         if index >= prepared.own {
             if let Some(current) = &input.current {
-                prepared.bake(index, current);
+                prepared.bake_cancellable(index, current, Some(&progress.cancel));
             }
+            progress.check()?;
             continue;
         }
         let rig = &prepared.rig;

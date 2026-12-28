@@ -566,7 +566,11 @@ impl<'a> Simulation<'a> {
             let parent = self.skel.bones[pose.model_index]
                 .parent_index
                 .map_or(Mat4::IDENTITY, |i| animated[i]);
-            let local = parent.inverse() * animated[pose.model_index];
+            let local = if parent.determinant().abs() > 1e-12 {
+                parent.inverse() * animated[pose.model_index]
+            } else {
+                Mat4::IDENTITY
+            };
             pose.local_translation = local.w_axis.truncate();
             pose.local_rotation = basis_rotation(local);
         }
@@ -696,7 +700,12 @@ impl<'a> Judge<'a> {
         for tip in &mut self.tips {
             let count = trial.group.chains[tip.chain].len() as f32;
             let world = solved[tip.bone];
-            let now = binding::point(animated[tip.body].inverse() * world, tip.local);
+            let body_mat = animated[tip.body];
+            let now = if body_mat.determinant().abs() > 1e-12 {
+                binding::point(body_mat.inverse() * world, tip.local)
+            } else {
+                tip.last
+            };
             let chain = &mut score.chains[tip.chain];
             if tick >= SETTLE {
                 let posed = animated[tip.bone].x_axis.normalize_or_zero();

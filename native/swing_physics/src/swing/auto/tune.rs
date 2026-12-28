@@ -88,7 +88,7 @@ pub struct Tuner<'a> {
     pub progress: &'a (dyn Fn(f32) + Sync),
     /// Mirror of every body part.
     parts: Vec<usize>,
-    tests: Vec<usize>,
+    pub(super) tests: Vec<usize>,
     /// The values the plan started with.
     base: Plan,
     /// How the cloth moves with the starting values and nothing in its way: sway and rise
@@ -188,18 +188,31 @@ impl<'a> Tuner<'a> {
         plan.to_swing(self.rig(), self.group(), |i| Hash40(i as u64 + 1))
     }
 
-    /// Every clip, for choosing the tests and for the report.
-    pub fn all(&self, plan: Option<&Plan>, contacts: bool) -> Result<Vec<Score>, String> {
-        let swing = plan.map(|p| self.swing(p));
-        self.clips
+    /// Every clip, for choosing the tests. Clips that can't be simulated score nothing and are
+    /// no longer tests, since no plan could do better there. Fails if that is all of them.
+    pub(super) fn all(&mut self, plan: &Plan) -> Result<Vec<Score>, String> {
+        let swing = self.swing(plan);
+        let runs: Vec<Result<Score, String>> = self
+            .clips
             .par_iter()
             .map(|clip| {
                 if self.cancel.load(Ordering::Relaxed) {
                     return Err(super::CANCELLED.to_owned());
                 }
-                self.trial.run(swing.as_ref(), clip, contacts, false, None)
+                self.trial.run(Some(&swing), clip, true, false, None)
             })
-            .collect()
+            .collect();
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(super::CANCELLED.to_owned());
+        }
+        let Some(works) = runs.iter().position(Result::is_ok) else {
+            return runs.into_iter().collect();
+        };
+        self.tests.retain(|&clip| runs[clip].is_ok());
+        if self.tests.is_empty() {
+            self.tests.push(works);
+        }
+        Ok(runs.into_iter().map(Result::unwrap_or_default).collect())
     }
 
     /// Small costs for being unlike the vanilla values or needlessly complex, so that
@@ -695,8 +708,16 @@ impl<'a> Tuner<'a> {
             .collect();
         let placed: Vec<_> = new
             .par_iter()
-            .map(|&clip| (clip, self.trial.obstacles(&self.clips[clip])))
+            .filter_map(|&clip| {
+                if self.cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                Some((clip, self.trial.obstacles(&self.clips[clip])))
+            })
             .collect();
+        if self.cancel.load(Ordering::Relaxed) {
+            return;
+        }
         self.obstacles.extend(placed);
         let base = self.base.clone();
         let runs = self.play(std::slice::from_ref(&base), &new).remove(0);
@@ -761,7 +782,7 @@ impl<'a> Tuner<'a> {
                 .map(|c| part_cost(c, island))
                 .collect();
             for (change, result) in list.iter().zip(&results) {
-                memory.insert((i, change.key), result / now);
+                memory.insert((i, change.key), result / now.max(1e-6));
             }
             orders.push(best_first(&results, now));
         }
@@ -810,7 +831,7 @@ impl<'a> Tuner<'a> {
             .map(|c| c.iter().sum())
             .collect();
         for (change, result) in list.iter().zip(&results) {
-            memory.insert((shared, change.key), result / now);
+            memory.insert((shared, change.key), result / now.max(1e-6));
         }
         let order = best_first(&results, now);
         let mut sum = plan.clone();
@@ -841,7 +862,7 @@ impl<'a> Tuner<'a> {
             }
         };
         let mut plan = self.base.clone();
-        let scores = self.all(Some(&plan), true)?;
+        let scores = self.all(&plan)?;
         // Large groups take longer per run and have more chains to learn from.
         let large = self.group().chains.len() > 12;
         let count = if large { TEST_CLIPS / 2 } else { TEST_CLIPS };
@@ -857,7 +878,7 @@ impl<'a> Tuner<'a> {
                 scores.clone()
             } else {
                 // Look at every animation again and add the ones that are still bad.
-                let scores = self.all(Some(&plan), true)?;
+                let scores = self.all(&plan)?;
                 pick(self.clips, &scores, ADDED_CLIPS, &mut self.tests);
                 self.learn_sway();
                 scores
@@ -891,7 +912,7 @@ impl<'a> Tuner<'a> {
                 self.pass(&mut plan, &mut cost, &mut memory, full);
                 check()?;
                 let after: f32 = cost.iter().sum();
-                if before - after < before * 0.015 {
+                if before - after <= before * 0.015 {
                     if full {
                         break;
                     }
@@ -935,6 +956,9 @@ pub fn choose(
             .tests
             .par_iter()
             .map(|&clip| {
+                if cancel.load(Ordering::Relaxed) {
+                    return (clip, Err(super::CANCELLED.to_owned()));
+                }
                 (
                     clip,
                     trial.run(Some(&swing), &clips[clip], true, true, None),
@@ -942,7 +966,11 @@ pub fn choose(
             })
             .collect();
         for (clip, score) in met {
-            scores[clip] = score?;
+            match score {
+                Ok(s) => scores[clip] = s,
+                Err(err) if err == super::CANCELLED => return Err(err),
+                Err(_) => {}
+            }
         }
         let mut starts = vec![base.clone()];
         starts.extend([0.3, 0.1, 0.03].map(|share| tuner.assign(base, &scores, share)));

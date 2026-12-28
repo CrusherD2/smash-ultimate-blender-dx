@@ -6,7 +6,8 @@ use super::{
     plan::Options,
     reference::{self, BoneValues, Kind},
     scene::Clip,
-    setup::ChainInput,
+    setup::{self, ChainInput},
+    tune::Tuner,
 };
 use crate::swing::prc::{RotateOrder, SwingBone, SwingPrc};
 use glam::{Mat4, Quat, Vec3};
@@ -16,7 +17,7 @@ use ssbh_data::{
     prelude::*,
     skel_data::{BillboardType, BoneData},
 };
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 struct Model {
     skel: SkelData,
@@ -489,6 +490,32 @@ fn a_run_can_be_cancelled() {
     progress.cancel.store(true, Ordering::Relaxed);
     let result = job::run(&model.input(chains), &progress, |_| true);
     assert_eq!(result.unwrap_err(), CANCELLED);
+}
+
+#[test]
+fn clips_that_fail_are_not_tested() {
+    let mut model = Model::new();
+    let chains = model.skirt(true);
+    let prepared = Prepared::new(&model.input(chains), &Progress::default()).unwrap();
+    let any: &dyn Fn(&reference::Reference) -> bool = &|_| true;
+    let plan = setup::first_plans(&prepared.rig, &prepared.groups[0], &prepared.seams[0], any)
+        .remove(0)
+        .0;
+    let mut clips = Clip::rest(&prepared.rig, &prepared.slim);
+    let cancel = AtomicBool::new(false);
+    let ruin = |clip: &mut Clip| clip.frames[20].worlds.fill(Mat4::NAN);
+    ruin(&mut clips[1]);
+    {
+        let mut tuner = Tuner::new(prepared.trial(0), &clips, plan.clone(), &cancel, &|_| {});
+        tuner.tests = vec![1];
+        let scores = tuner.all(&plan).unwrap();
+        assert_eq!(scores.len(), clips.len());
+        assert_eq!(tuner.tests, [0]);
+    }
+    // Without any clip that works there is nothing to tune with.
+    clips.iter_mut().for_each(ruin);
+    let mut tuner = Tuner::new(prepared.trial(0), &clips, plan, &cancel, &|_| {});
+    assert_ne!(tuner.run().err().unwrap(), CANCELLED);
 }
 
 #[test]

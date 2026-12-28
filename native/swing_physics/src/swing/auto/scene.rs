@@ -149,11 +149,19 @@ impl Clip {
         for &bone in chains.iter().flatten() {
             own[slim.index[bone]] = true;
         }
-        // Bones that hang on the chains, from the top down.
-        let depth = |i: usize| std::iter::successors(Some(i), |&i| parent(i)).count();
+        // Bones that hang on the chains, from the top down (bounded against cyclic skeletons).
+        let max_steps = slim.kept.len();
+        let depth = |i: usize| {
+            std::iter::successors(Some(i), |&i| parent(i))
+                .take(max_steps)
+                .count()
+        };
         let mut below: Vec<usize> = (0..own.len())
             .filter(|&i| {
-                !own[i] && std::iter::successors(parent(i), |&i| parent(i)).any(|i| own[i])
+                !own[i]
+                    && std::iter::successors(parent(i), |&i| parent(i))
+                        .take(max_steps)
+                        .any(|i| own[i])
             })
             .collect();
         below.sort_by_key(|&i| depth(i));
@@ -163,7 +171,9 @@ impl Clip {
                 frame.worlds[i] = solved[i];
             }
             for &i in &below {
-                if let Some(above) = parent(i) {
+                if let Some(above) = parent(i)
+                    && old[above].determinant().abs() > 1e-12
+                {
                     frame.worlds[i] = frame.worlds[above] * old[above].inverse() * old[i];
                 }
             }

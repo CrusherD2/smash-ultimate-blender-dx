@@ -146,6 +146,11 @@ impl State {
     fn validate(&self, frame: &Frame<'_>) -> Result<(), StepError> {
         let count = self.bodies.len();
         if frame.animated_worlds.iter().any(|m| !m.is_finite())
+            || frame
+                .walls
+                .iter()
+                .flat_map(|w| w.0.iter().flatten())
+                .any(|w| !w.point.is_finite() || !w.normal.is_finite())
             || frame.wind.iter().any(|v| !v.is_finite())
             || !frame.gravity.is_finite()
             || !frame.motion.is_finite()
@@ -170,6 +175,11 @@ impl State {
                 .poses
                 .iter()
                 .any(|p| p.model_index >= frame.animated_worlds.len())
+            || frame
+                .walls
+                .iter()
+                .flat_map(|w| w.0.iter().flatten())
+                .any(|w| w.bone >= frame.animated_worlds.len())
             || self.chains.iter().any(|c| {
                 c.bones.is_empty()
                     || c.bones.iter().any(|&i| i >= count)

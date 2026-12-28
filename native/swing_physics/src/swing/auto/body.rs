@@ -323,8 +323,23 @@ impl Part {
     }
 
     fn ellipsoid(&self) -> Fit {
+        if self.shell.is_empty() {
+            return Fit::Ellipsoid {
+                bone: self.bone,
+                center: Vec3::ZERO,
+                axes: Vec3::splat(1e-2),
+            };
+        }
         let bound = |axis: Vec3| {
-            let mut values: Vec<f32> = self.shell.iter().map(|p| p.dot(axis)).collect();
+            let mut values: Vec<f32> = self
+                .shell
+                .iter()
+                .map(|p| p.dot(axis))
+                .filter(|v| v.is_finite())
+                .collect();
+            if values.is_empty() {
+                return (0.0, 1e-2);
+            }
             values.sort_by(f32::total_cmp);
             let at = |f: f32| values[((values.len() - 1) as f32 * f) as usize];
             ((at(0.02) + at(0.98)) * 0.5, (at(0.98) - at(0.02)) * 0.5)
@@ -386,7 +401,10 @@ impl Body {
             let parent = rig.body[rig.parents[at]?];
             let inside_head = || {
                 let mut up = Some(at);
-                while let Some(i) = up {
+                for _ in 0..rig.names.len() {
+                    let Some(i) = up else {
+                        break;
+                    };
                     if rig.names[i] == "head" {
                         return true;
                     }
@@ -408,15 +426,19 @@ impl Body {
             (0..rig.names.len()).map(|i| Self::owner(rig, i)).collect();
         let owner = |vertex: u32| {
             let weights = &skin.weights[vertex as usize];
-            let cloth: f32 = weights.iter().filter(|w| is_swing[w.0]).map(|w| w.1).sum();
+            let cloth: f32 = weights
+                .iter()
+                .filter(|w| w.1 > 0.0 && is_swing.get(w.0).copied().unwrap_or(false))
+                .map(|w| w.1)
+                .sum();
             if cloth >= 0.5 {
                 return None;
             }
             weights
                 .iter()
-                .filter(|w| w.1 > 0.0 && !is_swing[w.0])
+                .filter(|w| w.1 > 0.0 && !is_swing.get(w.0).copied().unwrap_or(false))
                 .max_by(|a, b| a.1.total_cmp(&b.1))
-                .and_then(|w| owners[w.0])
+                .and_then(|w| owners.get(w.0).copied().flatten())
         };
         let mut points: HashMap<usize, Vec<Vec3>> = HashMap::new();
         let spacing = rig.height * 0.02;

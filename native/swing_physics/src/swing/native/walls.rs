@@ -71,19 +71,19 @@ pub fn rest_worlds(skel: &SkelData) -> Vec<Mat4> {
 /// and the bone the wall hangs on. Planes have no surface point of their own.
 fn surface(shape: &LocalShape, rest: &[Mat4], tail: Vec3) -> Option<(usize, Vec3, Vec3)> {
     let round = |bone: usize, center: Vec3, radius: f32| {
-        let normal = (tail - center).normalize_or_zero();
-        (bone, center + normal * radius, normal)
+        let normal = (tail - center).try_normalize()?;
+        Some((bone, center + normal * radius, normal))
     };
     match *shape {
         LocalShape::Sphere {
             bone,
             center,
             radius,
-        } => Some(round(bone, binding::point(rest[bone], center), radius)),
+        } => round(bone, binding::point(rest[bone], center), radius),
         // The game treats an ellipsoid as a sphere with its X radius here.
         LocalShape::Ellipsoid {
             bone, center, axes, ..
-        } => Some(round(bone, binding::point(rest[bone], center), axes.x)),
+        } => round(bone, binding::point(rest[bone], center), axes.x),
         // Only the start radius is used, even when the capsule is tapered.
         LocalShape::Capsule {
             start,
@@ -101,7 +101,7 @@ fn surface(shape: &LocalShape, rest: &[Mat4], tail: Vec3) -> Option<(usize, Vec3
             } else {
                 0.0
             };
-            Some(round(start, a + axis * t, start_radius))
+            round(start, a + axis * t, start_radius)
         }
         LocalShape::Oval {
             start,
@@ -119,7 +119,7 @@ fn surface(shape: &LocalShape, rest: &[Mat4], tail: Vec3) -> Option<(usize, Vec3
             if sum <= 0.0 {
                 return None;
             }
-            let normal = (to_a.normalize_or_zero() + to_b.normalize_or_zero()).normalize_or_zero();
+            let normal = (to_a.normalize_or_zero() + to_b.normalize_or_zero()).try_normalize()?;
             let foot = a + (b - a) * (to_a.length() / sum);
             Some((start, foot + (tail - foot) * (major / sum), normal))
         }
@@ -150,19 +150,19 @@ pub fn build<'a>(rest: &[Mat4], tail: Vec3, shapes: impl Iterator<Item = &'a Loc
             }
         }
     }
-    let mut walls =
-        faces
-            .iter()
-            .zip(kept)
-            .filter(|(_, kept)| *kept)
-            .map(|(&(bone, point, normal), _)| {
-                let inverse = rest[bone].inverse();
-                Wall {
-                    bone,
-                    point: inverse.transform_point3(point),
-                    normal: inverse.transform_vector3(normal),
-                }
-            });
+    let mut walls = faces.iter().zip(kept).filter(|(_, kept)| *kept).filter_map(
+        |(&(bone, point, normal), _)| {
+            if rest[bone].determinant().abs() <= 1e-12 {
+                return None;
+            }
+            let inverse = rest[bone].inverse();
+            Some(Wall {
+                bone,
+                point: inverse.transform_point3(point),
+                normal: inverse.transform_vector3(normal),
+            })
+        },
+    );
     Walls([walls.next(), walls.next()])
 }
 
