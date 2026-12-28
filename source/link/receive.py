@@ -16,11 +16,9 @@ from .anim_state import remember_item
 EXPORT_FOLDER_KEY = 'sub_link_export_folder'
 
 POLL_SECONDS = 0.25
-CLAIM_SECONDS = 2.0
 
 _listener = None
 _waiting = []
-_polls = 0
 
 _HUB_TABS = {'model': 'MODEL', 'anim': 'ANIM', 'swing': 'RIG', 'light': 'STAGE', 'shpc': 'STAGE'}
 
@@ -218,13 +216,9 @@ def open_request(request):
 
 
 def _poll():
-    global _polls
     if _listener is None:
         return None
     try:
-        _polls += 1
-        if _polls % int(CLAIM_SECONDS / POLL_SECONDS) == 0:
-            _listener.reclaim()
         while not _listener.requests.empty():
             _waiting.append(_listener.requests.get_nowait())
         # A running import or export owns the scene until it finishes.

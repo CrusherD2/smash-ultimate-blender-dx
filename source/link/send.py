@@ -14,6 +14,7 @@ from bpy.utils import previews
 from ..core.addon_preferences import (
     configured_model_export_folder, get_addon_preferences, model_export_folder, model_source_folder,
 )
+from ..core.game_files import is_extracted
 from ..core.progress import finish_steps
 from ..core.user_state import load_state, update_state
 from . import protocol, window_focus
@@ -151,7 +152,12 @@ def set_target_folder(kind, block, folder, context):
 
 
 def is_read_only(folder, context):
-    """True inside the game dump set here or in SSBH Studio, which is never written to."""
+    """True inside the game dump set here or in SSBH Studio, or what was extracted from a data.arc.
+
+    Those are never written to.
+    """
+    if is_extracted(folder):
+        return True
     prefs = get_addon_preferences(context)
     dumps = [bpy.path.abspath(prefs.game_dump_folder)] if prefs is not None and prefs.game_dump_folder else []
     studio = protocol.read_record(protocol.STUDIO).get('read_only')

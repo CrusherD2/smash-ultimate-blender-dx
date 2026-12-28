@@ -63,6 +63,11 @@ def drawn(draw, alignment='RIGHT'):
 
 assert drawn(send.draw_top_bar) == [], 'nothing to open: no button'
 
+# What was extracted from a data.arc is never written to.
+game_files = importlib.import_module(MODULE + '.source.core.game_files')
+assert send.is_read_only(str(game_files.cache_folder() / 'arc/fighter/x/model/body/c00'), context)
+assert not send.is_read_only(link_dir.name, context)
+
 folders = [Path(p) for p in os.environ.get('SUB_TEST_MODEL_DIRS', '').split(os.pathsep) if p.strip()]
 if not folders:
     print('LINK MODEL TEST SKIPPED: set SUB_TEST_MODEL_DIRS to a model folder')

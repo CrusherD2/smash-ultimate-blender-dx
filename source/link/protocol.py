@@ -26,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 STUDIO = 'studio'
@@ -34,6 +35,7 @@ BLENDER = 'blender'
 MAX_MESSAGE = 1024 * 1024
 TIMEOUT = 3.0
 INBOX_MAX_AGE = 10 * 60
+CLAIM_SECONDS = 2.0
 
 
 class NotRunning(Exception):
@@ -81,6 +83,17 @@ def _write_json(path, value):
 
 def read_record(app) -> dict:
     return _read_json(link_folder() / f'{app}.json')
+
+
+def _is_listening(port) -> bool:
+    if type(port) is not int or not 0 < port < 65536:
+        return False
+    try:
+        # Windows takes seconds to refuse a closed port, while an open one answers at once.
+        socket.create_connection(('127.0.0.1', port), timeout=0.2).close()
+    except OSError:
+        return False
+    return True
 
 
 def send(app, message) -> dict:
@@ -137,7 +150,10 @@ def take_inbox():
 
 
 class Listener:
-    """Accepts requests on a thread; the main thread takes them from ``requests``."""
+    """Accepts requests on a thread; the main thread takes them from ``requests``.
+
+    A second thread takes over the record when the copy of the app that held it is gone.
+    """
 
     def __init__(self, app, exe):
         self.app = app
@@ -148,31 +164,48 @@ class Listener:
         self._socket.bind(('127.0.0.1', 0))
         self._socket.listen(4)
         self.port = self._socket.getsockname()[1]
-        self._thread = threading.Thread(target=self._serve, name='SSBH Studio link', daemon=True)
-        self._thread.start()
+        self._closed = threading.Event()
+        self._record_lock = threading.Lock()
         self.claim()
+        for target in (self._serve, self._watch_record):
+            threading.Thread(target=target, name='SSBH Studio link', daemon=True).start()
 
     def claim(self):
         _write_json(link_folder() / f'{self.app}.json', {
             'exe': self.exe, 'pid': os.getpid(), 'port': self.port, 'token': self.token})
 
     def reclaim(self):
-        """Take over when the copy of the app that held the record has closed."""
-        if not read_record(self.app).get('port'):
-            self.claim()
+        """Take over when the copy of the app that held the record has closed or crashed."""
+        record = read_record(self.app)
+        if record.get('token') == self.token or _is_listening(record.get('port')):
+            return
+        # Under the lock, so that it can't undo what closing wrote.
+        with self._record_lock:
+            if not self._closed.is_set() and read_record(self.app) == record:
+                self.claim()
+
+    def _watch_record(self):
+        while not self._closed.wait(CLAIM_SECONDS):
+            try:
+                self.reclaim()
+            except OSError:
+                pass  # The folder can't be written to right now.
 
     def close(self):
-        try:
+        self._closed.set()
+        # Closing alone doesn't wake a waiting accept() on Linux and macOS. On Windows it does, and this fails.
+        with suppress(OSError):
+            self._socket.shutdown(socket.SHUT_RDWR)
+        with suppress(OSError):
             self._socket.close()
-        except OSError:
-            pass
-        record = read_record(self.app)
-        if record.get('token') == self.token:
-            record.update(port=0, pid=0, token='')
-            try:
-                _write_json(link_folder() / f'{self.app}.json', record)
-            except OSError:
-                pass
+        with self._record_lock:
+            record = read_record(self.app)
+            if record.get('token') == self.token:
+                record.update(port=0, pid=0, token='')
+                try:
+                    _write_json(link_folder() / f'{self.app}.json', record)
+                except OSError:
+                    pass
 
     def _serve(self):
         while True:
@@ -186,8 +219,8 @@ class Listener:
                     reply = self._answer(_read_line(connection))
                     if reply is not None:
                         connection.sendall(json.dumps(reply).encode('utf-8') + b'\n')
-                except (OSError, ValueError):
-                    pass
+                except Exception:
+                    pass  # Anything on this computer can write to the port, so nothing it sends may end this.
 
     def _answer(self, line):
         message = json.loads(line)

@@ -69,6 +69,36 @@ def test_another_running_copy_takes_over_after_a_close(listener):
     assert protocol.read_record(protocol.BLENDER)['port'] == listener.port
 
 
+def test_a_message_that_cannot_be_read_does_not_end_the_listener(listener):
+    for message in (b'[' * 100_000, b'[]', b'\xff'):
+        with socket.create_connection(('127.0.0.1', listener.port), timeout=2) as other:
+            other.sendall(message + b'\n')
+            try:
+                assert other.recv(100) == b''
+            except ConnectionError:
+                pass
+    protocol.send(protocol.BLENDER, {'action': 'open'})
+    assert listener.requests.get_nowait() == {'action': 'open'}
+
+
+def test_a_running_copy_takes_over_from_one_that_crashed(folder, listener):
+    with socket.socket() as unused:
+        unused.bind(('127.0.0.1', 0))
+        port = unused.getsockname()[1]
+    (folder / 'blender.json').write_text(
+        json.dumps({'exe': 'crashed.exe', 'pid': 1, 'port': port, 'token': 'crashed'}))
+    end = time.monotonic() + 3 * protocol.CLAIM_SECONDS
+    while protocol.read_record(protocol.BLENDER).get('port') != listener.port:
+        assert time.monotonic() < end
+        time.sleep(0.05)
+
+
+def test_a_closed_copy_does_not_take_over(listener):
+    listener.close()
+    listener.reclaim()
+    assert protocol.read_record(protocol.BLENDER)['port'] == 0
+
+
 @pytest.mark.parametrize('contents', ['', 'not json', '[]', '{"port": "80"}', '{"port": 70000}', '{"port": true}'])
 def test_bad_records_mean_not_running(folder, contents):
     folder.mkdir()
