@@ -134,6 +134,29 @@ assert {kind: len(getattr(bpy.data, kind)) for kind in kinds} == before
 assert not vp._loading_held and not ssp.stage_root
 assert (scene.frame_start, scene.frame_end) == frames, (scene.frame_start, scene.frame_end)
 
+# -- a stage from the game dump, picked by name ---------------------------------------
+if context.preferences.addons.get(MODULE) is None:
+    context.preferences.addons.new().module = MODULE
+prefs = importlib.import_module(MODULE + '.source.core.addon_preferences').get_addon_preferences(context)
+prefs.game_dump_folder = ''
+assert ssp.stage_game == 'NONE' and importer.game_stages_dir(context) is None
+shutil.copytree(root, work / 'dump/stage/fe_siege/normal')
+for form_name in ('normal', 'battle'):
+    (work / 'dump/stage/end' / form_name / 'model').mkdir(parents=True)
+prefs.game_dump_folder = str(work / 'dump')
+assert [item[:2] for item in importer.game_stage_items(ssp, context)] == [
+    ('NONE', 'Choose a Stage'), ('fe_siege', 'Castle Siege'), ('end', 'Final Destination')]
+ssp.stage_game = 'fe_siege'
+assert bpy.ops.sub.import_stage(
+    'INVOKE_DEFAULT', directory=str(importer.game_stages_dir(context) / ssp.stage_game), browse=False) == {'FINISHED'}
+assert Path(ssp.stage_root) == work / 'dump/stage/fe_siege/normal', ssp.stage_root
+assert bpy.ops.sub.remove_stage() == {'FINISHED'}
+# The list gets shorter, but the pick must never turn into another stage.
+ssp.stage_form = 'battle'
+assert [item[0] for item in importer.game_stage_items(ssp, context)] == ['NONE', 'end'] and ssp.stage_game == 'NONE'
+ssp.stage_form = 'normal'
+assert ssp.stage_game == 'fe_siege'
+
 # -- a folder without a stage says so ------------------------------------------------
 try:
     bpy.ops.sub.import_stage(directory=str(work / 'out/light'))

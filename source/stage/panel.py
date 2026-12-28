@@ -7,7 +7,8 @@ from .battlefield_ref import COLLECTION_NAME as BF_COLLECTION_NAME
 from .light_nuanmb import find_stage_light_objects, light_set_collections
 from .render_folder import file_status
 from .shpcanim import find_shpc_mesh, find_shpc_root
-from .stage_import import imported_form
+from .stage_import import game_stages_dir, imported_form
+from .stage_names import stage_label
 
 
 def _section(layout, ssp, prop, title):
@@ -51,18 +52,36 @@ class SUB_PT_stage_tools(Panel):
         box, expanded = _section(layout, ssp, "stage_import_expanded", "Stage")
         if not expanded:
             return
-        row = box.row(align=True)
-        row.scale_y = 1.3
-        row.operator("sub.import_stage", icon="IMPORT")
+        stages = game_stages_dir(context)
+        col = box.column()
+        col.use_property_split = True
+        col.prop(ssp, "stage_form")
+        if stages is not None:
+            col.prop(ssp, "stage_game")
+        else:
+            self._draw_game_dump(context, box)
+        col = box.column(align=True)
+        col.scale_y = 1.3
+        if stages is not None:
+            row = col.row(align=True)
+            row.enabled = ssp.stage_game != "NONE"
+            op = row.operator("sub.import_stage", text="Import Game Stage", icon="IMPORT")
+            op.browse = False
+            op.directory = str(stages / ssp.stage_game)
+            op.form = ssp.stage_form
+        row = col.row(align=True)
+        op = row.operator("sub.import_stage", text="Import Custom Stage", icon="FILE_FOLDER")
+        op.form = ssp.stage_form
         if not ssp.stage_root:
-            box.label(text="Models, motion and lighting in one go.")
             return
         row.operator("sub.remove_stage", text="", icon="TRASH")
         form = imported_form(ssp)
         if form is None:
             box.label(text="The stage folder was moved or deleted.", icon="ERROR")
             return
-        name = f"{form.stage_name} ({form.form_name})" if form.form_name else form.stage_name
+        name = stage_label(form.stage_name)
+        if form.form_name:
+            name += f" ({form.form_name})"
         box.label(text=name, icon="SCENE_DATA", translate=False)
         col = box.column()
         col.use_property_split = True
@@ -71,6 +90,16 @@ class SUB_PT_stage_tools(Panel):
         col.prop(ssp, "stage_background")
         if not ssp.smash_viewport:
             box.prop(ssp, "smash_viewport", text="Show in Smash Viewport", icon="SHADING_RENDERED", toggle=True)
+
+    @staticmethod
+    def _draw_game_dump(context, box):
+        from ..core.addon_preferences import get_addon_preferences
+        prefs = get_addon_preferences(context)
+        if prefs is None:
+            return
+        box.label(text="No stage folder in this dump." if prefs.game_dump_folder
+                  else "Set your game dump first.", icon="INFO")
+        box.prop(prefs, "game_dump_folder", text="Game Dump")
 
     def _draw_folder(self, context, layout, ssp):
         box, expanded = _section(layout, ssp, "stage_folder_expanded", "Stage Render Folder")

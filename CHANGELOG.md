@@ -12,7 +12,7 @@ that aren't headed by a version number (like "Unreleased") are never shown.
 
 ## Unreleased
 
-- Import Stage (Stage tab) loads a whole stage in one go: every model with its motion, lights, ambient light, reflections, color grading, and render params. Stage mod folders work too.
+- Import Stage (Stage tab) loads a whole stage in one go: every model with its motion, lights, ambient light, reflections, color grading, and render params. A dropdown lists the stages of your game dump by name, and Import Custom Stage opens a stage or mod folder.
 - Stages with several areas, seasons, or rooms get a Look menu that switches models and lighting together and keeps your edits. Remove Stage takes the whole stage out again without touching your other objects.
 - Smash Viewport (Windows) shows stages with their own ambient light, color correction, bloom, and background color, and plays each stage model's material animation.
 - Stages play about twice as fast in Smash Viewport, and adding a fighter to a stage no longer reloads the stage.

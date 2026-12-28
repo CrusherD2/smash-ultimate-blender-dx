@@ -6,6 +6,7 @@ shown are only hidden, so changing the Look is quick and loses no edits.
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 import bpy
@@ -13,7 +14,7 @@ from bpy.props import BoolProperty, EnumProperty, StringProperty
 from bpy.types import Operator
 
 from ..core.progress import BatchOperator, Progress
-from . import cubemap, light_nuanmb, render_folder, render_param, shpcanim, stage_files
+from . import cubemap, light_nuanmb, render_folder, render_param, shpcanim, stage_files, stage_names
 from .viewport_look import GRID_OFF_KEY, SHPC_ROLE_KEY, SHPC_ROLES, shpc_role
 
 STAGE_KEY = "sub_stage_root"
@@ -24,6 +25,14 @@ FILE_KEY = "sub_stage_file"
 _form_cache = ("", None)
 _look_items = [("0", "Default", "", 0)]
 _applying = False
+_game_dump = ("", 0.0, (None, 0))  # setting, when to look again, (folder, changed)
+_game_stages = (None, [("NONE", "Choose a Stage", "", 0)])
+_last_custom_folder = ""
+
+FORM_ITEMS = (
+    ("normal", "Normal", "The stage with its platforms and hazards"),
+    ("battle", "Battlefield / Omega", "The battle folder"),
+)
 
 
 # -- looks --------------------------------------------------------------------
@@ -506,6 +515,55 @@ def _alive(block):
         return False
 
 
+# -- game dump ----------------------------------------------------------------
+
+def game_stages_dir(context):
+    """The stage folder of the game dump that is set in the add-on preferences."""
+    return _read_game_dump(context)[0]
+
+
+def _read_game_dump(context):
+    """The stage folder and when it changed. Every redraw asks, so the disk is read once a second."""
+    global _game_dump
+    from ..anim.anim_preview_objects import resolve_dump_roots
+    from ..core.addon_preferences import get_addon_preferences
+    prefs = get_addon_preferences(context)
+    dump = prefs.game_dump_folder if prefs is not None else ""
+    now = time.monotonic()
+    if dump != _game_dump[0] or now >= _game_dump[1]:
+        folder = stage_files.game_stages_dir(resolve_dump_roots(dump))
+        try:
+            found = (folder, folder.stat().st_mtime_ns) if folder is not None else (None, 0)
+        except OSError:
+            found = (None, 0)
+        _game_dump = (dump, now + 1.0, found)
+    return _game_dump[2]
+
+
+def game_stage_items(ssp, context):
+    """The stages of the dropdown. Listed again only when the dump or the form is another one."""
+    # Kept in the module, like the looks.
+    global _game_stages
+    folder, changed = _read_game_dump(context)
+    key = (folder, changed, ssp.stage_form)
+    if key != _game_stages[0]:
+        names = sorted(stage_files.game_stages(folder, ssp.stage_form), key=stage_names.sort_key)
+        _game_stages = (key, [("NONE", "Choose a Stage", "", 0)] + [
+            (name, stage_names.stage_label(name), f"stage/{name}", index) for index, name in enumerate(names, 1)])
+    return _game_stages[1]
+
+
+# The name is what gets saved: the place in the list changes with the dump and the form.
+def get_game_stage(ssp):
+    items = game_stage_items(ssp, bpy.context)
+    return next((item[3] for item in items if item[0] == ssp.stage_game_name), 0)
+
+
+def set_game_stage(ssp, index):
+    items = game_stage_items(ssp, bpy.context)
+    ssp.stage_game_name = items[index][0] if 0 < index < len(items) else ""
+
+
 # -- operators ----------------------------------------------------------------
 
 class SUB_OP_import_stage(BatchOperator, Operator):
@@ -521,8 +579,7 @@ class SUB_OP_import_stage(BatchOperator, Operator):
     form: EnumProperty(
         name="Form",
         description="Which form to import when the folder has both",
-        items=(("normal", "Normal", "The stage with its platforms and hazards"),
-               ("battle", "Battlefield / Omega", "The battle folder")),
+        items=FORM_ITEMS,
         default="normal",
     )
     motion: BoolProperty(name="Motion", description="Play the clip that every model has by default", default=True)
@@ -531,11 +588,17 @@ class SUB_OP_import_stage(BatchOperator, Operator):
         default=True)
     replace: BoolProperty(
         name="Replace Current Stage", description="Remove the stage that was imported before", default=True)
+    browse: BoolProperty(default=True, options={"HIDDEN", "SKIP_SAVE"})
 
     def invoke(self, context, event):
-        ssp = context.scene.sub_scene_properties
-        if ssp.stage_root and os.path.isdir(ssp.stage_root):
-            self.directory = os.path.join(ssp.stage_root, "")
+        global _last_custom_folder
+        if not self.browse:
+            return self.execute(context)
+        root = context.scene.sub_scene_properties.stage_root
+        if root and os.path.isdir(root) and not _inside(root, game_stages_dir(context)):
+            _last_custom_folder = root
+        # Not the folder of the last game stage, which Blender remembers here.
+        self.directory = os.path.join(_last_custom_folder, "") if os.path.isdir(_last_custom_folder) else ""
         context.window_manager.fileselect_add(self)
         return {"RUNNING_MODAL"}
 
@@ -563,7 +626,7 @@ class SUB_OP_import_stage(BatchOperator, Operator):
         for problem in problems[:10]:
             self.report({"WARNING"}, problem)
         looks = f", {len(form.looks)} looks" if form.looks else ""
-        self.report({"INFO"}, f"Imported {form.stage_name}: {count} models{looks}")
+        self.report({"INFO"}, f"Imported {stage_names.stage_label(form.stage_name)}: {count} models{looks}")
         return {"FINISHED"}
 
 

@@ -13,6 +13,9 @@ spec = importlib.util.spec_from_file_location('stage_files', ROOT / 'source' / '
 stage_files = importlib.util.module_from_spec(spec)
 sys.modules['stage_files'] = stage_files  # dataclasses look their module up
 spec.loader.exec_module(stage_files)
+spec = importlib.util.spec_from_file_location('stage_names', ROOT / 'source' / 'stage' / 'stage_names.py')
+stage_names = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(stage_names)
 
 
 class StageFilesTest(unittest.TestCase):
@@ -103,6 +106,40 @@ class StageFilesTest(unittest.TestCase):
         form = stage_files.find_form(self.stage('param/castle.stprm', models=['a']))
         self.assertFalse(form.has_lighting)
         self.assertEqual(form.file_for('stprm', '').name, 'castle.stprm')
+
+
+class GameDumpTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.dump = Path(self.temp.name)
+        self.addCleanup(self.temp.cleanup)
+        for folder in ('fe_siege/normal/model', 'fe_siege/battle/model', 'end/normal/model',
+                       'campaignmap/normal/render', 'common/shared'):
+            (self.dump / 'stage' / folder).mkdir(parents=True)
+        (self.dump / 'stage/notes.txt').write_text('x')
+
+    def test_finds_the_stage_folder(self):
+        stages = self.dump / 'stage'
+        self.assertEqual(stage_files.game_stages_dir([self.dump / 'romfs', self.dump]), stages)
+        self.assertEqual(stage_files.game_stages_dir([stages]), stages)
+        self.assertIsNone(stage_files.game_stages_dir([stages / 'end']))
+        self.assertIsNone(stage_files.game_stages_dir([]))
+
+    def test_lists_only_stages_with_models_of_the_form(self):
+        stages = self.dump / 'stage'
+        self.assertEqual(stage_files.game_stages(stages), ['end', 'fe_siege'])
+        self.assertEqual(stage_files.game_stages(stages, 'battle'), ['fe_siege'])
+        self.assertEqual(stage_files.game_stages(self.dump / 'gone'), [])
+        self.assertEqual(stage_files.game_stages(None), [])
+
+    def test_names_and_order(self):
+        self.assertEqual(stage_names.stage_label('FE_Siege'), 'Castle Siege')
+        self.assertEqual(stage_names.stage_label('my_stage'), 'my_stage')
+        self.assertEqual(sorted(['training', 'my_stage', 'end', 'fe_siege'], key=stage_names.sort_key),
+                         ['fe_siege', 'end', 'my_stage', 'training'])
+        self.assertFalse(set(stage_names.STAGES) & set(stage_names.OTHER_STAGES))
+        labels = [*stage_names.STAGES.values(), *stage_names.OTHER_STAGES.values()]
+        self.assertEqual(len(labels), len(set(labels)))
 
 
 if __name__ == '__main__':

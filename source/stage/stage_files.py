@@ -278,6 +278,26 @@ def _stage_roots(folder):
     return stages
 
 
+def game_stages_dir(dump_roots) -> Path | None:
+    """The stage folder of a game dump. The dump can also be set to that folder itself."""
+    for root in map(Path, dump_roots):
+        if (root / "stage").is_dir():
+            return root / "stage"
+        if root.name.lower() == "stage":
+            return root
+    return None
+
+
+def game_stages(stages_dir, form="normal") -> list[str]:
+    """The folder names of the stages that have models for this form."""
+    if stages_dir is None:
+        return []
+    try:
+        return sorted(p.name for p in Path(stages_dir).iterdir() if (p / form / "model").is_dir())
+    except OSError:
+        return []
+
+
 def find_form(folder, form="normal") -> StageForm:
     """Read the stage in ``folder``, or the one that ``folder`` is a part of.
 

@@ -265,6 +265,26 @@ def _update_shpc_preview(self, context):
     refresh_shpc_preview_object(obj, context.scene.frame_current)
 
 
+def _stage_form_items(self, context):
+    from ..stage.stage_import import FORM_ITEMS
+    return FORM_ITEMS
+
+
+def _game_stage_items(self, context):
+    from ..stage.stage_import import game_stage_items
+    return game_stage_items(self, context)
+
+
+def _get_game_stage(self):
+    from ..stage.stage_import import get_game_stage
+    return get_game_stage(self)
+
+
+def _set_game_stage(self, value):
+    from ..stage.stage_import import set_game_stage
+    set_game_stage(self, value)
+
+
 def _stage_look_items(self, context):
     from ..stage.stage_import import look_items
     return look_items(self)
@@ -1064,6 +1084,23 @@ class SubSceneProperties(PropertyGroup):
         description="The stage folder that was imported",
         default="",
         subtype="DIR_PATH",
+    )
+    stage_form: EnumProperty(
+        name="Form",
+        description="Which form of a stage to import",
+        items=_stage_form_items,
+    )
+    stage_game_name: StringProperty(
+        name="Game Stage",
+        description="Folder name of the stage that is picked in the game dump",
+        default="",
+    )
+    stage_game: EnumProperty(
+        name="Stage",
+        description="A stage of your game dump",
+        items=_game_stage_items,
+        get=_get_game_stage,
+        set=_set_game_stage,
     )
     stage_look: EnumProperty(
         name="Look",
