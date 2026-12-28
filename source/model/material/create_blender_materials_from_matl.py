@@ -4,6 +4,7 @@ import os
 import sqlite3
 import re
 import tempfile
+import time
 import uuid
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -101,6 +102,8 @@ def get_matching_png_path(texture_name: str, model_dir: Path) -> Path | None:
 
 _NUTEXB_PNG_CACHE_DIR = Path(tempfile.gettempdir()) / "sub_nutexb_png_cache_v1"
 _NUTEXB_CACHE_MAX_FILES = 500
+# An import may still be about to load files this new, here or in another Blender.
+_NUTEXB_CACHE_MIN_AGE = 10 * 60
 _cache_dir_ready = False
 
 
@@ -115,13 +118,21 @@ def _ensure_nutexb_cache_dir() -> Path | None:
         return None
 
 
+def _temp_png_path(model_dir: Path) -> Path:
+    """A new file outside the model's folder, which other Blenders may be importing too."""
+    return (_ensure_nutexb_cache_dir() or model_dir) / f'{uuid.uuid4().hex}_temp.png'
+
+
 def _prune_nutexb_cache_if_needed(cache_dir: Path) -> None:
     try:
         entries = [e for e in os.scandir(cache_dir) if e.name.endswith('.png')]
         if len(entries) <= _NUTEXB_CACHE_MAX_FILES:
             return
-        entries.sort(key=lambda e: e.stat().st_mtime_ns)
+        entries.sort(key=lambda e: e.stat().st_mtime)
+        newest = time.time() - _NUTEXB_CACHE_MIN_AGE
         for old in entries[: len(entries) - (_NUTEXB_CACHE_MAX_FILES * 3 // 4)]:
+            if old.stat().st_mtime > newest:
+                break
             try:
                 os.unlink(old.path)
             except OSError:
@@ -155,6 +166,8 @@ def _convert_one_nutexb(nutexb_path: Path, png_path: Path):
                 png_bytes = cached_png.read_bytes()
                 if png_bytes:
                     packed_hash = hashlib.sha1(png_bytes).hexdigest()
+                    # Pruning removes the files that weren't used for the longest time.
+                    os.utime(cached_png)
                     return None, (packed_hash, stat_stamp, file_hash, footer), cached_png, False
             except OSError:
                 pass
@@ -334,7 +347,7 @@ def start_material_image_conversions(ssbh_matl: ssbh_data_py.matl_data.MatlData,
         nutexb_path = nutexb_paths.get(texture_name.lower())
         if nutexb_path is None:
             continue
-        temp_png_file_path = model_dir_path / (texture_name + "_temp.png")
+        temp_png_file_path = _temp_png_path(model_dir_path)
         temp_png_paths[texture_name] = temp_png_file_path
         conversions.append((texture_name, nutexb_path, temp_png_file_path))
 
@@ -376,7 +389,7 @@ def import_texture_to_blender(operator: bpy.types.Operator, texture_name: str, m
             metadata_by_name = {}
             unlink_flags = {}
             if nutexb_path is not None:
-                temp_png = Path(model_dir) / (texture_name + "_temp.png")
+                temp_png = _temp_png_path(Path(model_dir))
                 if _convert_nutexb_files is _DEFAULT_CONVERT_NUTEXB_FILES:
                     conversion_errors, metadata_by_name, temp_png_paths, unlink_flags = _convert_nutexb_files(
                         [(texture_name, nutexb_path, temp_png)],
