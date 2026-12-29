@@ -29,8 +29,11 @@ without these functions still works, only slower. Rebuild and replace the matchi
 1. Put `ssbh_wgpu` at `native/vendor/ssbh_wgpu`.
    Copy `vendor/ssbh_wgpu` from an SSBH Studio checkout at the commit in
    `native/ssbh_studio.rev`. The repository is private, so CI reads it with the
-   `SSBH_STUDIO_TOKEN` secret (read-only Contents access). To copy that exact
-   commit from a local checkout, run this from the addon folder:
+   `SSBH_STUDIO_DEPLOY_KEY` secret, the private half of a read-only deploy key of
+   that repository. To replace it, make a new key pair with `ssh-keygen -t ed25519`,
+   add the public half to SSBH Studio (Settings > Deploy keys, no write access) and
+   put the private half in this repository's secret. To copy that exact commit from
+   a local checkout, run this from the addon folder:
 
    ```
    mkdir -p native/vendor
