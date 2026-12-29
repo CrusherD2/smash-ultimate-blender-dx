@@ -25,10 +25,11 @@ vp = importlib.import_module('viewport_test.smash_viewport')
 
 name = {'win32': 'ssbh_blender_preview.dll', 'darwin': 'libssbh_blender_preview.dylib'}.get(
     sys.platform, 'libssbh_blender_preview.so')
-dll = next((path for path in (
+# The newer of a local build and the packaged plugin, so an old build isn't tested by mistake.
+dll = max((path for path in (
     ROOT / 'native/ssbh_blender_preview/target/release' / name,
     ROOT / 'native/bin' / name,
-) if path.is_file()), None) if NORMAL.is_dir() else None
+) if path.is_file()), key=lambda path: path.stat().st_mtime, default=None) if NORMAL.is_dir() else None
 lib = vp._bind_lib(c.CDLL(str(dll))) if dll is not None else None
 if not NORMAL.is_dir() or lib is None or not hasattr(lib, 'ssbh_preview_load_stage_cube_map'):
     print('STAGE VIEWPORT NATIVE SKIPPED (fixture or plugin missing)')
