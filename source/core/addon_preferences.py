@@ -21,7 +21,15 @@ def _set_update_channel(_self, value):
     version_check.select_update_channel(channel)
 
 
-def _update_game_dump_folder(_self, context):
+def _update_game_dump_folder(self, context):
+    try:
+        from . import game_files
+        game_files.retry()
+        if self.game_files_source == 'ARC' and game_files.arc_root(self.game_data_arc) is not None:
+            # Opened now so a problem shows below the setting, not when a file is first needed.
+            game_files.open_arc(self.game_data_arc)
+    except Exception as error:
+        print(f'Smash_ultimate_blender: {error}')
     try:
         from ..anim import anim_preview_objects
         anim_preview_objects.clear_cache()
@@ -123,6 +131,23 @@ class SUB_AddonPreferences(AddonPreferences):
         description='Initial folder when browsing for an original game skeleton reference')
     default_model_export_folder: StringProperty(name="Default Model Export Folder", subtype='DIR_PATH',
         description='Initial model export destination when no per-model folder is configured')
+    game_files_source: EnumProperty(
+        name="Vanilla Game Files",
+        description="Where vanilla game files are read from",
+        items=(
+            ('DUMP', "Game Dump", "A folder extracted from the game with ArcExplorer"),
+            ('ARC', "data.arc", "The game's data.arc itself, without extracting all of it"),
+        ),
+        default='DUMP',
+        update=_update_game_dump_folder,
+    )
+    game_data_arc: StringProperty(
+        name="data.arc",
+        subtype='FILE_PATH',
+        default="",
+        description="Your Smash Ultimate data.arc. Files are extracted from it to Blender's cache as they are needed",
+        update=_update_game_dump_folder,
+    )
     game_dump_folder: StringProperty(
         name="Game Dump Folder",
         subtype='DIR_PATH',
@@ -239,8 +264,14 @@ class SUB_AddonPreferences(AddonPreferences):
             entry.prop(item, 'path', text='Path')
 
         box = layout.box()
+        box.label(text="Vanilla Game Files")
+        from .game_files import draw_source
+        draw_source(box, self)
+        if self.game_files_source == 'ARC':
+            box.operator('sub.arc_clear_extracted', icon='TRASH')
+
+        box = layout.box()
         box.label(text="Model Workflow Folders")
-        box.prop(self, 'game_dump_folder')
         box.prop(self, 'default_vanilla_nusktb_folder')
         box.prop(self, 'default_model_export_folder')
         box.label(text="Match the imported model's source folder to its export folder.")

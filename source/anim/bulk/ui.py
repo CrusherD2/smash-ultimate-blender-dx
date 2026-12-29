@@ -24,6 +24,7 @@ from bpy.props import (
 from bpy.types import Menu, Operator, Panel, PropertyGroup, UIList
 
 from ....dependencies import ssbh_data_py
+from ...core.game_files import is_extracted
 from ...core.progress import BatchOperator, Progress, operation_in_progress
 from ..visibility_tracks import is_excluded_visibility_name
 from . import core
@@ -509,6 +510,8 @@ def find_problem(context, state, job):
         path = _absolute(state.skeleton_path)
         if not path or not os.path.isfile(path):
             return 'Choose the model.nusktb for these animations', set()
+    if state.save_to == 'SAME' and is_extracted(folder):
+        return 'This folder is from data.arc. Save to another folder', set()
     if state.save_to == 'OTHER':
         output = _absolute(state.output_folder)
         if not output:

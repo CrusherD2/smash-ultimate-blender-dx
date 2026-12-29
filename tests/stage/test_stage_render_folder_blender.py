@@ -110,7 +110,7 @@ assert not lights.light_set_changed(context, light00)
 # ...and one render param, and the chara SH intensity.
 row = next(r for r in context.scene.sub_stage_render_params if r.name == 'ssao_param/threshold')
 row.float_value = 0.5
-chara = folder_mod._shpc_root_for(context, 'chara')
+chara = dict(folder_mod._shpc_roots(context))['chara']
 chara.sub_shpc.intensity = 1.5
 
 out = work / 'out2'

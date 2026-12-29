@@ -29,7 +29,7 @@ If you only want basic vanilla model and animation import/export, [ssbucarlos/sm
 
 ## Smash Viewport
 
-A custom render engine that draws Smash Ultimate shaders right inside Blender using the same `ssbh_wgpu` renderer as SSBH Editor.
+A custom render engine that draws Smash Ultimate shaders right inside Blender using the `ssbh_wgpu` renderer from SSBH Studio, which runs shaders converted from the game's own.
 
 ![Mario idle in Smash Viewport](docs/readme/smash-viewport.png)
 
@@ -144,6 +144,8 @@ Edit Ultimate shader booleans, floats, vectors, textures, samplers, blend states
 
 Import, edit, and export `swing.prc` chains, per-bone physics, and collision shapes (spheres, ovals, ellipsoids, capsules, planes, and connections) under **Ultimate → Swing** and **Object Data Properties → Ultimate Swing Data**. Includes **Add Null Swing Bones** for terminal `_null` endpoints and reusable bone/chain presets.
 
+**Auto Swing** sets chains up for you: group them by what they are (skirt, cape, hair...), and it plays the fighter's animations with the game's physics to find values, limits, collision shapes, and connections that keep the cloth out of the body. Groups that are already good are left alone.
+
 Turn on **Live Swing Physics** to simulate swing bones right on the timeline (editable data or attached PRC, with automatic `swingblend.prc` loading, Smash Y-up or Blender Z-up wind, **Pause**, **Reset**, **Step 1/60 s**, **Whole Frames**, and **Show Collisions**).
 
 ### Armature Collection Presets
@@ -156,7 +158,7 @@ Compact floating window (stays on top on Windows unless you toggle **Front** off
 
 ### Misc.
 
-- **Animation Objects:** Point **Game Dump Folder** in add-on preferences at your Smash Ultimate dump to automatically load, scale, attach, and hide/unhide held items and grab/throw victims as you switch animations (with Swing/Shoot/Victim selectors, a searchable Victim Anim picker, and manual throw pairing).
+- **Animation Objects:** Point **Vanilla Game Files** in add-on preferences at your Smash Ultimate dump, or [straight at the game's `data.arc`](docs/model-workflow-folders.md#using-dataarc-instead-of-a-game-dump), to automatically load, scale, attach, and hide/unhide held items and grab/throw victims as you switch animations (with Swing/Shoot/Victim selectors, a searchable Victim Anim picker, and manual throw pairing).
 - **Eye Look (`CustomVector31`):** Set up `EyeL`/`EyeR` tracks, add `BL_EyeLook` (`BL_EyeLookL`/`BL_EyeLookR`), match from material, preview live, and bake for export.
 - **Convert All to Principled BSDF** / **Revert to Smash Material**, plus a quick Smash Viewport toggle.
 
@@ -169,6 +171,7 @@ Embeds Expy Kit in a six-step workflow (**Groundwork → Line Up → Map Bones �
 
 ### Stage Tools
 
+- **Import Stage:** Pick a stage by name in the **Stage** dropdown, which lists the stages of your **Vanilla Game Files** (a game dump or `data.arc`, set in the add-on preferences), and press **Import Game Stage**. **Import Custom Stage** opens a stage folder of your own (the one with `normal` or `battle` in it, also inside a mod). **Form** picks the normal or the Battlefield / Omega version. Both load every model with its motion, plus lights, ambient light, reflections, color grading, and render params. **Look** switches between the areas, seasons, or rooms of a stage and keeps your edits. **Remove Stage** (the trash icon) takes it all out again and leaves your other objects alone.
 - **Import / Export Render Folder:** Load a whole stage `render/` folder (`lightNN.nuanmb` light sets, `reflection_cubemap.nutexb`, `chara.shpcanim` / `stage.shpcanim`, `render_param.prc`, and color-grading LUT preview). Export only rewrites files you edited and keeps untouched files byte-identical.
 - **Drive Smash Viewport:** Editing lights in Stage Tools updates Smash Viewport live. Swap cubemaps, tweak `render_param.prc` values with ParamLabels names, or drop in a scaled **Battlefield Reference** stage for judging fighter proportions.
 
@@ -186,6 +189,10 @@ The Ultimate tab opens with five workflow tabs — **Model**, **Anim**, **Rig**,
 - **Rig**: Animation Rig & IK, Easy Facial Animation, Eye Look, Swing
 - **Prep**: Export Doctor, Bulk Animation Files, Smash Viewport & Utilities
 - **Stage**: Stage Tools
+
+#### Open in SSBH Studio
+
+The button at the right end of Blender's top bar opens the model, animation, swing.prc or stage light you last opened or sent in [SSBH Studio](https://github.com/joobert/ssbh_studio), which reloads it if it is already open. The arrow beside it lists everything else in the scene you can send. An animation you haven't changed opens straight from its own file. Anything else is exported first, and you see which files it will replace unless you turn that off for the folder. **Open in Blender** in SSBH Studio does the reverse, and starts Blender if it is closed.
 
 Includes an optional [Simple Tabs startup patch](patches/simple-tabs-immediate-startup.patch).
 

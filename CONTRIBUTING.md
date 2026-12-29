@@ -81,11 +81,12 @@ Keep the repository root clean — place code, tests, and docs in their respecti
 __init__.py                  # Add-on entry point, bl_info, registration
 source/
   anim/                      # Animation import/export, motion list, Loop Lab, layers, retargeting, pose tools
-  core/                      # Preferences, properties, registration, param labels, drag-drop, workflow options
+  core/                      # Preferences, properties, data.arc reading, registration, param labels, drag-drop, workflow options
   doctor/                    # Export Doctor checks & fixes
+  link/                      # Open in SSBH Studio / Open in Blender (keep protocol.py in step with SSBH Studio)
   model/                     # Model/mesh/material/texture/exo/flip.prc/helper-bone I/O
   rig/                       # Animation rig, IK/FK system, facial rig, components, finger sliders
-  stage/                     # Stage lighting (.nuanmb) & camera tools
+  stage/                     # Stage import, lighting (.nuanmb) & camera tools
   swing/                     # Swing bone physics (.prc) & live preview
   ui/                        # Panels, toolbar, help popups, outliner/dopesheet helpers
   updater/                   # In-Blender auto-updater & changelog parser

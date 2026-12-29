@@ -117,7 +117,7 @@ for pbone in arm.pose.bones:
 with patch.object(vp, '_extra_ok', True), \
      patch.object(vp, '_extra_smash_arms', set()), \
      patch.object(vp, '_extra_blender_smash', set()), \
-     patch.object(extra, 'iter_extra_armatures', return_value=[arm]):
+     patch.object(vp, '_extra_gpu_order', [arm.as_pointer()]):
     en, em = vp._collect_extra_bones(bpy.context)
 assert len(en) == 2 and len(em) == 32
 assert max(abs(a - b) for a, b in zip(em, expected_extra)) < 1e-5

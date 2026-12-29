@@ -63,10 +63,15 @@ def _drop_target(context, imported_armatures):
     return armatures[0] if len(armatures) == 1 else None
 
 
-def _import_model_folder(operator, context, folder):
+def _import_model_folder(operator, context, folder, fallback='', inherited=()):
+    """Import one model folder.
+
+    ``inherited`` are full paths of the model files it lacks, and ``fallback`` is
+    where its missing textures (and any other missing model file) are looked for.
+    """
     from ..model.import_model import _assign_model_file_names, _is_importable_model_folder, _is_model_file, import_model
 
-    if not _is_importable_model_folder(folder):
+    if not (fallback or inherited) and not _is_importable_model_folder(folder):
         operator.report({'WARNING'}, f"Skipped '{folder}': a model needs .numdlb, .numshb, .nusktb and .numatb files")
         return None
     ssp = context.scene.sub_scene_properties
@@ -74,10 +79,18 @@ def _import_model_folder(operator, context, folder):
     for prop in _MODEL_FILE_NAME_PROPS:
         setattr(ssp, prop, '')
     ssp.model_import_folder_path = folder
-    ssp['sub_model_import_fallback'] = folder
-    _assign_model_file_names(ssp, [name for name in os.listdir(folder) if _is_model_file(name)])
-    if import_model(operator, context) == {'CANCELLED'}:
-        return None
+    ssp['sub_model_import_fallback'] = fallback or folder
+    # Joining a full path to the folder gives the full path, so inherited files work as names.
+    _assign_model_file_names(ssp, [*inherited, *(name for name in os.listdir(folder) if _is_model_file(name))])
+    try:
+        if import_model(operator, context) == {'CANCELLED'}:
+            return None
+    finally:
+        if inherited:
+            # Full paths would follow the user into the next folder they pick.
+            for prop in _MODEL_FILE_NAME_PROPS:
+                setattr(ssp, prop, '')
+            ssp['sub_model_import_fallback'] = ''
     obj = context.view_layer.objects.active
     return obj if obj is not None and obj.type == 'ARMATURE' else None
 

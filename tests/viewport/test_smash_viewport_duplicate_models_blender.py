@@ -57,7 +57,7 @@ for index, arm in enumerate(arms):
     arm.location.x = index * 5
 bpy.context.view_layer.update()
 for primary, other in (arms, list(reversed(arms))):
-    with patch.object(viewport, '_extra_ok', True),          patch.object(viewport, '_extra_smash_arms', {other.as_pointer()}),          patch.object(extra, 'iter_extra_armatures', return_value=[other]),          patch.object(viewport, '_folder_from_armature', side_effect=lambda arm: arm.name),          patch.object(viewport, '_loaded_rest_bones', side_effect=lambda folder: original[folder]):
+    with patch.object(viewport, '_extra_ok', True),          patch.object(viewport, '_extra_smash_arms', {other.as_pointer()}), patch.object(viewport, '_extra_gpu_order', [other.as_pointer()]),          patch.object(extra, 'iter_extra_armatures', return_value=[other]),          patch.object(viewport, '_folder_from_armature', side_effect=lambda arm: arm.name),          patch.object(viewport, '_loaded_rest_bones', side_effect=lambda folder: original[folder]):
         for active in (primary, other):
             bpy.context.view_layer.objects.active = active
             names, matrices = viewport._collect_extra_bones(bpy.context)

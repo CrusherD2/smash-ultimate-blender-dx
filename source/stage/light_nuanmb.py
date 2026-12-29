@@ -17,6 +17,7 @@ from mathutils import Matrix, Quaternion, Vector
 from ...dependencies import ssbh_data_py
 from ..anim.fcurve_compat import find_fcurve, get_fcurves, new_fcurve
 from ..core.blender_compat import assign_action
+from ..core.game_files import export_path
 
 
 COLLECTION_NAME = "Ultimate Stage Lights"
@@ -524,6 +525,8 @@ def _import_node_tracks(obj, node, start_frame, stem):
 
 def import_stage_light(context, filepath: str, start_frame: int = 1):
     anim = ssbh_data_py.anim_data.read_anim(filepath)
+    from ..link.anim_state import remember_item
+    remember_item(context, 'LIGHT')
     transform_group = None
     for group in anim.groups:
         if group.group_type.name == "Transform":
@@ -872,7 +875,10 @@ def export_stage_light(context, filepath: str, preview_frame=None, collection=No
 SET_NAME_KEY = "sub_stage_light_set"
 SET_START_KEY = "sub_stage_light_start"
 SET_FRAMES_KEY = "sub_stage_light_frames"
+# A light of an imported stage repeats on its own, next to models with longer clips.
+SET_OWN_RANGE_KEY = "sub_stage_light_own_range"
 SET_BASELINE_KEY = "sub_stage_light_baseline"
+_DIGEST_PREFIX = "2:"
 
 
 def is_light_set_collection(collection) -> bool:
@@ -907,7 +913,8 @@ def _active_set_name(context):
 def light_set_frame_range(context, collection):
     """(start, count). The active set follows the scene range the user sees; others keep their own."""
     stored = collection.get(SET_FRAMES_KEY) if collection is not None else None
-    if stored is None or collection.name == _active_set_name(context):
+    own = stored is not None and collection.get(SET_OWN_RANGE_KEY)
+    if stored is None or (not own and collection.name == _active_set_name(context)):
         start = context.scene.frame_start
         return start, max(1, context.scene.frame_end - start + 1)
     return int(collection.get(SET_START_KEY, 1)), max(1, int(stored))
@@ -923,7 +930,16 @@ def _plain(value):
     return value
 
 
-def light_set_digest(context, collection) -> str:
+def _values_digest(digest, values):
+    """Add a track's values, rounded like _plain does, without a JSON round trip."""
+    import numpy as np
+    if values and hasattr(values[0], "translation"):
+        values = [(*value.translation, *value.rotation, *value.scale) for value in values]
+    # Adding zero turns -0.0 into 0.0.
+    digest.update((np.round(np.asarray(values, dtype=np.float64), 5) + 0.0).tobytes())
+
+
+def light_set_digest(context, collection, old_format=False) -> str:
     """Hash of every value the export would write, so unchanged sets can be copied through."""
     import hashlib
     objects = _set_objects(collection)
@@ -932,6 +948,13 @@ def light_set_digest(context, collection) -> str:
         return ""
     start, count = light_set_frame_range(context, collection)
     sampled = _sample_all_nodes(objects, json.loads(cache_text), count, start)
+    if not old_format:
+        digest = hashlib.sha1()
+        for node in sorted(sampled):
+            for track in sorted(sampled[node]):
+                digest.update(f"{node}/{track}".encode("utf-8"))
+                _values_digest(digest, sampled[node][track])
+        return _DIGEST_PREFIX + digest.hexdigest()
     text = json.dumps(
         {node: {track: _plain(values) for track, values in tracks.items()} for node, tracks in sampled.items()},
         sort_keys=True,
@@ -941,7 +964,9 @@ def light_set_digest(context, collection) -> str:
 
 def light_set_changed(context, collection) -> bool:
     baseline = collection.get(SET_BASELINE_KEY)
-    return not baseline or light_set_digest(context, collection) != baseline
+    # Files saved by older versions hold the slower hash.
+    return not baseline or light_set_digest(
+        context, collection, old_format=not baseline.startswith(_DIGEST_PREFIX)) != baseline
 
 
 def _remember_active_set_range(context):
@@ -949,15 +974,19 @@ def _remember_active_set_range(context):
     previous = bpy.data.collections.get(_active_set_name(context))
     if not is_light_set_collection(previous):
         return
-    previous[SET_START_KEY] = int(context.scene.frame_start)
-    previous[SET_FRAMES_KEY] = int(max(1, context.scene.frame_end - context.scene.frame_start + 1))
+    if not previous.get(SET_OWN_RANGE_KEY):
+        previous[SET_START_KEY] = int(context.scene.frame_start)
+        previous[SET_FRAMES_KEY] = int(max(1, context.scene.frame_end - context.scene.frame_start + 1))
     ssp = getattr(context.scene, "sub_scene_properties", None)
     if ssp is not None:
         ssp.stage_light_active_set = ""
 
 
-def set_active_light_set(context, collection, push=True):
-    """Show only ``collection``, give the scene its frame range and preview it."""
+def set_active_light_set(context, collection, push=True, unchanged=None):
+    """Show only ``collection``, give the scene its frame range and preview it.
+
+    ``unchanged`` says that the set still equals its file, when the caller knows.
+    """
     ssp = getattr(context.scene, "sub_scene_properties", None)
     if _active_set_name(context) != collection.name:
         _remember_active_set_range(context)
@@ -970,14 +999,16 @@ def set_active_light_set(context, collection, push=True):
         index = bpy.data.collections.find(collection.name)
         if ssp.stage_light_set_index != index:
             ssp.stage_light_set_index = index
-    if collection.get(SET_FRAMES_KEY) is not None:
+    if collection.get(SET_FRAMES_KEY) is not None and not collection.get(SET_OWN_RANGE_KEY):
         start = int(collection.get(SET_START_KEY, 1))
         context.scene.frame_start = start
         context.scene.frame_end = start + int(collection[SET_FRAMES_KEY]) - 1
     apply_stage_light_preview(context)
     if push:
         source = collection.get("sub_stage_light_source") or ""
-        if source and os.path.isfile(source) and not light_set_changed(context, collection):
+        if unchanged is None:
+            unchanged = not light_set_changed(context, collection)
+        if source and os.path.isfile(source) and unchanged:
             _link_imported_lights_to_smash_viewport(context, source)
         else:
             push_stage_lights_to_smash_viewport(context)
@@ -996,7 +1027,7 @@ def duplicate_light_set(context, collection):
     name = _next_set_name()
     copy = bpy.data.collections.new(f"{COLLECTION_NAME} ({name})")
     context.scene.collection.children.link(copy)
-    for key in ("sub_stage_light_collection", SET_START_KEY, SET_FRAMES_KEY):
+    for key in ("sub_stage_light_collection", SET_START_KEY, SET_FRAMES_KEY, SET_OWN_RANGE_KEY):
         if key in collection:
             copy[key] = collection[key]
     copy[SET_NAME_KEY] = name
@@ -1306,6 +1337,7 @@ class SUB_OP_export_stage_light(Operator, ExportHelper):
             ssp = context.scene.sub_scene_properties
             last = getattr(ssp, "last_stage_light_dir", "")
             self.filepath = os.path.join(last, "light.nuanmb") if last else "light.nuanmb"
+        self.filepath = export_path(self.filepath)
         return ExportHelper.invoke(self, context, event)
 
     def execute(self, context):

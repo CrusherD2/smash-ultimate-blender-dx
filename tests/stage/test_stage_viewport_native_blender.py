@@ -6,26 +6,30 @@ without either. Run with Blender --background --factory-startup
 --python-exit-code 1 --python this_file.
 """
 import ctypes as c
-import importlib.util
+import importlib
 import tempfile
 from pathlib import Path
 import sys
+import types
 
 import numpy as np
 from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parents[2]
 NORMAL = ROOT / '.tests/stage_render/normal'
-spec = importlib.util.spec_from_file_location('viewport_test', ROOT / 'source/viewport/smash_viewport.py')
-vp = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(vp)
+# The renderer's module on its own, without enabling the add-on.
+package = types.ModuleType('viewport_test')
+package.__path__ = [str(ROOT / 'source/viewport')]
+sys.modules['viewport_test'] = package
+vp = importlib.import_module('viewport_test.smash_viewport')
 
 name = {'win32': 'ssbh_blender_preview.dll', 'darwin': 'libssbh_blender_preview.dylib'}.get(
     sys.platform, 'libssbh_blender_preview.so')
-dll = next((path for path in (
+# The newer of a local build and the packaged plugin, so an old build isn't tested by mistake.
+dll = max((path for path in (
     ROOT / 'native/ssbh_blender_preview/target/release' / name,
     ROOT / 'native/bin' / name,
-) if path.is_file()), None) if NORMAL.is_dir() else None
+) if path.is_file()), key=lambda path: path.stat().st_mtime, default=None) if NORMAL.is_dir() else None
 lib = vp._bind_lib(c.CDLL(str(dll))) if dll is not None else None
 if not NORMAL.is_dir() or lib is None or not hasattr(lib, 'ssbh_preview_load_stage_cube_map'):
     print('STAGE VIEWPORT NATIVE SKIPPED (fixture or plugin missing)')
@@ -49,8 +53,8 @@ def render():
     return np.array(pixels, dtype=np.float32).reshape(SIZE, SIZE, 4)
 
 
-# s10_cage's materials sample #replace_cubemap (Texture7).
-MODEL = NORMAL / 'model/s10_cage'
+# s10_island has a few shiny pixels that sample #replace_cubemap (Texture7).
+MODEL = NORMAL / 'model/s10_island'
 import sys
 sys.path.insert(0, str(ROOT))
 from dependencies import ssbh_data_py as ssbh
@@ -96,8 +100,8 @@ try:
 
     ok(lib.ssbh_preview_load_stage_cube_map(handle, str(NORMAL / 'render/reflection_cubemap.nutexb').encode()))
     reflected = render()
-    cube_change = np.abs(reflected - graded).mean()
-    assert cube_change > 0.05, cube_change
+    cube_change = np.abs(reflected - graded).max()
+    assert cube_change > 5, cube_change
 
     ok(lib.ssbh_preview_clear_stage_cube_map(handle))
     ok(lib.ssbh_preview_clear_color_lut(handle))

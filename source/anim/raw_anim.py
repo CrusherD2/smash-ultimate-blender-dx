@@ -11,6 +11,7 @@ import bpy
 
 from ..core.addon_preferences import format_animation_name_on_import
 from ..core.blender_compat import assign_action, ensure_action_slot
+from ..core.game_files import is_extracted
 from .fcurve_compat import (
     ensure_fcurve_for_datablock,
     find_fcurve,
@@ -128,7 +129,7 @@ def get_suggested_raw_anim_directory(ssp) -> str | None:
         ssp.last_anim_import_dir,
         ssp.last_anim_export_dir,
     ):
-        if not candidate:
+        if not candidate or is_extracted(candidate):
             continue
         raw_dir = motion_path_to_rawanims_path(candidate)
         if raw_dir is not None:

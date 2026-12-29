@@ -316,12 +316,13 @@ class SUB_PT_animation_tools(Panel):
     @staticmethod
     def _draw_anim_objects(layout, context, ssp):
         from ..core.addon_preferences import get_addon_preferences
+        from ..core.game_files import draw_source, game_dump_path
         from ..anim import anim_preview_objects
 
         layout.prop(ssp, "auto_load_anim_objects", text="Load related object to animation")
         prefs = get_addon_preferences(context)
         if prefs is not None:
-            layout.prop(prefs, "game_dump_folder", text="Game Dump")
+            draw_source(layout, prefs)
         row = layout.row(align=True)
         row.prop(ssp, "anim_preview_load_items", toggle=True)
         row.prop(ssp, "anim_preview_load_throws", toggle=True)
@@ -350,9 +351,9 @@ class SUB_PT_animation_tools(Panel):
         btn_row.operator("sub.clear_anim_preview_objects", text="Clear", icon="TRASH")
         note = anim_preview_objects.get_status_note()
         if not note and ssp.auto_load_anim_objects and (
-            prefs is None or not anim_preview_objects.resolve_dump_roots(prefs.game_dump_folder)
+            not anim_preview_objects.resolve_dump_roots(game_dump_path(context))
         ):
-            note = "Select your Smash Ultimate Game Dump folder."
+            note = "Select your Smash Ultimate Game Dump folder or data.arc."
         if note:
             layout.label(text=note, icon="INFO")
 

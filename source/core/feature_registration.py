@@ -27,6 +27,8 @@ from ..rig.ik import fk_to_ik
 from ..rig.ik import bulk_ik
 from ..anim.layers import anim_layers_compat
 from ..anim.layers import data_layers
+from . import arc_picker
+from . import game_files
 from . import startup_gate
 from ..anim.layers import anim_layers_prompt
 from ..rig import anim_rig_extras
@@ -58,6 +60,7 @@ from ..model.tools import bulk_blend_from_shape
 from ..ui import performance_probe
 from ..ui import smash_toolbar
 from ..anim import anim_preview_objects
+from .. import link
 
 # Track attempts as well as successful modules so a half-registered feature
 # is cleaned up without trying to unregister features we have not reached.
@@ -83,6 +86,8 @@ def _unregister_module(module):
 # Explicit registration function for the package
 def register():
     _register_module(clipboard_image)
+    _register_module(game_files)
+    _register_module(arc_picker)
     # Register reset_animation first to ensure it's available for the panel
     _register_module(reset_animation)
     
@@ -134,12 +139,16 @@ def register():
     _register_module(create_ik_armsandlegs)
     _register_module(ik_fk_switch)
     _register_module(ik_pole_alignment)
+    _register_module(link)
     
 def unregister():
+    _unregister_module(link)
     _unregister_module(anim_preview_objects)
     _unregister_module(smash_toolbar)
     _unregister_module(performance_probe)
     _unregister_module(clipboard_image)
+    _unregister_module(arc_picker)
+    _unregister_module(game_files)
     _unregister_module(custom_components)
     _unregister_module(custom_ik)
     _unregister_module(face_picker)

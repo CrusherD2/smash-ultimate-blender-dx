@@ -3,11 +3,12 @@
 Optional arguments after --: model folder, material animation, native DLL.
 """
 import ctypes as c
-import importlib.util
+import importlib
 from pathlib import Path
 import sys
 import time
 import statistics
+import types
 from types import SimpleNamespace
 
 import bpy
@@ -15,9 +16,10 @@ import numpy as np
 from mathutils import Matrix, Vector
 
 ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location("viewport_test", ROOT / "source/viewport/smash_viewport.py")
-vp = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(vp)
+package = types.ModuleType("viewport_test")
+package.__path__ = [str(ROOT / "source/viewport")]
+sys.modules["viewport_test"] = package
+vp = importlib.import_module("viewport_test.smash_viewport")
 
 arm = bpy.data.objects.new("Test rig", bpy.data.armatures.new("Test rig"))
 mesh = bpy.data.objects.new("Test mesh", bpy.data.meshes.new("Test mesh"))
